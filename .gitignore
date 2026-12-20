@@ -1,0 +1,44 @@
+# macOS and per-user Xcode state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# Local builds, test results and exports
+DerivedData/
+build/
+*.xcresult/
+*.xcarchive/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+
+# SwiftPM caches. Keep Package.resolved and shared schemes in Git.
+.build/
+.swiftpm/configuration/mirrors.json
+
+# Signing keys, certificates and provisioning profiles
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+
+# Local environment and signing overrides
+.env
+.env.*
+!.env.example
+*.local.xcconfig
+Local.xcconfig
+
+# Imported character packages and local saves
+*.petpkg
+*.petpkg.sha256
+pocket-profile-*.json

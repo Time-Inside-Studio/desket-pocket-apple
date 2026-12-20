@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+desktop="${DESKET_DESKTOP:-../desket}"
+android="${DESKET_ANDROID:-../desket-pocket-android}"
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf "$work"' EXIT
+for asset in desket-core.js pocket-host.js vendor.json; do
+    cmp "$android/app/src/main/assets/$asset" "desket-pocket-ios/Runtime/$asset"
+done
+for kind in character collection; do
+    (
+        cd "$desktop"
+        KIND="$kind" OUT="$work/$kind.json" bun -e '
+            const dir = process.cwd() + "/docs/package-examples/" + process.env.KIND;
+            await Bun.write(process.env.OUT, JSON.stringify({ format: "pet-package-manager-project",
+                version: 1, source: dir + "/payload", manifest: await Bun.file(dir + "/manifest.json").json() }));'
+        bun tools/manage-packages.cts pack --project="$work/$kind.json" --output="$work/$kind.petpkg"
+    )
+done
+xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/main.swift -o "$work/check"
+"$work/check" "$work/character.petpkg" "$work/collection.petpkg"

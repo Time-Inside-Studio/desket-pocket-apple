@@ -1,0 +1,1150 @@
+(() => {
+  const core = globalThis.DesketCore;
+  const profileId = 'pocket-local-v1';
+  const actions = new Set(['feed', 'play', 'rest']);
+  const transcriptLimit = 500;
+  const visibleLimit = 24;
+  let clock;
+  let runtime;
+  let scope;
+  let role;
+  let roles;
+  let manifest;
+  let appearance;
+  let state;
+  let session;
+  let messages;
+  let sessions;
+  let sessionRules;
+  let companion;
+  let care;
+  let careContext;
+  let careRequest;
+  let careTick;
+  let careReady;
+  let careDelivery;
+  let book;
+  let collection;
+  let collectionWarning;
+  let previewId = 0;
+  const books = core.createCollectionWorldbook({ byteLength: bytes, randomUUID: () => scope?.platform.newId() ?? 'preview-' + ++previewId,
+    hash: value => [0, 1, 2, 3].map(seed => stableKey(seed + JSON.stringify(value))).join('') });
+
+  function collectionSnapshot(group) {
+    if (!group?.worldbook) return null;
+    const { base } = books.packageBase(group.id, group.name, group.worldbook);
+    const workspace = { ...books.empty(base), spoilers: group.spoilers === true, enabled: group.enabled !== false };
+    return { base, workspace, member: true, revision: group.revision };
+  }
+
+  function useCollection(group) {
+    collection = null;
+    collectionWarning = '';
+    try { collection = collectionSnapshot(group); }
+    catch (error) { collectionWarning = '集合世界书加载失败：' + error.message; }
+  }
+  let wardrobe;
+  let tryingOn = false;
+  let wardrobeCatalog;
+  let wardrobeCache;
+  let appearanceSession;
+  let character;
+  let decodeDialogue;
+  let draftReply = '';
+  let presets;
+  let profile;
+  let facts;
+  let persona;
+  let model;
+  let pendingTransport;
+  let wakeTransport;
+  let hashText;
+  let publish;
+  let replyId = '';
+  let status = '';
+  let edgePose = '';
+  let historyOffset = 0;
+  let dirty = false;
+  const packets = [];
+  const timers = new Map();
+
+  const tabs = new Set(['outfit', 'headwear', 'pose', 'expression']);
+  const memoryPorts = () => ({ hash: hashText, randomId: scope.platform.newId, byteLength: text => bytes(text) });
+  function bytes(text) {
+    return Array.from(text).reduce((size, character) => {
+      const code = character.codePointAt(0);
+      return size + (code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4);
+    }, 0);
+  }
+
+  function stableKey(text) {
+    let left = 2166136261, right = 2654435761;
+    for (const char of text.normalize('NFKC').trim()) {
+      left = Math.imul(left ^ char.codePointAt(0), 16777619);
+      right = Math.imul(right ^ char.codePointAt(0), 2246822519);
+    }
+    return [left, right].map(value => (value >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+
+  function schedule(delay, invoke) {
+    const key = Symbol();
+    timers.set(key, { at: clock.mono + delay, invoke });
+    return () => timers.delete(key);
+  }
+
+  const host = core.createHostProtocol({
+    dispatch,
+    write: packet => packets.push(packet),
+    scheduleTimeout: (_, expire) => schedule(5000, expire),
+  });
+
+  function view() {
+    const { reason, next, lastResult } = care.status(careContext);
+    const nextHour = new Date(clock.wall);
+    nextHour.setMinutes(60, 0, 0);
+    return {
+      name: manifest.name,
+      proactive: { config: companion.proactiveConfig, reason, next, lastResult },
+      hunger: state.hunger,
+      energy: state.energy,
+      cleanliness: state.cleanliness,
+      sleeping: roles.sleeping(state),
+      sleepBoundary: state.sleepOverride?.until > clock.wall ? state.sleepOverride.until :
+        roles.sleeping(state, nextHour.getTime()) !== roles.sleeping(state) ? nextHour.getTime() : 0,
+      adultMode: state.settings.adultMode,
+      status,
+      replyId,
+      edgePose,
+      historyOffset,
+      historyTotal: messages.length,
+      ...(historyOffset ? { historyPage: messages.slice(Math.max(0, messages.length - historyOffset - visibleLimit), messages.length - historyOffset) } : {}),
+      messages: messages.slice(-visibleLimit),
+      session,
+      sessions: [...sessions.values()].map(value => value.info).sort((left, right) => Number(right.pinned) - Number(left.pinned) || right.updatedAt - left.updatedAt),
+      character: { id: manifest.characterId, version: manifest.packageVersion, identity: profile.identity,
+        styleRules: profile.styleRules || [], relationships: profile.relationships || [], preferences: state.character,
+        worldview: profile.worldview || [], facts: facts.slice(0, 100).map(({ topic, text }) => ({ topic, text })) },
+      memories: core.memoryRecall.items(companion.memories.slice(-100)),
+      memorySettings: { automatic: companion.automaticMemory, pending: companion.pending.length,
+        due: !!model.memoryModel && core.memoryRuntime.extractionDue(companion) },
+      events: companion.events,
+      reminders: companion.events.flatMap(event => {
+        let occurrence = core.importantEvents.occurrence(event, clock.wall);
+        if (event.annual && occurrence !== null && occurrence < clock.wall) occurrence = core.importantEvents.occurrence(event, clock.wall + 86400001);
+        if (occurrence === null || occurrence < clock.wall) return [];
+        return [{ id: event.id, title: event.title, time: occurrence - event.remindMinutes * 60000,
+          occurrence, revision: event.revision }];
+      }),
+      collectionWarning,
+      collection: collection && { name: collection.base.name, enabled: collection.workspace.enabled,
+        entries: collection.base.entries.filter(entry => !entry.spoiler || collection.workspace.spoilers).map(({ id, title }) => ({ id, title })) },
+      book: { enabled: book.enabled, budget: book.budget, entries: book.entries.map(({ id, title, enabled }) => ({ id, title, enabled })) },
+      model,
+      wardrobe: wardrobe ? wardrobeView() : null,
+    };
+  }
+
+  function snapshot() {
+    return { version: 2, characterId: manifest.characterId, state, activeSessionId: session.id,
+      sessions: [...sessions.values()], companion, book };
+  }
+
+  function setSession(record) {
+    if (session?.id !== record.info.id) historyOffset = 0;
+    session = record.info;
+    messages = record.messages;
+    state.history = record.history;
+  }
+
+  function storeSession() {
+    sessions.set(session.id, { info: session, messages, history: state.history });
+  }
+
+  function wardrobePresets(pack) {
+    const { presets: base = {}, wardrobe: extra = {}, clothing = {} } = pack;
+    const entries = { ...base.entries, ...extra.entries, ...clothing.entries };
+    const sources = [clothing, base, extra];
+    const assetPrivacy = Object.fromEntries(sources.flatMap(source => Object.entries(source.assetPrivacy || {}).filter(([, restricted]) => restricted)));
+    const scopes = new Set(sources.flatMap(source => Object.keys(source.substates || {})));
+    const substates = Object.fromEntries([...scopes].map(scope => {
+      const seen = new Set();
+      const items = sources.flatMap(source => source.substates?.[scope] || []).filter(item => {
+        if (typeof item?.id !== 'string' || !item.id || seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+      return [scope, items.map(item => {
+        const { displayName, ...meta } = clothing.annotations?.[`${scope}:${item.id}`] || {};
+        return { ...item, ...meta, id: item.id, name: displayName || item.name };
+      })];
+    }));
+    return { ...base, entries, substates, assetPrivacy };
+  }
+
+  function wardrobeView() {
+    const draft = wardrobe.view();
+    if (!draft.draft) { wardrobeCache = null; return null; }
+    const key = JSON.stringify([draft, state.settings, state.energy < 18]);
+    if (wardrobeCache?.key === key) return wardrobeCache.value;
+    const { tab, previewPose, fixPose } = draft.draft;
+    const candidate = roles.validateSettings(wardrobe.candidate(), state.settings);
+    const poses = Object.entries(role.composition.poseNames).map(([id, label]) => ({ id, label,
+      enabled: !!appearance.composition.poses[id]?.bodies[candidate.outfit] }));
+    const cards = wardrobeCatalog.build(tab, candidate, state.settings, previewPose, presets)
+      .filter(card => tab !== 'outfit' || card.enabled);
+    const states = new Map((presets.substates[`${previewPose}:${candidate.outfit}`] || []).map(item => [item.id, item]));
+    const face = frame => tab === 'expression' && !appearance.composition.poses[frame.pose]?.back ? faceThumbnail(frame) : frame;
+    const preview = face(scene(null, { ...candidate, pose: previewPose }, null, true));
+    for (const card of cards) {
+      const kind = card.id.split(':', 1)[0];
+      if (kind === 'substate') {
+        const item = states.get(card.id.slice('substate:'.length));
+        const basic = !item || (item.opening !== 'open' && (item.bodyKind === 'normal' ||
+          (!item.bodyKind && (item.wear || ['original', 'fixed'].includes(core.substateCatalog.group(item.name))))));
+        card.section = basic ? '着装状态' : '特殊状态组合';
+      } else {
+        card.section = { outfit: '衣服', shoes: '鞋履', headwear: '头饰', waist: '腰饰', pose: '姿态',
+          front: '表情', expression: '表情', eyes: '眼睛', mouth: '嘴型', blush: '脸红' }[kind] || kind;
+      }
+      if (!card.enabled) continue;
+      const option = roles.validateSettings({ ...candidate, ...card.patch, pose: card.previewPose || previewPose }, state.settings);
+      card.thumbnail = card.selected && card.id !== 'blush' ? preview : face(scene(null, option, null, true));
+    }
+    const comparison = tab === 'expression' ? face(scene(null, state.settings, null, true)) : undefined;
+    const value = { ...draft, poses, previewPose, fixPose, tab, cards, preview, comparison };
+    wardrobeCache = { key, value };
+    return value;
+  }
+
+  function faceThumbnail(frame) {
+    const face = frame.pool.filter(layer => layer.dynamic && layer.opacity > 0).map(layer => {
+      const angle = layer.rotation * Math.PI / 180;
+      const cosine = Math.abs(Math.cos(angle)), sine = Math.abs(Math.sin(angle));
+      const width = (layer.width * cosine + layer.height * sine) * layer.scale;
+      const height = (layer.height * cosine + layer.width * sine) * layer.scale;
+      return { x: layer.x + (layer.width - width) / 2, y: layer.y + (layer.height - height) / 2, width, height };
+    }).filter(part => part.height > 0 && part.width > 0 && part.height < frame.height * .55 && part.width < frame.width * .9 &&
+      part.x < frame.width && part.y < frame.height && part.x + part.width > 0 && part.y + part.height > 0);
+    const { anchorProfiles, poses } = appearance.composition;
+    const pose = anchorProfiles?.poses?.[frame.pose], outfit = pose?.outfits?.[frame.outfit];
+    const head = [outfit?.states?.[frame.substate], outfit?.defaults, pose?.defaults, anchorProfiles?.defaults, poses[frame.pose]?.anchors]
+      .map(profile => profile?.head).find(point => point && [point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1));
+    const start = Math.max(0, Math.min(.95, head ? head.y - .06 : frame.contentTop));
+    let height = Math.max(1, Math.ceil(frame.height * Math.min(.42, (1 - start) * .5))), width = Math.min(frame.width, height);
+    let originX = Math.max(0, Math.min(frame.width - width, Math.round(frame.width * (head?.x ?? .5) - width / 2)));
+    let originY = Math.floor(start * frame.height);
+    if (face.length) {
+      const left = Math.min(...face.map(layer => layer.x));
+      const top = Math.min(...face.map(layer => layer.y));
+      const right = Math.max(...face.map(layer => layer.x + layer.width));
+      const bottom = Math.max(...face.map(layer => layer.y + layer.height));
+      const size = Math.ceil(Math.max(right - left, bottom - top, frame.height * .12) * 1.65);
+      width = Math.min(frame.width, size);
+      height = Math.min(frame.height, size);
+      originX = Math.max(0, Math.min(frame.width - width, Math.floor((left + right - width) / 2)));
+      originY = Math.max(0, Math.min(frame.height - height, Math.floor((top + bottom - height) / 2)));
+    }
+    return { ...frame, width, height,
+      pool: frame.pool.map(layer => ({ ...layer, x: layer.x - originX, y: layer.y - originY })) };
+  }
+
+  function renderPose(settings, preview) {
+    if (!preview && !tryingOn && edgePose && !roles.sleeping(state)) return edgePose;
+    if (preview || !roles.sleeping(state)) return settings.pose;
+    return appearance.composition.poses.sitting ? 'sitting' : role.composition.defaults.pose;
+  }
+
+  function changePrivacy(enabled) {
+    if (typeof enabled !== 'boolean') throw Error('请选择素材显示范围');
+    tryingOn = false;
+    wardrobe.close();
+    wardrobeCache = null;
+    edgePose = '';
+    const settings = roles.validateSettings({ adultMode: enabled }, state.settings);
+    if (!enabled) {
+      settings.pantsReturn = null;
+      for (const [outfit, choices] of Object.entries(settings.outfitSubstates)) {
+        for (const pose of Object.keys(choices)) {
+          choices[pose] = role.composition.activeSubstate(presets, settings, outfit, pose);
+        }
+      }
+    }
+    state.settings = settings;
+    appearanceSession = new character.CharacterSession(settings, 'home', settings.pose, 'pocket');
+    publish({ kind: 'describe', payload: scene() });
+    dirty = true;
+    return view();
+  }
+
+  function assetAllowed(id, settings) {
+    const asset = appearance.composition.assets[id];
+    return !!asset && (settings.adultMode === true || !asset.restricted && !presets.assetPrivacy?.[id]);
+  }
+
+  function overlayEdge(pose) {
+    if (pose != null && !['standing', 'sitting'].includes(pose)) throw Error('边缘姿态无效');
+    if (pose) {
+      const art = appearance.composition;
+      const settings = role.composition.poseSettings(presets, state.settings, pose);
+      if (tryingOn || roles.sleeping(state) || !settings || !art.poses[pose]?.bodies[settings.outfit] ||
+          appearanceSession.locks.pose && appearanceSession.settings.pose !== pose) return view();
+      const { body } = role.composition.resolve(appearance, settings, pose);
+      const edit = role.composition.resolveEdit(presets, settings, settings.outfit, pose);
+      if (!assetAllowed(body, settings) || !settings.adultMode && edit && role.composition.projectRestricted(presets, edit)) return view();
+    }
+    edgePose = pose || '';
+    publish({ kind: 'state', payload: scene() });
+    return view();
+  }
+
+  function scene(animation, settings = state.settings, speech, preview = false) {
+    const sleeping = !preview && roles.sleeping(state);
+    const pose = renderPose(settings, preview);
+    settings = role.composition.poseSettings(presets, settings, pose) || settings;
+    const selected = role.composition.resolve(appearance, settings, pose);
+    const { assets } = appearance.composition;
+    const project = role.composition.resolveEdit(presets, settings, selected.settings.outfit, selected.pose);
+    const { contentTop = 0 } = selected.info;
+    const { width, height } = project || selected.info;
+    const family = (base, outfits) => outfits ? outfits[selected.settings.outfit] || { neutral: base?.neutral } : base || {};
+    const eyeMaps = family(selected.info.runtimeEyes, selected.info.runtimeEyesByOutfit);
+    const mouthMaps = family(selected.info.runtimeMouths, selected.info.runtimeMouthsByOutfit);
+    const manual = !sleeping && settings.expression === 'custom';
+    const preset = core.expression.profiles[settings.expression];
+    const speaking = !preview && !sleeping && !selected.info.back &&
+      (Object.values(eyeMaps).some(Boolean) || Object.values(mouthMaps).some(frames => frames?.some(Boolean)));
+    const shown = sleeping ? core.expression.profiles.sleep : preset || core.expression.profiles[state.energy < 18 ? 'tired' : 'neutral'];
+    const emotions = speaking ? [...new Set(['neutral', ...Object.keys(core.expression.profiles)])].slice(0, 32) : [];
+    const unit = 100 / Math.max(width, height);
+    const ir = core.compilePresentationIR({ width: Math.max(1, Math.round(width * unit)),
+      height: Math.max(1, Math.round(height * unit)), contentTop, pose: selected.pose,
+      outfit: selected.settings.outfit, substate: role.composition.activeSubstate(presets, settings),
+      assetRevision: 1, allowRestricted: settings.adultMode === true, anchors: {} }, {
+      idle: shown, blink: speaking && !!eyeMaps.blink, gaze: speaking && !manual && !preset && state.energy >= 18 && !!(eyeMaps['look-left'] || eyeMaps['look-right']),
+      emotions, select: emotion => {
+        const resting = { ...(core.expression.profiles[emotion] || shown), dialogue: true };
+        return { resting, speaking: animation === 'eat' ? { ...resting, mouth: 'eat' } : resting };
+      },
+      allowed: id => assetAllowed(id, settings),
+      layers: sample => {
+        const eye = sample.eyes.replace(/^eyes-/, '');
+        const custom = manual && !sample.dialogue;
+        const extras = selected.info.back ? {} : {
+          eyes: (custom && selected.info.expressionEyes?.[settings.expressionEyes]) || eyeMaps[custom ? 'neutral' : eye] || eyeMaps.neutral,
+          mouth: (() => {
+            const [, family, index] = /^(.*?)(?:-([12]))?$/.exec(sample.mouth);
+            return (custom && selected.info.expressionMouths?.[settings.expressionMouth]) || mouthMaps[custom ? 'neutral' : family]?.[Number(index || 0)] || mouthMaps.neutral?.[0];
+          })(),
+          blush: (custom ? settings.expressionBlush : sample.blush) && (selected.info.expressionBlush?.[sample.blushVariant] || selected.info.runtimeBlush),
+        };
+        const standard = [...selected.ids, ...Object.values(extras).filter(Boolean)].filter(id => assets[id]);
+        const mapped = (assetId, layer = {}) => {
+          const { x, y, width, height } = assets[assetId];
+          const facial = ['eyes', 'mouth', 'blush'].includes(layer.slot) || Object.values(extras).includes(assetId);
+          const placed = facial && layer.follow && !layer.x && !layer.y && project.width === selected.info.width && project.height === selected.info.height;
+          const left = project && !placed ? (project.width - width) / 2 + (layer.x || 0) : x;
+          const top = project && !placed ? (project.height - height) / 2 + (layer.y || 0) : y;
+          return { assetId, x: left * unit, y: top * unit, width: width * unit, height: height * unit,
+            rotation: layer.rotation || 0, scale: layer.scale ?? 1, opacity: layer.opacity ?? 1,
+            dynamic: facial || !preview && layer.frames?.length > 1,
+            ...(!preview && layer.frames?.length > 1 ? { frames: layer.frames, fps: Math.max(1, Math.min(24, Math.round(project.states[0].fps || 8))) } : {}) };
+        };
+        if (!project?.states?.[0]?.layers?.length) return standard.sort((left, right) => assets[left].order - assets[right].order).map(id => mapped(id));
+        const slots = { ...extras, body: selected.body,
+          headwear: selected.info.headwear?.[settings.headwear], waist: selected.info.waist?.[settings.waist] };
+        for (const key of ['headwear', 'waist']) if (!selected.ids.includes(slots[key])) delete slots[key];
+        return project.states[0].layers.flatMap(layer => {
+          if (layer.visible === false) return [];
+          const id = layer.follow ? slots[layer.slot] : layer.frames?.find(frame => assets[frame]);
+          return id && assets[id] ? [mapped(id, layer.follow ? { ...layer, frames: [] } : layer)] : [];
+        });
+      },
+    });
+    if (preview) return ir;
+    const valid = value => ({ happy: 'amused', sad: 'concern' })[value] || (Object.hasOwn(core.expression.profiles, value) ? value : 'neutral');
+    const segments = speech && (speech.presentation || core.expression.segments(speech.text));
+    const enter = speech && valid(speech.face?.reaction || speech.emotion || speech.expression || speech.presentation?.[0]?.emotion || core.expression.infer(speech.text));
+    const settle = speech && valid(speech.face?.settle || speech.emotion || speech.expression || speech.presentation?.at(-1)?.emotion || enter);
+    const expression = speech && speaking ? { id: speech.id, version: 1, seq: 0, elapsed: 0, offset: 0, speaking: true,
+      ended: false, phase: 'play', active: true, dialogue: true, silent: false, policy: false, minimumMs: 0,
+      priority: '', enter, settle, segments: segments.map(({start, end, emotion, sweat}) =>
+        ({start, end, emotion: speech.face || speech.emotion || speech.expression ? settle : valid(emotion), sweat})) } : undefined;
+    return { ...ir, mirror: false, nativeAnimation: { sleeping, energy: state.energy, speechAnimation: animation || '',
+      ...(expression ? { expression } : {}) }, tracks: [] };
+  }
+
+  function update(result, textOnly = false) {
+    dirty = true;
+    if (!publish || textOnly) return view();
+    if (result?.text) { status = result.text; replyId = scope.platform.newId(); }
+    const speech = result?.text ? { ...result, id: replyId } : null;
+    const preview = tryingOn && wardrobe.candidate();
+    publish({ kind: 'state', payload: scene(result?.animation, preview ? roles.validateSettings(preview, state.settings) : state.settings, speech) });
+    return view();
+  }
+
+  async function start(params) {
+    if (runtime) throw Error('pocket-already-started');
+    const { pack, saved, instanceId, assetRevision, modelSettings } = params;
+    manifest = pack.manifest;
+    appearance = pack.appearance;
+    if (saved && (saved.characterId !== manifest.characterId || !saved.state ||
+      (saved.version === 1 ? !Array.isArray(saved.messages) || !saved.session?.id : saved.version !== 2 || !Array.isArray(saved.sessions)))) {
+      throw Error('角色存档格式无效');
+    }
+    const documents = {
+      dialogue: { lines: [] },
+      facts: { facts: [], evidence: {} },
+      relationship: { id: 'companion', label: '伙伴', instruction: '以日常陪伴的方式相处。', sceneInstruction: '', branch: 'none', groups: [] },
+      canonRules: { sceneTerms: { home: '日常' }, outfitScene: {}, gates: {}, groupGates: {} },
+      interactionDialogue: { outfits: {}, actions: {}, defaults: {}, evidence: {} },
+      layeredDialogue: { outfits: {}, back: {} },
+      ...pack,
+    };
+    profile = documents.profile;
+    facts = documents.facts.facts || [];
+    persona = documents.persona;
+    hashText = stableKey;
+    model = modelSettings ?? { baseUrl: '', model: '', enabled: false, hasKey: false };
+    const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
+    const boundaries = text => new Set([0, ...Array.from(segmenter.segment(text), part => part.index + part.segment.length)]);
+    decodeDialogue = core.createDialogueDecoder({ boundaries, maxText: 2000, diagnostic: () => ({}),
+      validateDialogue(value) {
+        if (!Array.isArray(value?.segments)) throw Error('模型返回的台词格式无效。');
+      } });
+    const { characterId, packageVersion } = manifest;
+    const identity = { characterId, packageVersion };
+    let nextId = 0;
+    const platform = {
+      now: () => clock.wall,
+      monotonicMs: () => clock.mono,
+      newId: () => instanceId + '-' + ++nextId,
+      schedule,
+      readResource(key, context) {
+        if (context.pack.characterId !== characterId || context.pack.packageVersion !== packageVersion || !Object.hasOwn(documents, key)) {
+          throw Error('pocket-invalid-resource');
+        }
+        return documents[key];
+      },
+    };
+    if (!params.textOnly) publish = core.createPresentationStream(instanceId, event => host.send('presentation.event', event), { plans: true });
+    let startupError;
+    runtime = core.createCoreRuntime({ platform, registry: core.createRuntimeRegistry(),
+      onError(stage, error) { if (stage === 'start') startupError = error; }, binding: {
+      pack: identity, profile: { characterId, profileId }, instance: { ...identity, profileId, instanceId },
+    }, create(runtimeScope) {
+      scope = runtimeScope;
+      return {
+        start() {
+          role = core.createRoleDialogue({ manifest, platform: scope.platform, hash: () => assetRevision, boundaries });
+          scope.own(() => role.composition.dispose());
+          scope.own(() => role.interaction.dispose());
+          const daily = core.createDaily({ behavior: pack.behavior, canon: role.canon });
+          const services = { ...role, daily };
+          roles = core.createRoleState({ characterId, persona: pack.persona, service: key => services[key], now: platform.now,
+            appearance: role.composition, art: appearance.composition, expressions: core.expression.names, adapter: manifest.runtime.adapter });
+          state = roles.normalize(saved?.state);
+          roles.advance(state, clock.wall, true);
+          sessionRules = core.createSessionRules(scope.platform);
+          const initial = saved?.session ?? sessionRules.initial();
+          const records = saved?.sessions ?? [{ info: initial, messages: saved?.messages ?? [], history: state.history }];
+          sessions = new Map(records.map(entry => [entry.info.id, entry]));
+          setSession(sessions.get(saved?.activeSessionId ?? initial.id) ?? sessions.values().next().value ?? { info: initial, messages: [], history: [] });
+          storeSession();
+          companion = saved?.companion ?? core.companionStore.defaults();
+          setupCare();
+          book = saved?.book ? core.worldbook.validate(saved.book, characterId) : core.worldbook.empty(characterId);
+          useCollection(pack.collection);
+          if (!publish) return;
+          presets = wardrobePresets(pack);
+          const substates = core.createSubstateCatalog({ name: manifest.name, profile, manifest: appearance,
+            assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })),
+            composition: role.composition, fileExists: file => Object.values(appearance.composition.assets).some(asset => asset.file === file) });
+          character = core.createCharacterState({ state: roles, composition: role.composition, substates, presets, nextId: platform.newId,
+            pack: { manifest, read: key => documents[key], catalog: () => ({ assets: Object.entries(appearance.composition.assets).map(([id, asset]) => ({ ...asset, id, source: asset.file })) }),
+              file(file) { if (!Object.values(appearance.composition.assets).some(asset => asset.file === file)) throw Error('素材缺失'); } } });
+          appearanceSession = new character.CharacterSession(state.settings, 'home', state.settings.pose, 'pocket');
+          wardrobeCatalog = core.createWardrobeCatalog({ composition: role.composition, appearance, rules: pack.appearanceRules,
+            expression: core.expression, text: key => ({ shoesOn: '穿鞋', shoesOff: '脱鞋', auto: '自动表情', blush: '脸红',
+              waist: '腰饰', eyes: '眼睛', mouth: '嘴型', front: '切至正面' })[key] || key });
+          wardrobe = core.createWardrobeDraft({ current: () => state.settings, blocked: () => false, apply(patch) {
+            appearanceSession.sync(state.settings, presets);
+            const event = appearanceSession.prepareManual(platform.newId(), patch, presets);
+            if (!event || !appearanceSession.validatePlan([event], presets) || !appearanceSession.commit(event.id, event.revision)) {
+              return { error: '当前角色没有可应用的搭配或素材。' };
+            }
+            state.settings = appearanceSession.settings;
+            edgePose = '';
+            return { ok: true };
+          } });
+          scope.own(() => wardrobe.dispose());
+          publish({ kind: 'describe', payload: scene() });
+        },
+        activity(suspended, now) {
+          if (!suspended) roles.advance(state, now, true);
+          publish?.({ kind: 'activity', payload: { active: !suspended } });
+        },
+        save() { dirty = true; },
+      };
+    } });
+    const ready = await runtime.ready;
+    if (ready.phase !== 'ready') throw Error(`${manifest.name} 启动失败：${startupError?.message || ready.reasonCode}`);
+    return view();
+  }
+
+  function chatAppearance(input) {
+    if (tryingOn || wardrobe.view().draft || roles.sleeping(state)) return null;
+    appearanceSession.sync(state.settings, presets);
+    const context = appearanceSession.context(presets);
+    if (!context.automatic || core.otherTarget(input.text, context)) return null;
+    const choices = wardrobeCatalog.build('outfit', state.settings, state.settings, context.pose, presets);
+    const enabled = new Set(choices.filter(card => card.enabled).map(card => card.id));
+    context.candidates = Object.fromEntries(Object.entries(context.candidates).filter(([id, poses]) =>
+      enabled.has('outfit:' + id) && Object.keys(poses).length));
+    context.wardrobeOutfits = Object.fromEntries(Object.keys(context.candidates).map(id => [id, context.outfitNames[id]]));
+    context.substateCandidates = context.substateCandidates.filter(row => row.automatic && enabled.has('substate:' + row.id));
+    const selection = core.wardrobeRequest({ text: input.text, currentInput: input, appearanceContext: context });
+    if (selection && selection.kind !== 'outfit') return null;
+    const requested = selection ? core.wardrobeAction(selection.outfit) : core.request(input.text, context)?.action;
+    if (!requested && !/换|穿|脱|披|坐|站|起身|转身|转过|回头|姿势|姿态|背对|面向|拉链|搭配|衣服|衣装/.test(input.text)) return null;
+    const options = Object.entries(context.candidates).map(([id, poses]) => ({ id, name: context.outfitNames[id], poses: Object.keys(poses) }));
+    const instruction = '本轮仅按用户对当前角色的明确请求改变外观。接受时 HEAD 设 intent="accept"，appearance 填目标对象，例如 {"outfit":"服装ID","pose":"姿态ID"}，只填写变化字段，或单独填 {"substate":"当前搭配细节ID"}。拒绝、假设、引用、回忆或目标不可用时填 null，保持画面，台词与实际变化一致。以下是可用搭配资料：' +
+      JSON.stringify({ options, poses: context.poseNames, details: context.substateCandidates.map(({ id, name }) => ({ id, name })),
+        requested: requested && { outfit: requested.outfit, pose: requested.pose, substate: requested.substate } });
+    return { context, requested, instruction };
+  }
+
+  function prepareAppearance(head, choice, input) {
+    if (!choice || head?.intent !== 'accept') return null;
+    const { context, requested } = choice;
+    const target = head.appearance ?? requested;
+    if (!target || typeof target !== 'object' || Array.isArray(target) || target.basis === 'noncurrent' || target.steps ||
+        target.meaning && (target.meaning.actor !== 'character' || !['action', 'request'].includes(target.meaning.mode))) return null;
+    const { outfit, pose, substate } = target;
+    if (![outfit, pose, substate].some(Boolean) || [outfit, pose, substate].some(value => value !== undefined && typeof value !== 'string')) return null;
+    if (requested?.outfit && requested.outfit !== outfit || requested?.pose && requested.pose !== pose ||
+        requested?.substate && requested.substate !== substate) return null;
+    if (substate) {
+      if (outfit || pose || !context.substateCandidates.some(row => row.id === substate)) return null;
+    } else {
+      if (!Object.hasOwn(context.candidates, outfit ?? context.outfit)) return null;
+      const poses = context.candidates[outfit ?? context.outfit];
+      if (!poses || !Object.hasOwn(poses, pose ?? context.pose)) return null;
+    }
+    const action = { signal: 'neutral', basis: 'instruction', outfit, pose, substate,
+      meaning: { actor: 'character', mode: 'request', operation: 'change' } };
+    if (!core.request(input.text, context, { appearance: action })) return null;
+    const plan = appearanceSession.prepareTurn(scope.platform.newId(), action, appearanceSession.versions,
+      presets, appearanceSession.epoch, '', input.text);
+    if (plan?.events.length !== 1 || !appearanceSession.validatePlan(plan.events, presets)) return null;
+    return plan.events[0];
+  }
+
+  function chat(text, signal, textOnly) {
+    const request = core.admitDialogue(text, { name: manifest.name });
+    if (request.error) return { ...view(), notice: request.error };
+    if (companion.proactiveConfig.enabled) care.noteUser(careContext);
+    let presentation;
+    let notice;
+    return core.runDialogue(request.input, { channel: 'pocket' }, {
+      now: scope.platform.now, newId: scope.platform.newId, signal,
+      current: runtime.accepting, sessions: () => ({
+        active: () => session,
+        append(id, rows) {
+          if (id !== session.id) throw Error('pocket-invalid-session');
+          historyOffset = 0;
+          messages = trimTranscript([...messages, ...rows]);
+          session = sessionRules.append(session, rows);
+          dirty = true;
+        },
+      }),
+      history: () => state.history, pending(value) { draftReply = value?.draft || ''; },
+      config: () => ({ model: model.enabled ? model.model : 'local-dialogue' }),
+      async generate(request) {
+        roles.advance(state);
+        if (model.enabled) {
+          const choice = textOnly ? null : chatAppearance(request.input);
+          const streaming = model.streaming !== false;
+          const filter = new core.StreamDialogueFilter();
+          const reply = await core.generateDialogue({ config: { ...request.config, ...state.character,
+            collectionWorldbook: collection, inlinePresentation: true, inlineAppearanceContext: choice?.context, frontendRouting: { streaming },
+            prompt: model.prompt || '', worldbook: book, timelineOrder: session.timelineOrder, sessionSummary: session.summary,
+            memories: session.memoryPolicy === 'isolated' ? [] : recall(request.prepared.text) },
+            history: request.history, text: request.prepared.text, stats: state, structured: true,
+            onDelta(delta) {
+              const visible = filter.push(delta);
+              if (visible) request.onDelta(visible);
+            }, onResult: request.onResult }, {
+            selectCollection: books.select, now: scope.platform.now, adapter: manifest.runtime.adapter, persona: persona ?? {
+              roleInstruction: '', evidenceInstruction: '', responseInstruction: '',
+            }, canon: role.canon, mood: role.mood, touchDialogue: role.touchDialogue,
+            async request(body, onDelta) {
+              if (choice) body.messages.push({ role: 'system', content: choice.instruction });
+              if (streaming) body.stream = true;
+              const response = await transport(body, signal, streaming ? onDelta : null);
+              if (response?.choices?.[0]?.finish_reason === 'length') throw Error('回复已达输出上限，请重新发送。');
+              return response;
+            },
+            decode(content, onFullText) {
+              if (content.includes('<<<DESKET:') && (!content.startsWith(core.HEAD_START) || !content.endsWith(core.END_MARKER))) {
+                throw Error('模型回复中断，请重新发送。');
+              }
+              const decoded = decodeDialogue(content, { mood: role.mood, onFullText });
+              if (!decoded.text.trim() || decoded.text.includes('<<<DESKET:') || content.startsWith(core.HEAD_START) && !decoded.head) {
+                throw Error('模型回复格式无效，请重新发送。');
+              }
+              return decoded;
+            }, note() {},
+            text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '回复达到显示上限。' },
+          });
+          if (typeof reply === 'string') return { text: reply };
+          const appearanceEvent = prepareAppearance(reply.head, choice, request.input);
+          if (!textOnly && reply.head?.intent === 'accept' && reply.head.appearance && !appearanceEvent) notice = '当前搭配无法应用，已保留原来的外观。';
+          return { text: reply.text, presentation: reply.presentation, appearanceEvent };
+        }
+        const line = roles.interact(state, 'hello');
+        return { text: line.text, presentation: core.expression.segments(line.text) };
+      },
+      validatePresentation() {}, localPresentation: core.expression.segments,
+      publish(_, assistant, history, event) {
+        const change = event.appearance;
+        if (change && appearanceSession.commit(change.id, change.revision)) {
+          state.settings = appearanceSession.settings;
+          edgePose = '';
+        }
+        presentation = assistant.presentation;
+        state.history = history ?? state.history;
+        status = assistant.spokenText;
+        storeSession();
+      },
+      remember(user, assistant, _plan, extract) {
+        if (model.memoryModel && extract) {
+          companion.routes.memory.enabled = true;
+          core.memoryRuntime.recordChat(companion, user, recall(user.text).map(item => item.id), true, scope.platform.now);
+        }
+      },
+    }).then(result => result.error ? { ...view(), notice: result.error } :
+      { ...update({ animation: 'talk', text: result.spokenText, presentation }, textOnly), notice });
+  }
+
+  function recall(query) {
+    return core.memoryRecall.legacyRetrieve({ memories: companion.memories }, query, core.memoryRecall.tokens);
+  }
+
+  function trimTranscript(rows) {
+    let turns = 0, events = 0;
+    return rows.slice().reverse().filter(row => row.kind === 'event' ? ++events <= 30 : ++turns <= transcriptLimit).reverse();
+  }
+
+  function setupCare() {
+    companion.proactiveConfig = core.proactiveConfig.config({ ...companion.proactiveConfig, channel: 'desktop' });
+    companion.proactive = core.proactiveConfig.state(companion.proactive);
+    care = core.proactive.createProactiveRuntime({ clock: scope.platform.now, createId: scope.platform.newId,
+      resumeOverdue: true, createController: () => ({ signal: { aborted: false }, abort() { this.signal.aborted = true; } }),
+      combineSignals: (...signals) => ({ get aborted() { return signals.some(signal => signal.aborted); } }) });
+    careContext = {
+      store: { data: companion }, jobs: new Set(), pendingJobs: new Set(), proactiveService: () => care,
+      change(apply) { apply(companion); dirty = true; },
+      cancel() { careRequest?.reject(Error('用户正在操作')); },
+      async job(name, run) {
+        careContext.jobs.add(name);
+        try { return await run(scope.signal); } finally { careContext.jobs.delete(name); }
+      },
+      proactiveModelReady: () => !!(model.enabled && model.model),
+      proactiveBlocked: () => roles.sleeping(state) || tryingOn ? '角色正在休息或试穿' : '',
+      async proactiveGenerate(signal, config) {
+        const text = core.proactive.instruction;
+        const { query, history, extra } = core.backgroundContext(text, state.history, true, config.maxOutputTokens);
+        let fallback = false;
+        const reply = await core.generateDialogue({ text, history, stats: state, maxTokens: config.maxOutputTokens,
+          onResult(result) { fallback = result.status === 'fallback'; },
+          config: { ...state.character, ...extra, collectionWorldbook: collection, model: model.model, prompt: model.prompt || '', worldbook: book,
+            timelineOrder: session.timelineOrder, sessionSummary: session.summary,
+            memories: session.memoryPolicy === 'isolated' ? [] : recall(query) } }, {
+          now: scope.platform.now, adapter: manifest.runtime.adapter, persona, canon: role.canon, mood: role.mood,
+          touchDialogue: role.touchDialogue, selectCollection: books.select, note() {},
+          text: { truncate: (value, limit) => value.slice(0, limit), MAX_TEXT: 2000, diagnostic: () => ({}), warning: '' },
+          request(body) {
+            if (signal.aborted) throw Error('请求已取消');
+            return new Promise((resolve, reject) => {
+              const { id, expires } = companion.proactive.task;
+              careRequest = { id, expires, resolve, reject, sessionId: session.id, revision: messageRevision(sessions.get(session.id)) };
+              careReady({ id, body });
+            });
+          },
+        });
+        return fallback ? '' : reply;
+      },
+      deliverProactive({ id, text }) {
+        const row = { id, text, role: 'assistant', kind: 'event', channel: 'pocket', time: clock.wall, context: { source: 'proactive' } };
+        messages = trimTranscript([...messages, row]);
+        session = sessionRules.append(session, [row]);
+        state.history = [...state.history, { role: 'assistant', content: text }].slice(-12);
+        historyOffset = 0;
+        storeSession();
+        careDelivery = row;
+        return { status: 'presented' };
+      },
+    };
+  }
+
+  async function cancelCare() {
+    if (!careRequest) return;
+    care.cancel(careContext, '状态已改变，已跳过');
+    await careTick;
+    careRequest = null;
+  }
+
+  async function prepareCare(params) {
+    if (careRequest && careRequest.expires <= clock.wall) await cancelCare();
+    if (careRequest || !companion.proactiveConfig.enabled) return {};
+    roles.advance(state);
+    if (params.desktop && clock.wall >= companion.proactive.next) {
+      companion.proactive.next = clock.wall + 900000;
+      companion.proactive.lastResult = '电脑正在负责主动关心，手机稍后再检查';
+      dirty = true;
+      return { state: view() };
+    }
+    careDelivery = null;
+    const ready = new Promise(resolve => { careReady = resolve; });
+    careTick = care.tick(careContext);
+    const request = await Promise.race([ready, careTick.then(() => ({}))]);
+    careReady = null;
+    return { ...request, state: view() };
+  }
+
+  async function finishCare(params) {
+    if (!careRequest || params.id !== careRequest.id) return view();
+    if (params.cancel || careRequest.expires <= clock.wall || careRequest.sessionId !== session.id ||
+        careRequest.revision !== messageRevision(sessions.get(session.id))) {
+      await cancelCare();
+      return view();
+    }
+    if (params.response) careRequest.resolve(params.response);
+    else careRequest.reject(Error('模型连接失败'));
+    await careTick;
+    careRequest = null;
+    if (!careDelivery) return view();
+    const delivered = careDelivery;
+    careDelivery = null;
+    return { ...(params.background ? view() : update({ text: delivered.text, animation: 'talk' })), careMessage: delivered.text };
+  }
+
+  function transport(body, signal, onDelta) {
+    if (signal.aborted || pendingTransport) throw Error('模型请求已取消或正在进行');
+    return new Promise((resolve, reject) => {
+      pendingTransport = { body, resolve, reject, onDelta };
+      wakeTransport?.();
+    });
+  }
+
+  function selectedEntry(id) { return book.entries.find(entry => entry.id === id); }
+
+  function messageRevision(record) {
+    return record ? `${record.info.messageCount}:${record.messages.at(-1)?.id ?? ''}` : '';
+  }
+
+  function assist(method, params) {
+    const { kind, sessionId, prefix, settings } = params;
+    if (!model.enabled) throw Error('请先启用文字聊天模型');
+    const record = sessions.get(sessionId);
+    if (!record || (kind !== 'title' && sessionId !== session.id)) throw Error('会话已切换');
+    const { info } = record;
+    const revision = JSON.stringify([manifest.characterId, info.createdAt, messageRevision(record),
+      ...(kind === 'title' ? [info.title, info.updatedAt] : [])]);
+    if (method === 'assist.prepare') {
+      if (kind === 'title') {
+        const turns = record.messages.filter(row => row.kind !== 'event' && row.channel !== 'qq');
+        const last = turns.at(-1);
+        if (last?.role !== 'assistant' || last.incomplete || turns.at(-2)?.role !== 'user' || turns.at(-2).incomplete) {
+          throw Error('请等待一轮对话结束后再生成标题');
+        }
+      }
+      const body = core.chatAssist.prepare({ kind, prefix, settings, prompts: params.prompts, model: model.model, name: manifest.name,
+        identity: profile.identity, character: state.character, stats: state, appearance: state.settings,
+        messages: record.messages, summary: info.summary });
+      return { body, revision };
+    }
+    if (method !== 'assist.finish' || revision !== params.revision) throw Error('会话已更新');
+    const result = core.chatAssist.decode(kind, params.response, prefix);
+    if (kind !== 'title') return result;
+    return manage('session.update', { id: sessionId, patch: result });
+  }
+
+  function messageSync(method, target, incoming) {
+    const id = target.sessionId;
+    if (method === 'sync.read' && id === undefined) {
+      return { value: { sessions: [...sessions.values()].map(record => ({ id: record.info.id, revision: messageRevision(record) })) } };
+    }
+    const record = sessions.get(id);
+    const revision = messageRevision(record);
+    if (method === 'sync.read') {
+      if (!record) return { value: { revision, rows: [] } };
+      const { title, createdAt, memoryPolicy } = record.info;
+      const rows = record.messages.filter(row => row.kind !== 'event').map(({ id, role, text, time }) => ({ id, role, text, time }));
+      return { value: { revision, info: { id, title, createdAt, memoryPolicy }, rows } };
+    }
+    if (incoming?.expected !== revision) throw Error('手机对话刚刚更新，请稍后同步');
+    const { info, ids, rows } = incoming;
+    if (info?.id !== id || typeof info.title !== 'string' || !Number.isSafeInteger(info.createdAt) ||
+        !core.isSessionUpdateInput({ id, patch: { title: info.title, memoryPolicy: info.memoryPolicy } }) ||
+        !Array.isArray(ids) || !ids.length || ids.length > transcriptLimit || new Set(ids).size !== ids.length ||
+        !Array.isArray(rows) || rows.length > ids.length) throw Error('电脑会话格式无效');
+    const previous = record?.messages ?? [];
+    const known = new Map(previous.map(row => [row.id, row]));
+    const added = [];
+    for (const row of rows) {
+      if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(row.id) || !ids.includes(row.id) ||
+          !['user', 'assistant'].includes(row.role) || typeof row.text !== 'string' || !row.text.trim() ||
+          row.text.length > 12000 || !Number.isSafeInteger(row.time) || row.time < 0) throw Error('电脑消息格式无效');
+      const old = known.get(row.id);
+      if (old) {
+        if (old.text !== row.text || old.role !== row.role || old.time !== row.time) throw Error('同一条消息内容不同，已保留手机记录');
+      } else {
+        known.set(row.id, { id: row.id, role: row.role, text: row.text, time: row.time, channel: 'desktop' });
+        added.push(row);
+      }
+    }
+    const ordered = ids.map(key => known.get(key));
+    if (ordered.some((row, index) => row?.role !== (index % 2 ? 'assistant' : 'user')) || ordered.length % 2) {
+      throw Error('电脑对话缺少完整的问答');
+    }
+    const retained = [...previous.filter(row => row.kind !== 'event' && !ids.includes(row.id)), ...ordered].slice(-transcriptLimit);
+    for (const event of previous.filter(row => row.kind === 'event')) {
+      const index = retained.findIndex(row => row.time > event.time && row.role === 'user');
+      retained.splice(index < 0 ? retained.length : index, 0, event);
+    }
+    if (id === session.id && added.length) care.noteSyncedUser(careContext, added);
+    const base = record?.info ?? { ...sessionRules.create(sessions.size, { title: info.title, memoryPolicy: info.memoryPolicy }),
+      id, createdAt: info.createdAt };
+    const next = sessionRules.append(base, retained);
+    next.messageCount = base.messageCount + added.length;
+    next.updatedAt = Math.max(record?.info.updatedAt ?? 0, ...retained.map(row => row.time));
+    const history = retained.slice(-12).map(row => ({ role: row.role, content: row.role === 'user' ? row.text.slice(0, 2000) : row.text }));
+    const merged = { info: next, messages: retained, history };
+    sessions.set(id, merged);
+    if (id === session.id) setSession(merged);
+    dirty = true;
+    return view();
+  }
+
+  function profileSync(method, kind, incoming) {
+    const { portable, restore } = core.portableProfile;
+    storeSession();
+    if (method === 'sync.read') {
+      const source = kind === 'care' ? state : kind === 'wardrobe' ? state.settings : kind === 'summaries'
+        ? { rows: [...sessions.values()].map(record => record.info).filter(info => info.summary) } : { rows: companion[kind] };
+      return { value: portable(kind, source) };
+    }
+    const value = portable(kind, incoming);
+    if (kind === 'care') Object.assign(state, value, { lastUpdated: clock.wall });
+    else if (kind === 'wardrobe') {
+      if (tryingOn) throw Error('请先完成试穿');
+      const next = roles.validateSettings({ ...state.settings, ...value }, roles.defaultSettings());
+      if (JSON.stringify(portable(kind, next)) !== JSON.stringify(value)) throw Error('搭配与本机素材或授权不匹配');
+      state.settings = next;
+      appearanceSession.sync(next, presets);
+    } else if (kind === 'summaries') {
+      const rows = new Map(value.rows.map(item => [item.id, item.summary]));
+      if (value.rows.some(item => !sessions.has(item.id))) throw Error('请先同步对应的对话记录');
+      for (const record of sessions.values()) record.info.summary = rows.get(record.info.id) ?? '';
+    } else restore(kind, value, companion, hashText);
+    return update();
+  }
+
+  function manage(method, params, signal) {
+    if (method === 'sync.read' || method === 'sync.apply') {
+      const target = params.scope;
+      if (target?.characterId !== manifest.characterId || target.version !== manifest.packageVersion) throw Error('请先启动同步目标角色及对应版本');
+      if (core.portableProfile.kinds.includes(target.kind)) return profileSync(method, target.kind, params.value);
+      if (target.kind === 'messages') return messageSync(method, target, params.value);
+      if (!['preferences', 'worldbook'].includes(target.kind)) throw Error('同步范围无效');
+      const preferences = target.kind === 'preferences';
+      const current = preferences ? state.character : book;
+      if (method === 'sync.read') return { value: current };
+      const incoming = params.value;
+      if (preferences) {
+        const keys = ['address', 'relationship', 'catchphrase', 'notes'];
+        if (!incoming || Object.keys(incoming).length !== keys.length || keys.some(key =>
+          typeof incoming[key] !== 'string' || incoming[key].length > 600 || incoming[key].includes('\0'))) throw Error('相处偏好格式无效');
+        state.character = roles.normalize({ ...state, character: incoming }).character;
+      } else book = core.worldbook.validate(incoming, manifest.characterId);
+      dirty = true;
+      return view();
+    }
+    switch (method) {
+      case 'proactive.save': {
+        companion.proactiveConfig = core.proactiveConfig.config({ ...params, channel: 'desktop' });
+        care.reschedule(careContext);
+        dirty = true;
+        return { ...view(), notice: '已保存主动关心设置' };
+      }
+      case 'session.create': {
+        const info = sessionRules.create(sessions.size, params);
+        setSession({ info, messages: [], history: [] });
+        storeSession();
+        break;
+      }
+      case 'session.select': {
+        const value = sessions.get(params.id);
+        if (!value) throw Error('会话不存在');
+        setSession(value);
+        break;
+      }
+      case 'session.update': {
+        const record = sessions.get(params.id);
+        if (!record || !core.isSessionUpdateInput({ id: params.id, patch: params.patch })) throw Error('会话设置无效');
+        record.info = sessionRules.update(record.info, params.patch);
+        if (session.id === params.id) setSession(record);
+        break;
+      }
+      case 'session.history': {
+        if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset >= Math.max(1, messages.length)) throw Error('消息位置已改变');
+        historyOffset = params.offset;
+        return view();
+      }
+      case 'session.delete': {
+        if (sessions.size <= 1 || !sessions.has(params.id)) throw Error('请保留至少一个会话');
+        sessions.delete(params.id);
+        if (session.id === params.id) setSession(sessions.values().next().value);
+        break;
+      }
+      case 'character.preferences': {
+        const previous = state.character;
+        state.character = roles.normalize({ ...state, character: { ...previous, ...params } }).character;
+        break;
+      }
+      case 'memory.list': return { ...view(), memories: core.memoryRecall.items((params.query ? recall(params.query) : companion.memories).slice(-100)) };
+      case 'group.remember': {
+        if (params.characterId !== manifest.characterId || !params.source || !params.text?.trim() || params.text.length > 600) throw Error('请核对记忆内容和目标角色');
+        const previous = companion.memories.find(item => item.sources.includes(params.source));
+        if (previous && previous.text !== params.text) throw Error('该次互动已有确认的记忆');
+        if (!previous && !core.companionStore.putMemory(companion, { text: params.text, pinned: true, importance: 50,
+          topics: ['共同互动'], sources: [params.source] }, memoryPorts(), clock.wall)) throw Error('记忆已遗忘或达到容量上限');
+        break;
+      }
+      case 'memory.add': {
+        if (typeof params.text !== 'string' || !params.text.trim() || params.text.length > 2000) throw Error('记忆正文须为 1–2000 字');
+        if (!core.companionStore.putMemory(companion, { text: params.text, pinned: params.pinned === true, importance: 3 }, memoryPorts(), clock.wall)) throw Error('此记忆已被遗忘或达到容量上限');
+        break;
+      }
+      case 'memory.delete': core.companionStore.forget(companion, params.id, memoryPorts()); break;
+      case 'memory.update': return core.memoryRuntime.memoryCommand({ store: { data: companion }, cancel() {}, view,
+        change(apply) { apply(companion); dirty = true; } }, 'memory:save', params,
+      { assert() {}, memory: memoryPorts(), now: scope.platform.now });
+      case 'memory.settings':
+        companion.automaticMemory = params.enabled === true;
+        if (!companion.automaticMemory) companion.pending = [];
+        break;
+      case 'memory.extract': return extractMemories(signal);
+      case 'memory.remember': {
+        const source = messages.find(row => row.id === params.sourceId && row.role === 'user');
+        if (!source || session.id !== params.sessionId) throw Error('请在当前会话选择自己的消息');
+        return extractMemories(signal, source);
+      }
+      case 'event.save': {
+        const previous = companion.events.find(row => row.id === params.id);
+        if (!previous && companion.events.length >= 200) throw Error('事件数量已达上限');
+        const event = core.importantEvents.event({ ...params, channel: 'desktop' }, previous, true, scope.platform.newId);
+        companion.events = [...companion.events.filter(row => row.id !== event.id), event];
+        break;
+      }
+      case 'event.delete': companion.events = companion.events.filter(row => row.id !== params.id); break;
+      case 'book.entry': return { ...view(), selectedEntry: selectedEntry(params.id) ?? null };
+      case 'book.save': {
+        const old = selectedEntry(params.id);
+        const entry = { id: old?.id ?? scope.platform.newId(), title: params.title, content: params.content, enabled: params.enabled,
+          keywords: params.keywords, always: params.always, priority: old?.priority ?? 0, timeline: old?.timeline };
+        book = core.worldbook.validate({ ...book, entries: [...book.entries.filter(row => row.id !== entry.id), entry] }, manifest.characterId);
+        break;
+      }
+      case 'book.delete': book = { ...book, entries: book.entries.filter(entry => entry.id !== params.id) }; break;
+      case 'book.settings': book = core.worldbook.validate({ ...book, ...params }, manifest.characterId); break;
+      default: return null;
+    }
+    dirty = true;
+    return view();
+  }
+
+  async function extractMemories(signal, explicit) {
+    if (!model.memoryModel) throw Error('请在设置的链接页配置记忆总结模型');
+    const config = { model: model.memoryModel };
+    await core.memoryRuntime.extractMemory({ enabled: true, busy: false, config,
+      rows: () => core.memoryRuntime.extractionRows(companion, explicit?.text, explicit?.id, scope.platform.newId, scope.platform.now),
+      request: async (route, rows) => {
+        const response = await transport(core.modelRoutes.memoryBody(route, rows, core.importantEvents.day(clock.wall)), signal);
+        const isValid = (name, value) => name === 'memoryEnvelope' ? Array.isArray(value?.memories) && value.memories.length <= 40 :
+          typeof value?.text === 'string' && value.text.length <= 600 && typeof value.quote === 'string' && value.quote.length <= 2000 &&
+          typeof value.sourceId === 'string' && (value.topics === undefined || Array.isArray(value.topics)) &&
+          (value.importance === undefined || Number.isFinite(value.importance));
+        return core.modelRoutes.memoryCandidates(core.modelRoutes.memoryEnvelope(response, isValid), rows, isValid);
+      },
+      live: () => !signal.aborted, epoch: () => 0, clearedVersion: () => 0, cancelReason: () => '',
+      apply(result, source) {
+        core.memoryRuntime.applyExtraction(companion, result, source, !!explicit, memoryPorts(), scope.platform.now,
+          (event, memoryId, sourceId) => core.importantEvents.event({ ...event, memoryId, sourceId }, undefined, false, scope.platform.newId));
+        dirty = true;
+      }, pause() { if (!explicit) { companion.memoryPaused = true; dirty = true; } }, sync() {},
+    }).catch(error => { if (explicit) throw error; status = error.message; });
+    return { ...view(), ...(explicit ? { notice: '已整理，可在记忆和重要事件中查看' } : companion.memoryPaused ? { notice: status } : {}) };
+  }
+
+  async function dress(method, params) {
+    if (method === 'wardrobe.open') wardrobe.open();
+    else if (method === 'wardrobe.tab') {
+      if (!tabs.has(params.tab)) throw Error('搭配分类无效');
+      wardrobe.open(params.tab);
+    } else if (method === 'wardrobe.select') {
+      const card = wardrobeView()?.cards.find(option => option.id === params.id && option.enabled);
+      if (!card) throw Error('搭配选项已变化');
+      wardrobe.edit(card.patch);
+      if (card.previewPose) wardrobe.pose(card.previewPose, card.previewPose !== state.settings.pose);
+    } else if (method === 'wardrobe.pose') {
+      if (!Object.hasOwn(role.composition.poseNames, params.pose)) throw Error('姿态无效');
+      wardrobe.pose(params.pose, params.pose !== state.settings.pose);
+    } else if (method === 'wardrobe.preview') {
+      const settings = wardrobe.candidate();
+      tryingOn = params.enabled === true && !!settings;
+      publish({ kind: 'describe', payload: scene(null, tryingOn ? roles.validateSettings(settings, state.settings) : state.settings) });
+    } else if (method === 'wardrobe.confirm') {
+      tryingOn = false;
+      wardrobe.confirm({ replace: true });
+      await Promise.resolve();
+      const failure = wardrobe.view().outcome?.error;
+      return failure ? { ...view(), notice: failure } : update();
+    } else if (method === 'wardrobe.close') {
+      tryingOn = false;
+      wardrobe.close();
+      publish({ kind: 'describe', payload: scene() });
+    } else throw Error('衣柜操作无效');
+    return view();
+  }
+
+  async function dispatch(method, params) {
+    if (method === 'group.prompt') {
+      const { record, speaker, prompt } = params;
+      const query = [record.topic, ...record.lines.slice(-16).map(item => item.text)].join('\n');
+      const personal = speaker?.book ? core.worldbook.validate(speaker.book, speaker.characterId) : null;
+      const references = speaker ? books.select(collectionSnapshot(speaker.collection), personal, query).text : '';
+      return { messages: core.groupPrompt(record, speaker, references, prompt) };
+    }
+    if (method === 'runtime.start') return start(params);
+    if (!runtime) throw Error('pocket-runtime-unavailable');
+    if (!publish && (method.startsWith('wardrobe.') || ['presentation.resync', 'role.touch', 'overlay.edge'].includes(method))) {
+      throw Error('请先启动陪伴');
+    }
+    if (careRequest && ['chat.send', 'runtime.close', 'model.settings', 'proactive.save', 'role.touch', 'role.action',
+        'session.select', 'session.create', 'session.delete', 'sync.apply', 'character.privacy', 'wardrobe.open'].includes(method)) await cancelCare();
+    if (method === 'runtime.activity') {
+      await runtime.activity('background', !params.active);
+      return params.active ? update() : view();
+    }
+    if (method === 'runtime.close') {
+      await care.close();
+      await runtime.close();
+      return null;
+    }
+    if (method === 'model.settings') {
+      model = params;
+      return view();
+    }
+    if (method === 'proactive.due' && careRequest && careRequest.expires <= clock.wall) await cancelCare();
+    return scope.enqueue(({ signal }) => {
+      if (method.startsWith('assist.')) return assist(method, params);
+      if (method.startsWith('wardrobe.')) return dress(method, params);
+      switch (method) {
+        case 'proactive.due': {
+          roles.advance(state);
+          const { next, reason } = care.status(careContext);
+          return { due: !reason && clock.wall >= next };
+        }
+        case 'proactive.prepare': return prepareCare(params);
+        case 'proactive.finish': return finishCare(params);
+        case 'collection.reload':
+          useCollection(params.group);
+          return view();
+        case 'runtime.save':
+          dirty = true;
+          return view();
+        case 'role.refresh':
+          roles.advance(state);
+          return update();
+        case 'character.privacy':
+          if (params.characterId !== manifest.characterId) throw Error('当前角色已切换，请重新打开角色设置。');
+          return changePrivacy(params.enabled);
+        case 'overlay.edge': return overlayEdge(params.pose);
+        case 'role.action':
+          if (!actions.has(params.action)) throw Error('pocket-invalid-action');
+          return update(roles.interact(state, params.action));
+        case 'role.touch': {
+          const requested = renderPose(state.settings, false);
+          const selected = role.composition.poseSettings(presets, state.settings, requested) || state.settings;
+          const pose = role.composition.resolve(appearance, selected, requested).pose;
+          const part = role.interaction.partAt(params.x, params.y, { x: 0, y: 0, width: 1, height: 1 },
+            appearance.composition.poses[pose].contentTop || 0, false, pose);
+          return part ? update(roles.partInteract(state, part, clock.wall, pose)) : view();
+        }
+        case 'chat.send':
+          return chat(params.action ? { dialogue: params.text, action: params.action } : params.text, signal, !publish || params.textOnly === true);
+        case 'presentation.resync':
+          publish({ kind: 'resync', payload: { active: !runtime.view().suspended, frame: scene() } });
+          return view();
+        default: {
+          const response = manage(method, params, signal);
+          if (!response) throw Error('pocket-unknown-method');
+          return response;
+        }
+      }
+    });
+  }
+
+  let inFlight;
+  let output = '';
+  const terminal = async () => {
+    await inFlight;
+    inFlight = null;
+    return JSON.stringify({ packets, ...(dirty ? { save: snapshot() } : {}) });
+  };
+  globalThis.PocketHost = Object.freeze({
+    async receive(packet, time) {
+      if (inFlight) throw Error('Core 请求正在进行');
+      packets.length = 0;
+      dirty = false;
+      clock = time;
+      for (const [key, timer] of timers) if (timer.at <= clock.mono) {
+        timers.delete(key);
+        timer.invoke();
+      }
+      inFlight = host.receive(packet);
+      const waiting = new Promise(resolve => {
+        wakeTransport = () => resolve(JSON.stringify({ transport: pendingTransport.body }));
+        if (pendingTransport) wakeTransport();
+      });
+      const outcome = await Promise.race([inFlight.then(() => terminal()), waiting]);
+      wakeTransport = null;
+      return outcome;
+    },
+    transportDelta(delta, wall) {
+      if (!pendingTransport?.onDelta || !inFlight) throw Error('流式请求已结束');
+      clock.wall = wall;
+      pendingTransport.onDelta(delta);
+      const visible = draftReply.trimStart();
+      return /^[{\[`]/.test(visible) || visible.includes('<') ? '' : visible.slice(0, 2000);
+    },
+    async transportResult(reply) {
+      if (!pendingTransport || !inFlight) throw Error('模型请求已结束');
+      const request = pendingTransport;
+      pendingTransport = null;
+      if (reply.error) request.reject(Error(reply.error));
+      else request.resolve(reply.body);
+      return terminal();
+    },
+    async stage(task) { output = await task; return String(output.length); },
+    read(offset) {
+      let end = offset + 32768;
+      const last = output.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end--;
+      return output.slice(offset, end);
+    },
+  });
+})();

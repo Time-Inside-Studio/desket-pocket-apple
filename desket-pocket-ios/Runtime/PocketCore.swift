@@ -1,0 +1,108 @@
+import CryptoKit
+import Foundation
+import JavaScriptCore
+
+typealias JSON = [String: Any]
+
+nonisolated struct PocketError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+nonisolated extension Dictionary where Key == String, Value == Any {
+    func string(_ key: String) -> String { self[key] as? String ?? "" }
+    func flag(_ key: String) -> Bool { self[key] as? Bool ?? false }
+    func number(_ key: String, _ fallback: Double = 0) -> Double { (self[key] as? NSNumber)?.doubleValue ?? fallback }
+    func object(_ key: String) -> JSON { self[key] as? JSON ?? [:] }
+    func rows(_ key: String) -> [JSON] { self[key] as? [JSON] ?? [] }
+}
+
+nonisolated extension Data {
+    var digest: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
+    func object() throws -> JSON {
+        guard let obj = try JSONSerialization.jsonObject(with: self) as? JSON else { throw PocketError("资料格式无效") }
+        return obj
+    }
+}
+
+/// One context per running character. Only the two bundled scripts are evaluated.
+/// JSON crosses the boundary as data, including all imported pack content.
+nonisolated final class PocketCore {
+    private let context: JSContext
+    private let invoke: JSValue
+    private var serial = 0
+    private var pending = false
+
+    init(resources: URL) throws {
+        let vendor = try Data(contentsOf: resources.appendingPathComponent("vendor.json")).object()
+        let core = try Data(contentsOf: resources.appendingPathComponent("desket-core.js"))
+        guard core.digest == vendor.string("coreSha256"), let js = JSContext() else {
+            throw PocketError("Core 初始化或摘要校验失败")
+        }
+        context = js
+        let host = try String(contentsOf: resources.appendingPathComponent("pocket-host.js"), encoding: .utf8)
+        for source in [String(decoding: core, as: UTF8.self), host] {
+            js.evaluateScript(source)
+            if let exception = js.exception { throw PocketError(exception.toString()) }
+        }
+        // PocketHost drains its private timers on receive. Network requests return
+        // a transport packet before waiting, so each step completes in microtasks.
+        guard
+            let function = js.evaluateScript(
+                """
+                ((method, json) => {
+                    const result = {};
+                    Promise.resolve(PocketHost[method](...JSON.parse(json))).then(
+                        value => result.value = value, error => result.error = String(error));
+                    return result;
+                })
+                """), js.exception == nil
+        else { throw PocketError("无法加载 Pocket Host") }
+        invoke = function
+    }
+
+    private func step(_ method: String, _ arguments: [Any]) throws -> String {
+        let input = try JSONSerialization.data(withJSONObject: arguments)
+        let result = invoke.call(withArguments: [method, String(decoding: input, as: UTF8.self)])
+        if let exception = context.exception { throw PocketError(exception.toString()) }
+        if let error = result?.forProperty("error"), !error.isUndefined { throw PocketError(error.toString()) }
+        guard let value = result?.forProperty("value"), value.isString,
+            let text = value.toString(), text.utf16.count <= 40_000_000
+        else { throw PocketError("Core 回执缺失或过大") }
+        return text
+    }
+
+    struct Reply {
+        var view: JSON = [:]
+        var events: [JSON] = []
+        var save: JSON?
+        var transport: JSON?
+    }
+
+    private var wall: Int { Int(Date().timeIntervalSince1970 * 1000) }
+    func call(_ method: String, _ params: JSON = [:]) throws -> Reply {
+        guard !pending else { throw PocketError("上一条消息仍在生成") }
+        serial += 1
+        let clock = ["wall": wall, "mono": Int(ProcessInfo.processInfo.systemUptime * 1000)]
+        let packet: JSON = ["id": serial, "method": method, "params": params]
+        return try decode(step("receive", [packet, clock]))
+    }
+
+    func delta(_ text: String) throws -> String { try step("transportDelta", [text, wall]) }
+    func finish(_ result: JSON) throws -> Reply { try decode(step("transportResult", [result])) }
+
+    private func decode(_ text: String) throws -> Reply {
+        let result = try Data(text.utf8).object()
+        if let request = result["transport"] as? JSON {
+            pending = true
+            return Reply(transport: request)
+        }
+        pending = false
+        let packets = result.rows("packets")
+        let responses = packets.filter { $0["id"] as? Int == serial }
+        guard responses.count == 1, let response = responses.first else { throw PocketError("Core 回执不匹配") }
+        if let error = response["error"] as? String { throw PocketError(error) }
+        let events = packets.filter { $0.string("method") == "presentation.event" }.map { $0.object("params") }
+        return Reply(view: response.object("result"), events: events, save: result["save"] as? JSON)
+    }
+}

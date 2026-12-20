@@ -1,0 +1,4 @@
+// Simulator defaults shared by the app and its widget extension.
+DESKET_BUNDLE_ID = com.example.desket.pocket.$(PROJECT_UNIQUE_VALUE:identifier)
+
+#include? "Local.xcconfig"
