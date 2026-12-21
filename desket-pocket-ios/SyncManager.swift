@@ -340,7 +340,7 @@ import SwiftUI
         running = true
         syncAttempts += 1
         syncLiveShown = false
-        let accentHex = app.activePalette?.accent?.hexString
+        let accentHex = app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex
         #if os(iOS)
             let bgTask = app.external.beginBackgroundWork("desket.sync")
             let prevIdleDisabled = UIApplication.shared.isIdleTimerDisabled

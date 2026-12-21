@@ -222,7 +222,7 @@ struct ChatList: View {
                 } else {
                     Image(systemName: "person.crop.circle.fill")
                         .resizable()
-                        .foregroundStyle(.indigo.opacity(0.6))
+                        .foregroundStyle(.tint.opacity(0.6))
                 }
             }
             .frame(width: 48, height: 48)
@@ -262,12 +262,12 @@ private struct GroupAvatarMosaic: View {
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                 } else {
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(.indigo.opacity(0.16))
+                        .fill(.tint.opacity(0.16))
                         .frame(width: 21, height: 21)
                         .overlay {
                             Image(systemName: "person.fill")
                                 .font(.system(size: 10))
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.tint)
                         }
                 }
             }

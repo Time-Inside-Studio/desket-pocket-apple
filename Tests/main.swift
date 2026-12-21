@@ -600,3 +600,33 @@ precondition(memAuto.view.object("memorySettings").flag("automatic"))
 let bookBudgeted = try reopened.call("book.settings", ["budget": 3200])
 precondition(Int(bookBudgeted.view.object("book").number("budget")) == 3200)
 print("PASS · Keyframe tracks, UsageJournal redaction/stats, proactive care and memory/book settings")
+
+// ThemeAccentMath verification
+do {
+    let defaultPair = ThemeAccentColorMath.resolvePair(for: ThemeAccentSettings())
+    precondition(defaultPair.lightHex == "#4849CD" && defaultPair.darkHex == "#A6ACFF")
+    for preset in themeAccentPresets {
+        let lightContrast = ThemeAccentColorMath.contrastRatio(
+            ThemeAccentColorMath.parseRGB(preset.lightHex),
+            ThemeAccentColorMath.parseRGB("#F4F4F6"))
+        let darkContrast = ThemeAccentColorMath.contrastRatio(
+            ThemeAccentColorMath.parseRGB(preset.darkHex),
+            ThemeAccentColorMath.parseRGB("#18181C"))
+        precondition(lightContrast >= 4.5, "Preset \(preset.id) light contrast \(lightContrast)")
+        precondition(darkContrast >= 4.5, "Preset \(preset.id) dark contrast \(darkContrast)")
+    }
+    for seed in ["#4849CD", "#A6ACFF", "#2563EB", "#E11D48", "#18181B", "#FAFAFA", "#FFCC00", "#00FF88"] {
+        let dark = ThemeAccentColorMath.deriveCounterpartHex(from: seed, targetDark: true)!
+        let light = ThemeAccentColorMath.deriveCounterpartHex(from: seed, targetDark: false)!
+        precondition(
+            ThemeAccentColorMath.contrastRatio(ThemeAccentColorMath.parseRGB(dark), ThemeAccentColorMath.parseRGB("#121318")) >= 4.5)
+        precondition(
+            ThemeAccentColorMath.contrastRatio(ThemeAccentColorMath.parseRGB(light), ThemeAccentColorMath.parseRGB("#FFFFFF")) >= 4.5)
+    }
+    precondition(ThemeAccentColorMath.deriveCounterpartHex(from: "invalid", targetDark: true) == nil)
+    let manual = ThemeAccentSettings(
+        mode: .custom, customLightHex: "#0369A1", customDarkHex: "#FBBF24", customAutoPair: false)
+    let manualPair = ThemeAccentColorMath.resolvePair(for: manual)
+    precondition(manualPair.lightHex == "#0369A1" && manualPair.darkHex == "#FBBF24")
+    print("PASS · ThemeAccentMath presets, counterpart derivation, and contrast")
+}

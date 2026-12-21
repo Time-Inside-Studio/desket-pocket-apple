@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StartPrompt: View {
     @Environment(Pocket.self) private var app
+    @Environment(\.themeAccent) private var themeAccent
 
     var body: some View {
         let first = app.characters.isEmpty
@@ -11,7 +12,7 @@ struct StartPrompt: View {
                     Circle()
                         .fill(
                             RadialGradient(
-                                colors: [.indigo.opacity(0.24), .teal.opacity(0.08), .clear],
+                                colors: [themeAccent.opacity(0.24), .teal.opacity(0.08), .clear],
                                 center: .center, startRadius: 8, endRadius: 72))
                         .frame(width: 140, height: 140)
                     Image("desket_icon")
@@ -19,7 +20,7 @@ struct StartPrompt: View {
                         .scaledToFit()
                         .frame(width: 92, height: 92)
                         .clipShape(RoundedRectangle(cornerRadius: 22))
-                        .shadow(color: .indigo.opacity(0.18), radius: 14, y: 6)
+                        .shadow(color: themeAccent.opacity(0.18), radius: 14, y: 6)
                 }
                 .accessibilityHidden(true)
 
@@ -86,7 +87,7 @@ struct StartPrompt: View {
                 .font(.caption.bold())
                 .foregroundStyle(.white)
                 .frame(width: 22, height: 22)
-                .background(.indigo, in: Circle())
+                .background(themeAccent, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -99,12 +100,13 @@ struct Home: View {
     @Environment(Pocket.self) private var app
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.themeAccent) private var themeAccent
 
     var body: some View {
         if let pack = app.current, let textures = app.textures {
             let asleep = app.view.flag("sleeping")
             let palette = app.activePalette
-            let accent = palette?.accent?.color ?? (asleep ? .indigo : .pink)
+            let accent = palette?.accent?.color ?? (asleep ? themeAccent : .pink)
 
             List {
                 Section {
@@ -136,10 +138,10 @@ struct Home: View {
                                 HStack(spacing: 6) {
                                     Label(asleep ? "休息中" : "正在陪伴", systemImage: asleep ? "moon.zzz.fill" : "heart.fill")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(asleep ? Color.indigo : .pink)
+                                        .foregroundStyle(asleep ? themeAccent : .pink)
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 4)
-                                        .background((asleep ? Color.indigo : .pink).opacity(0.13), in: Capsule())
+                                        .background((asleep ? themeAccent : .pink).opacity(0.13), in: Capsule())
 
                                     if app.service.enabled {
                                         Label("在线", systemImage: "sparkles")

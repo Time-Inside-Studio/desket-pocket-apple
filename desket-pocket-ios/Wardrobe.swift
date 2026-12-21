@@ -7,6 +7,7 @@ import SwiftUI
 struct Wardrobe: View {
     @Environment(Pocket.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.themeAccent) private var themeAccent
     @State private var comparing = false
     @State private var discard = false
     private var wardrobe: JSON { app.view.object("wardrobe") }
@@ -72,7 +73,7 @@ struct Wardrobe: View {
                 RoundedRectangle(cornerRadius: 20)
                     .fill(
                         RadialGradient(
-                            colors: [.indigo.opacity(0.12), .clear],
+                            colors: [themeAccent.opacity(0.12), .clear],
                             center: .center, startRadius: 10, endRadius: 180))
                 Portrait(
                     frame: comparing
@@ -84,11 +85,11 @@ struct Wardrobe: View {
 
                 Text(comparing ? "当前搭配" : (dirty ? "试穿中" : "预览"))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(comparing ? .white : (dirty ? .indigo : .secondary))
+                    .foregroundStyle(comparing ? .white : (dirty ? themeAccent : .secondary))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(
-                        comparing ? AnyShapeStyle(Color.indigo) : AnyShapeStyle(.regularMaterial),
+                        comparing ? AnyShapeStyle(themeAccent) : AnyShapeStyle(.regularMaterial),
                         in: Capsule())
                     .padding(10)
                     .animation(.snappy, value: comparing)
@@ -186,15 +187,15 @@ struct Wardrobe: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(8)
                                     .background(
-                                        selected ? Color.indigo.opacity(0.14) : Color.secondary.opacity(0.10),
+                                        selected ? themeAccent.opacity(0.14) : Color.secondary.opacity(0.10),
                                         in: RoundedRectangle(cornerRadius: 16))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 16)
-                                            .strokeBorder(selected ? Color.indigo : .clear, lineWidth: 2))
+                                            .strokeBorder(selected ? themeAccent : .clear, lineWidth: 2))
                                     .overlay(alignment: .topTrailing) {
                                         if selected {
                                             Image(systemName: "checkmark.circle.fill")
-                                                .foregroundStyle(.indigo)
+                                                .foregroundStyle(themeAccent)
                                                 .padding(6)
                                         }
                                     }

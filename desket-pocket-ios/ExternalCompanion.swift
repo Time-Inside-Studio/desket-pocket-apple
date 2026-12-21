@@ -294,7 +294,7 @@
                                 Button("\(minutes) 分钟") {
                                     do {
                                         try app.external.start(
-                                            pack, minutes: minutes, accentHex: app.activePalette?.accent?.hexString)
+                                            pack, minutes: minutes, accentHex: app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex)
                                     } catch {
                                         app.failure = error.localizedDescription
                                     }

@@ -11,6 +11,11 @@ struct ContentView: View {
     @State private var loaded = false
 
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activeThemeAccent: Color {
+        app.themeAccentColor(for: colorScheme)
+    }
 
     private var inActiveStage: Bool {
         app.tab == .stage && app.current != nil
@@ -18,7 +23,7 @@ struct ContentView: View {
 
     private var showsMini: Bool {
         mini && !hidden && app.current != nil && !app.showingWardrobe && !inActiveStage
-            && ![Page.stage, .direct, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback]
+            && ![Page.stage, .direct, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback, .about]
                 .contains(app.page)
             && (app.page != .home || !app.homePortraitVisible)
     }
@@ -74,6 +79,8 @@ struct ContentView: View {
         .sheet(isPresented: $app.showingWardrobe, onDismiss: { app.command("wardrobe.close") }) {
             NavigationStack { Wardrobe().navigationTitle("衣柜").compactTitle() }
                 .environment(app)
+                .tint(activeThemeAccent)
+                .environment(\.themeAccent, activeThemeAccent)
         }
         .fileImporter(isPresented: $app.importing, allowedContentTypes: [.data]) { result in
             switch result {
@@ -124,6 +131,8 @@ struct ContentView: View {
             }
         }
         .environment(app)
+        .tint(activeThemeAccent)
+        .environment(\.themeAccent, activeThemeAccent)
         .task {
             if !loaded {
                 loaded = true
@@ -272,6 +281,7 @@ struct ContentView: View {
         case .sync: SyncPage()
         case .usage: UsagePage()
         case .feedback: FeedbackPage()
+        case .about: AboutPage()
         case .menu: CompanionMenu()
         case .relations: Relationships()
         case .profile, .preferences: Profile(edit: page == .preferences)

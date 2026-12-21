@@ -81,7 +81,7 @@ struct UsagePage: View {
                                 Text("\(totalTokens(items).formatted()) Token")
                                     .font(.caption.weight(.medium))
                                     .monospacedDigit()
-                                    .foregroundStyle(.indigo)
+                                    .foregroundStyle(.tint)
                             }
                             Text(
                                 "输入 \(sum(items, \.input).formatted()) · 输出 \(sum(items, \.output).formatted()) · \(items.count) 次 · 均耗时 \(averageMs(items)) ms"
@@ -269,8 +269,8 @@ struct FeedbackPage: View {
     }
 
     private func buildDiagnostics() -> String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        let ver = AppVersionInfo.shortVersion
+        let build = AppVersionInfo.buildNumber
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
         let suggestion: String
         switch topic {

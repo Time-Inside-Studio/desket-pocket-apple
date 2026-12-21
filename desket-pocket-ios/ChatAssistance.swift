@@ -322,7 +322,7 @@ struct AssistSettingsPage: View {
                             if hasCustom {
                                 Text("已配置")
                                     .font(.caption)
-                                    .foregroundStyle(.indigo)
+                                    .foregroundStyle(.tint)
                             }
                         }
                     }

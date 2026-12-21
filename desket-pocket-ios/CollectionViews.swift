@@ -54,6 +54,7 @@ struct SceneBackground: View {
 struct CollectionHeroBanner: View {
     let group: ResourcePack
     let members: [ResourcePack]
+    @Environment(\.themeAccent) private var themeAccent
     @State private var background: CGImage?
     @State private var overlays: [CGImage] = []
 
@@ -67,7 +68,7 @@ struct CollectionHeroBanner: View {
             } else {
                 LinearGradient(
                     colors: [
-                        (palette?.accent?.color ?? .indigo).opacity(0.28),
+                        (palette?.accent?.color ?? themeAccent).opacity(0.28),
                         (palette?.background?.color ?? .teal).opacity(0.18),
                     ],
                     startPoint: .topLeading,
@@ -145,13 +146,14 @@ struct RelationshipOrbitCanvas: View {
     let onSelect: (RelationshipMap.Person) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.themeAccent) private var themeAccent
 
     var body: some View {
         let displayed = Array(peers.prefix(14))
         GeometryReader { geo in
             let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let radius = min(center.x, center.y) * 0.68
-            let accentColor = Color.indigo
+            let accentColor = themeAccent
 
             Canvas { ctx, size in
                 // Guide orbit circle
@@ -243,6 +245,7 @@ struct RelationshipOrbitCanvas: View {
 
 struct Relationships: View {
     @Environment(Pocket.self) private var app
+    @Environment(\.themeAccent) private var themeAccent
     var initialPack: ResourcePack? = nil
     @State private var graph: RelationshipMap?
     @State private var focus = ""
@@ -320,14 +323,14 @@ struct Relationships: View {
                                                 systemImage: edge.from == focus ? "arrow.up.right" : "arrow.down.left"
                                             )
                                             .font(.headline)
-                                            .foregroundStyle(isHighlighted ? Color.indigo : .primary)
+                                            .foregroundStyle(isHighlighted ? themeAccent : .primary)
                                             Spacer()
                                             Text(edge.title)
                                                 .font(.caption.weight(.medium))
                                                 .padding(.horizontal, 8)
                                                 .padding(.vertical, 3)
                                                 .background(
-                                                    (isHighlighted ? Color.indigo : .secondary).opacity(0.14),
+                                                    (isHighlighted ? themeAccent : .secondary).opacity(0.14),
                                                     in: Capsule())
                                         }
                                         if !edge.details.isEmpty {

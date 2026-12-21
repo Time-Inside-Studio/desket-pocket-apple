@@ -201,7 +201,7 @@ struct SyncPage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("确认同步范围", systemImage: "checkmark.shield.fill")
                         .font(.headline)
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.tint)
                     Text("已连接对方设备。请在下方选择需要同步的内容与自动同步选项，然后点击「完成配对」。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -213,9 +213,9 @@ struct SyncPage: View {
                 HStack(spacing: 12) {
                     Image(systemName: "desktopcomputer")
                         .font(.title2)
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.tint)
                         .frame(width: 40, height: 40)
-                        .background(.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(sync.address)
                             .font(.subheadline.weight(.semibold))
@@ -249,9 +249,9 @@ struct SyncPage: View {
                     HStack(spacing: 12) {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.title2)
-                            .foregroundStyle(.indigo)
+                            .foregroundStyle(.tint)
                             .frame(width: 44, height: 44)
-                            .background(.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                            .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 3) {
                             Text("连接 Desket 或 Pocket")
                                 .font(.headline)

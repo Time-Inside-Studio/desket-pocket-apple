@@ -88,7 +88,7 @@ import SwiftUI
             "status": "active",
         ]
         let service = app.service
-        let accentHex = app.activePalette?.accent?.hexString
+        let accentHex = app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex
         #if os(iOS)
             let bgTask = app.external.beginBackgroundWork("desket.group")
             let avatarFiles = Dictionary(

@@ -28,7 +28,7 @@ struct BrandIntroOverlay: View {
                 ZStack {
                     Color.pocketBackground.ignoresSafeArea()
                     if let doc = model {
-                        let renderedW = min(620.0, max(1.0, geo.size.width - 24.0))
+                        let renderedW = min(460.0, max(1.0, geo.size.width - 64.0))
                         let fitScale = renderedW / doc.width
                         let renderedH = doc.height * fitScale
                         Canvas { ctx, size in

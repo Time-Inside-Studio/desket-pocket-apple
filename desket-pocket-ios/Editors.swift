@@ -21,6 +21,7 @@ struct SettingsPage: View {
 
     var body: some View {
         Form {
+            ThemeAccentSettingsSection()
             BackdropSettingsSection()
 
             Section("陪伴画布") {
@@ -104,10 +105,14 @@ struct SettingsPage: View {
             }
 
             Section("关于") {
-                LabeledContent(
-                    "Desket Pocket", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.1")
-                Button("重播品牌开场动画", systemImage: "play.circle") {
-                    app.replayBrandIntro = true
+                NavigationLink(value: Page.about) {
+                    HStack {
+                        Label(Page.about.rawValue, systemImage: Page.about.symbol)
+                        Spacer()
+                        Text("\(AppVersionInfo.shortVersion) · 构建号 \(AppVersionInfo.buildNumber)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -432,6 +437,7 @@ struct Profile: View {
 
 struct Records: View {
     @Environment(Pocket.self) private var app
+    @Environment(\.themeAccent) private var themeAccent
     let page: Page
     var onSelect: (() -> Void)? = nil
     @State private var editor: RecordDraft?
@@ -494,8 +500,8 @@ struct Records: View {
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
-                                        .background(.indigo.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(.indigo)
+                                        .background(.tint.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(.tint)
                                 }
                             }
                         }
@@ -528,8 +534,8 @@ struct Records: View {
                                     .font(.caption2.weight(.medium))
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(.indigo.opacity(0.12), in: Capsule())
-                                    .foregroundStyle(.indigo)
+                                    .background(.tint.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(.tint)
                             }
                             if page == .events {
                                 Text(row.string("when").replacingOccurrences(of: "T", with: " ") + " · 北京时间")
@@ -547,7 +553,7 @@ struct Records: View {
 
                     if row.flag("pinned") { Image(systemName: "pin.fill").foregroundStyle(.tint) }
                     if page == .sessions && app.view.object("session").string("id") == id {
-                        Image(systemName: "checkmark").foregroundStyle(.indigo)
+                        Image(systemName: "checkmark").foregroundStyle(.tint)
                     }
                     Menu {
                         if page == .sessions && app.service.enabled && Int(row.number("messageCount")) >= 2 {
@@ -567,7 +573,7 @@ struct Records: View {
                 }
                 .swipeActions(allowsFullSwipe: false) {
                     Button("删除", systemImage: "trash", role: .destructive) { deleting = id }
-                    Button("编辑", systemImage: "pencil") { edit(row) }.tint(.indigo)
+                    Button("编辑", systemImage: "pencil") { edit(row) }.tint(themeAccent)
                 }
             }
         }

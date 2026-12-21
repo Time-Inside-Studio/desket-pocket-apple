@@ -141,9 +141,9 @@ struct Library: View {
             } else {
                 Image(systemName: pack.isCollection ? "square.stack.3d.up.fill" : "person.crop.circle.fill")
                     .font(.title)
-                    .foregroundStyle(.indigo)
+                    .foregroundStyle(.tint)
                     .frame(width: 52, height: 60)
-                    .background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                    .background(.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

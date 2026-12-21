@@ -14,6 +14,7 @@ enum Page: String, Hashable, CaseIterable {
     case sync = "设备同步"
     case usage = "用量明细"
     case feedback = "问题反馈与诊断"
+    case about = "关于 Desket Pocket"
     case menu = "陪伴菜单"
     case wardrobe = "衣柜"
     case memory = "记忆总结"
@@ -41,6 +42,7 @@ enum Page: String, Hashable, CaseIterable {
         case .sync: "laptopcomputer.and.iphone"
         case .usage: "chart.bar.xaxis"
         case .feedback: "stethoscope"
+        case .about: "info.circle"
         case .menu: "ellipsis.circle"
         case .relations: "person.2.wave.2"
         case .wardrobe: "tshirt"
@@ -88,6 +90,21 @@ enum Page: String, Hashable, CaseIterable {
     var inspectedView: JSON = [:]
     private(set) var recentIssues: [String] = []
     var replayBrandIntro = false
+    var themeAccent = ThemeAccentStore.load()
+
+    var themeAccentPair: ThemeAccentHexPair {
+        ThemeAccentColorMath.resolvePair(for: themeAccent)
+    }
+
+    func themeAccentColor(for scheme: ColorScheme) -> Color {
+        let pair = themeAccentPair
+        return Color(accentHex: scheme == .dark ? pair.darkHex : pair.lightHex)
+    }
+
+    func updateThemeAccent(_ next: ThemeAccentSettings) {
+        themeAccent = next
+        ThemeAccentStore.save(next)
+    }
 
     #if os(iOS)
         let external = ExternalCompanion()
@@ -583,7 +600,7 @@ enum Page: String, Hashable, CaseIterable {
                 let charID = current?.identity ?? ""
                 let isChatSend = name == "chat.send"
                 let livePack = isChatSend ? current : nil
-                let accentHex = activePalette?.accent?.hexString
+                let accentHex = activePalette?.accent?.hexString ?? themeAccentPair.darkHex
                 #if os(iOS)
                     let bgTask = external.beginBackgroundWork("desket.\(name)")
                     let avatarFile = isChatSend ? external.prepareAvatarFile(for: livePack) : nil
@@ -958,7 +975,7 @@ enum Page: String, Hashable, CaseIterable {
                 let avatarFile = external.prepareAvatarFile(for: livePack)
                 external.startOrUpdateProgress(
                     kind: .chat,
-                    accentHex: activePalette?.accent?.hexString,
+                    accentHex: activePalette?.accent?.hexString ?? themeAccentPair.darkHex,
                     state: .init(
                         title: String(livePack.name.prefix(40)),
                         subtitle: "",

@@ -35,6 +35,7 @@ struct Stage: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.themeAccent) private var themeAccent
     @AppStorage("opacity") private var opacity = 0.72
     @AppStorage("meters") private var meters = false
 
@@ -56,7 +57,7 @@ struct Stage: View {
 
     var body: some View {
         let palette = app.activePalette
-        let glowColor = palette?.accent?.color ?? .indigo
+        let glowColor = palette?.accent?.color ?? themeAccent
 
         ZStack {
             // Layer 0 & 1: Fixed full-stage background + motionless interactive portrait
@@ -311,8 +312,8 @@ struct Stage: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.indigo.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.indigo)
+                        .background(themeAccent.opacity(0.14), in: Capsule())
+                        .foregroundStyle(themeAccent)
                 }
                 .buttonStyle(.plain)
             }
@@ -401,7 +402,7 @@ private struct Composer: View {
                         HStack(spacing: 6) {
                             Image(systemName: "wand.and.stars")
                                 .font(.caption)
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.tint)
                             Text("补全：\(app.draftCompletion)")
                                 .font(.caption)
                                 .lineLimit(2)
@@ -409,7 +410,7 @@ private struct Composer: View {
                             Spacer(minLength: 0)
                             Text("采纳")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.tint)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -506,7 +507,7 @@ struct Conversation: View {
                     HStack(spacing: 6) {
                         Image(systemName: "bubble.left.and.text.bubble.right")
                             .font(.subheadline)
-                            .foregroundStyle(.indigo)
+                            .foregroundStyle(.tint)
                         Text(app.view.object("session").string("title"))
                             .lineLimit(1)
                             .font(.headline)
@@ -555,6 +556,7 @@ struct Conversation: View {
 private struct TranscriptView: View {
     @Environment(Pocket.self) private var app
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.themeAccent) private var themeAccent
     @AppStorage("useCollectionPalette") private var usePalette = true
 
     var body: some View {
@@ -635,12 +637,14 @@ private struct TranscriptView: View {
     private func message(_ text: String, user: Bool, proactive: Bool) -> some View {
         let palette = usePalette ? app.activePalette : nil
         let isDark = scheme == .dark
+        let fallbackUserFg = ThemeAccentColorMath.readableForeground(
+            on: isDark ? app.themeAccentPair.darkHex : app.themeAccentPair.lightHex)
         let bg: Color = user
-            ? (palette?.userBubbleFill(dark: isDark) ?? .indigo)
+            ? (palette?.userBubbleFill(dark: isDark) ?? themeAccent)
             : (palette?.assistantBubbleFill(dark: isDark)
                 ?? (isDark ? Color.white.opacity(0.14) : Color.pocketBackground.opacity(0.86)))
         let fg: Color = user
-            ? (palette?.userBubbleText(dark: isDark) ?? .white)
+            ? (palette?.userBubbleText(dark: isDark) ?? Color(red: fallbackUserFg.r, green: fallbackUserFg.g, blue: fallbackUserFg.b))
             : (palette?.assistantBubbleText(dark: isDark) ?? .primary)
 
         return VStack(alignment: user ? .trailing : .leading, spacing: 3) {
