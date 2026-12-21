@@ -189,7 +189,8 @@ nonisolated enum ReedSolomonGF256 {
     }
 }
 
-/// Desket Bound Code v1/v2 binary encoder/decoder and optical 8-bit grayscale decoder.
+/// Desket Bound Code v1/v2 binary encoder/decoder and optical 8-bit grayscale decoder
+/// using conic fitting and concentric-ring projective homography (matching Android `DesketBoundCode`).
 nonisolated enum BoundCode {
     struct Invite: Equatable, Sendable {
         let endpoints: [String]
@@ -207,6 +208,26 @@ nonisolated enum BoundCode {
     static let ringSlots: [Int] = (0..<10).map { 48 + $0 * 8 }
     static let innerRadius = 36.0
     static let outerRadius = 158.0
+
+    private static let dx8 = [1, 1, 0, -1, -1, -1, 0, 1]
+    private static let dy8 = [0, 1, 1, 1, 0, -1, -1, -1]
+
+    private static let sampleCoords: (x: [Double], y: [Double]) = {
+        var sx = [Double](repeating: 0, count: totalBits)
+        var sy = [Double](repeating: 0, count: totalBits)
+        var bit = 0
+        for ring in 0..<10 {
+            let radius = 50.0 + Double(ring) * 10.0
+            let slots = ringSlots[ring]
+            for slot in 0..<slots {
+                let angle = Double(slot) * 2.0 * .pi / Double(slots)
+                sx[bit] = radius * cos(angle)
+                sy[bit] = radius * sin(angle)
+                bit += 1
+            }
+        }
+        return (sx, sy)
+    }()
 
     static func base64URLNoPad(_ data: Data) -> String {
         data.base64EncodedString()
@@ -330,290 +351,1016 @@ nonisolated enum BoundCode {
         return Invite(endpoints: ["\(p1):\(port)"], fingerprint: fp, token: tok)
     }
 
-    // MARK: - Optical Grayscale Decoder (Ring Geometry + Projective Sampling)
+    // MARK: - Optical Grayscale Decoder (Conic Fitting + Concentric-Ring Projective Homography)
 
-    /// Decodes a Desket Bound Code from an 8-bit grayscale image buffer (`width * height` bytes).
-    static func decodeGrayscale(_ luma: [UInt8], width: Int, height: Int) -> Invite? {
-        guard width >= 120, height >= 120, luma.count >= width * height else { return nil }
+    private struct Pt {
+        let x: Double
+        let y: Double
+    }
 
-        // Downscale if larger than 640px on shortest side for speed
-        let scaleDown = max(1, min(width, height) / 480)
-        let w = width / scaleDown
-        let h = height / scaleDown
-        var gray = [UInt8](repeating: 0, count: w * h)
-        if scaleDown == 1 {
-            gray = Array(luma[0..<(w * h)])
-        } else {
-            for y in 0..<h {
-                let sy = y * scaleDown * width
-                let dy = y * w
-                for x in 0..<w {
-                    gray[dy + x] = luma[sy + x * scaleDown]
+    private struct GrayImage {
+        let width: Int
+        let height: Int
+        let luma: [UInt8]
+
+        @inline(__always)
+        func sample(_ x: Double, _ y: Double) -> Double {
+            if x < 0.0 || y < 0.0 || x > Double(width - 1) || y > Double(height - 1) { return -1.0 }
+            let x0 = Int(floor(x))
+            let y0 = Int(floor(y))
+            let x1 = min(x0 + 1, width - 1)
+            let y1 = min(y0 + 1, height - 1)
+            let fx = x - Double(x0)
+            let fy = y - Double(y0)
+            let row0 = y0 * width
+            let row1 = y1 * width
+            let c00 = Double(luma[row0 + x0])
+            let c10 = Double(luma[row0 + x1])
+            let c01 = Double(luma[row1 + x0])
+            let c11 = Double(luma[row1 + x1])
+            let top = c00 + (c10 - c00) * fx
+            let bottom = c01 + (c11 - c01) * fx
+            return top + (bottom - top) * fy
+        }
+
+        func adaptiveDarkMask() -> [UInt8] {
+            let stride = width + 1
+            var integral = [Int](repeating: 0, count: stride * (height + 1))
+            luma.withUnsafeBufferPointer { lumaBuf in
+                integral.withUnsafeMutableBufferPointer { intBuf in
+                    let src = lumaBuf.baseAddress!
+                    let dst = intBuf.baseAddress!
+                    for y in 0..<height {
+                        var rowSum = 0
+                        let srcRow = y * width
+                        let dstRow = (y + 1) * stride
+                        let prevRow = y * stride
+                        for x in 0..<width {
+                            rowSum += Int(src[srcRow + x])
+                            dst[dstRow + x + 1] = dst[prevRow + x + 1] + rowSum
+                        }
+                    }
                 }
             }
-        }
 
-        // Build integral image for adaptive local mean (window ~ 1/10 of min dim)
-        let rowStride = w + 1
-        var integral = [Int](repeating: 0, count: (h + 1) * rowStride)
-        for y in 0..<h {
-            var rowSum = 0
-            let srcOff = y * w
-            let dstOff = (y + 1) * rowStride
-            let prevOff = y * rowStride
-            for x in 0..<w {
-                rowSum += Int(gray[srcOff + x])
-                integral[dstOff + x + 1] = integral[prevOff + x + 1] + rowSum
-            }
-        }
-
-        let rad = max(12, min(w, h) / 14)
-        var dark = [UInt8](repeating: 0, count: w * h)
-        for y in 0..<h {
-            let y0 = max(0, y - rad)
-            let y1 = min(h, y + rad + 1)
-            for x in 0..<w {
-                let x0 = max(0, x - rad)
-                let x1 = min(w, x + rad + 1)
-                let area = (y1 - y0) * (x1 - x0)
-                let sum =
-                    integral[y1 * rowStride + x1] - integral[y0 * rowStride + x1] - integral[y1 * rowStride + x0]
-                    + integral[y0 * rowStride + x0]
-                let mean = sum / max(1, area)
-                let val = Int(gray[y * w + x])
-                if Double(val) < Double(mean) * 0.88 && (mean - val) >= 14 {
-                    dark[y * w + x] = 1
-                }
-            }
-        }
-
-        // Find large dark connected components that look like the outer ring
-        var visited = [UInt8](repeating: 0, count: w * h)
-        var candidates: [(cx: Double, cy: Double, rx: Double, ry: Double, score: Int)] = []
-        var queue = [Int]()
-        let stepY = max(1, h / 28)
-        let stepX = max(1, w / 28)
-        let minDim = Double(min(w, h))
-
-        for sy in stride(from: stepY, to: h - stepY, by: stepY) {
-            for sx in stride(from: stepX, to: w - stepX, by: stepX) {
-                let start = sy * w + sx
-                if dark[start] == 0 || visited[start] != 0 { continue }
-                visited[start] = 1
-                queue.removeAll(keepingCapacity: true)
-                queue.append(start)
-                var head = 0
-                var minX = sx
-                var maxX = sx
-                var minY = sy
-                var maxY = sy
-                var sumX = 0.0
-                var sumY = 0.0
-                while head < queue.count {
-                    let cur = queue[head]
-                    head += 1
-                    let cx = cur % w
-                    let cy = cur / w
-                    if cx < minX { minX = cx }
-                    if cx > maxX { maxX = cx }
-                    if cy < minY { minY = cy }
-                    if cy > maxY { maxY = cy }
-                    sumX += Double(cx)
-                    sumY += Double(cy)
-                    if queue.count > 120_000 { break }
-                    let yMin = max(0, cy - 1)
-                    let yMax = min(h - 1, cy + 1)
-                    let xMin = max(0, cx - 1)
-                    let xMax = min(w - 1, cx + 1)
-                    for ny in yMin...yMax {
-                        let row = ny * w
-                        for nx in xMin...xMax {
-                            let idx = row + nx
-                            if dark[idx] != 0 && visited[idx] == 0 {
-                                visited[idx] = 1
-                                queue.append(idx)
+            let half = min(32, max(10, min(width, height) / 18))
+            var dark = [UInt8](repeating: 0, count: width * height)
+            luma.withUnsafeBufferPointer { lumaBuf in
+                integral.withUnsafeBufferPointer { intBuf in
+                    dark.withUnsafeMutableBufferPointer { darkBuf in
+                        let src = lumaBuf.baseAddress!
+                        let intPtr = intBuf.baseAddress!
+                        let out = darkBuf.baseAddress!
+                        for y in 0..<height {
+                            let y0 = max(0, y - half)
+                            let y1 = min(height, y + half + 1)
+                            let row0 = y0 * stride
+                            let row1 = y1 * stride
+                            let dy = y1 - y0
+                            let dstRow = y * width
+                            for x in 0..<width {
+                                let x0 = max(0, x - half)
+                                let x1 = min(width, x + half + 1)
+                                let area = (x1 - x0) * dy
+                                let sum =
+                                    intPtr[row1 + x1] - intPtr[row0 + x1]
+                                    - intPtr[row1 + x0] + intPtr[row0 + x0]
+                                let value = Int(src[dstRow + x])
+                                let mean = sum / area
+                                if value * 100 < mean * 88 && (mean - value) >= 14 {
+                                    out[dstRow + x] = 1
+                                }
                             }
                         }
                     }
                 }
-                let bw = Double(maxX - minX + 1)
-                let bh = Double(maxY - minY + 1)
-                guard bw >= minDim * 0.24, bh >= minDim * 0.24, bw <= Double(w) * 0.99, bh <= Double(h) * 0.99 else {
-                    continue
-                }
-                let aspect = max(bw, bh) / max(1, min(bw, bh))
-                guard aspect <= 2.2 else { continue }
-                let fillRatio = Double(queue.count) / max(1, bw * bh)
-                guard fillRatio >= 0.015, fillRatio <= 0.35 else { continue }
-                let cx = Double(minX + maxX) * 0.5
-                let cy = Double(minY + maxY) * 0.5
-                candidates.append((cx, cy, bw * 0.5, bh * 0.5, queue.count))
             }
+            return dark
+        }
+    }
+
+    private struct Conic {
+        let mx: Double
+        let my: Double
+        let scale: Double
+        let a: Double
+        let b: Double
+        let c: Double
+        let d: Double
+        let e: Double
+        let centerU: Double
+        let centerV: Double
+        let centerX: Double
+        let centerY: Double
+
+        init(mx: Double, my: Double, scale: Double, a: Double, b: Double, c: Double, d: Double, e: Double) {
+            self.mx = mx
+            self.my = my
+            self.scale = scale
+            self.a = a
+            self.b = b
+            self.c = c
+            self.d = d
+            self.e = e
+            let denom = 4.0 * a * c - b * b
+            let cu = (-2.0 * c * d + b * e) / denom
+            let cv = (-2.0 * a * e + b * d) / denom
+            self.centerU = cu
+            self.centerV = cv
+            self.centerX = mx + scale * cu
+            self.centerY = my + scale * cv
         }
 
-        // Also include centered fallback candidate (helpful for tightly framed synthetic images)
-        let sorted =
-            candidates.sorted { ($0.rx + $0.ry) > ($1.rx + $1.ry) }.prefix(6)
-            + [(Double(w) * 0.5, Double(h) * 0.5, minDim * 0.403, minDim * 0.403, 0)]
+        func radiusAlong(_ angle: Double) -> Double? {
+            let ca = cos(angle)
+            let sa = sin(angle)
+            let q2 = a * ca * ca + b * ca * sa + c * sa * sa
+            if q2 <= 1e-9 { return nil }
+            let f0 = a * centerU * centerU + b * centerU * centerV + c * centerV * centerV + d * centerU + e * centerV - 1.0
+            if f0 >= -1e-9 { return nil }
+            return sqrt(-f0 / q2) * scale
+        }
 
-        for cand in sorted {
-            if let found = tryDecodeCandidate(gray: gray, w: w, h: h, cx: cand.cx, cy: cand.cy, rx: cand.rx, ry: cand.ry) {
+        func sampsonDistance(_ x: Double, _ y: Double) -> Double {
+            let u = (x - mx) / scale
+            let v = (y - my) / scale
+            let value = a * u * u + b * u * v + c * v * v + d * u + e * v - 1.0
+            let gx = 2.0 * a * u + b * v + d
+            let gy = b * u + 2.0 * c * v + e
+            let grad = hypot(gx, gy)
+            return grad > 1e-9 ? abs(value) / grad * scale : Double.infinity
+        }
+
+        func scaled(_ factor: Double) -> Conic {
+            let f0 = a * centerU * centerU + b * centerU * centerV + c * centerV * centerV + d * centerU + e * centerV - 1.0
+            let k = -f0
+            let inv = 1.0 / (k * factor * factor)
+            return Conic(mx: centerX, my: centerY, scale: scale, a: a * inv, b: b * inv, c: c * inv, d: 0.0, e: 0.0)
+        }
+
+        static func circle(cx: Double, cy: Double, radius: Double) -> Conic {
+            Conic(mx: cx, my: cy, scale: radius, a: 1.0, b: 0.0, c: 1.0, d: 0.0, e: 0.0)
+        }
+    }
+
+    private struct ProjectiveMap {
+        let mx: Double
+        let my: Double
+        let scale: Double
+        let u0: Double
+        let v0: Double
+        let px: Double
+        let py: Double
+        let ca: Double
+        let sa: Double
+        let s1: Double
+        let s2: Double
+
+        @inline(__always)
+        func toCanonical(_ x: Double, _ y: Double) -> Pt? {
+            let du = (x - mx) / scale - u0
+            let dv = (y - my) / scale - v0
+            let w = 1.0 + px * du + py * dv
+            if w <= 1e-4 { return nil }
+            let rx = du / w
+            let ry = dv / w
+            return Pt(x: s1 * (ca * rx + sa * ry), y: s2 * (-sa * rx + ca * ry))
+        }
+
+        @inline(__always)
+        func toImage(_ cx: Double, _ cy: Double) -> Pt? {
+            let p1 = cx / s1
+            let p2 = cy / s2
+            let rx = ca * p1 - sa * p2
+            let ry = sa * p1 + ca * p2
+            let w = 1.0 - px * rx - py * ry
+            if w <= 1e-4 { return nil }
+            let du = rx / w
+            let dv = ry / w
+            return Pt(x: mx + scale * (u0 + du), y: my + scale * (v0 + dv))
+        }
+    }
+
+    private struct Component {
+        let minX: Int
+        let maxX: Int
+        let minY: Int
+        let maxY: Int
+        let count: Int
+        let touchedBorder: Bool
+        let points: [Pt]
+
+        var width: Int { maxX - minX + 1 }
+        var height: Int { maxY - minY + 1 }
+    }
+
+    private struct Candidate {
+        let conic: Conic
+        let priority: Int
+    }
+
+    /// Decodes a Desket Bound Code from a strided 8-bit luma plane (e.g. CVPixelBuffer Y-plane).
+    /// Tries a crisp centered square around the viewfinder first, with optional full-frame fallback.
+    static func decodeLumaPlane(
+        baseAddress: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        includeFullFrameFallback: Bool = true
+    ) -> Invite? {
+        guard width >= 64, height >= 64, bytesPerRow >= width else { return nil }
+
+        // 1. Center square ROI (covers circular viewfinder with generous margin, eliminates monitor clutter)
+        let cropSize = min(width, height)
+        let cropX = (width - cropSize) / 2
+        let cropY = (height - cropSize) / 2
+        let centerImage = extractBoxAveraged(
+            base: baseAddress, bytesPerRow: bytesPerRow,
+            originX: cropX, originY: cropY,
+            srcWidth: cropSize, srcHeight: cropSize,
+            maxSide: 760
+        )
+        if let found = readGray(centerImage) {
+            return found
+        }
+
+        // 2. Optional full-frame fallback (downscaled cleanly) if the code is off-center
+        if includeFullFrameFallback && (width != height) {
+            let fullImage = extractBoxAveraged(
+                base: baseAddress, bytesPerRow: bytesPerRow,
+                originX: 0, originY: 0,
+                srcWidth: width, srcHeight: height,
+                maxSide: 640
+            )
+            if let found = readGray(fullImage) {
                 return found
             }
         }
         return nil
     }
 
-    private static func sampleLuma(_ gray: [UInt8], w: Int, h: Int, x: Double, y: Double) -> Double {
-        let fx = min(Double(w - 2), max(0, x))
-        let fy = min(Double(h - 2), max(0, y))
-        let ix = Int(fx)
-        let iy = Int(fy)
-        let tx = fx - Double(ix)
-        let ty = fy - Double(iy)
-        let v00 = Double(gray[iy * w + ix])
-        let v10 = Double(gray[iy * w + ix + 1])
-        let v01 = Double(gray[(iy + 1) * w + ix])
-        let v11 = Double(gray[(iy + 1) * w + ix + 1])
-        return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty
-    }
+    private static func extractBoxAveraged(
+        base: UnsafePointer<UInt8>,
+        bytesPerRow: Int,
+        originX: Int,
+        originY: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxSide: Int
+    ) -> GrayImage {
+        let step = max(1, (max(srcWidth, srcHeight) + maxSide - 1) / maxSide)
+        let outW = srcWidth / step
+        let outH = srcHeight / step
+        var luma = [UInt8](repeating: 0, count: outW * outH)
 
-    private static func tryDecodeCandidate(
-        gray: [UInt8], w: Int, h: Int, cx: Double, cy: Double, rx: Double, ry: Double
-    ) -> Invite? {
-        // Refine outer ring center & radii via 72-ray radial dark-minimum search
-        var bestCx = cx
-        var bestCy = cy
-        var bestRx = rx
-        var bestRy = ry
-
-        for _ in 0..<2 {
-            var ptsX: [Double] = []
-            var ptsY: [Double] = []
-            for k in 0..<72 {
-                let angle = Double(k) * 2.0 * .pi / 72.0
-                let ca = cos(angle)
-                let sa = sin(angle)
-                let baseR = hypot(bestRx * ca, bestRy * sa)
-                var minVal = 255.0
-                var maxVal = 0.0
-                var minR = baseR
-                let rLo = baseR * 0.88
-                let rHi = baseR * 1.12
-                let steps = 16
-                for s in 0...steps {
-                    let r = rLo + (rHi - rLo) * Double(s) / Double(steps)
-                    let px = bestCx + r * ca
-                    let py = bestCy + r * sa
-                    guard px >= 1, px < Double(w - 2), py >= 1, py < Double(h - 2) else { continue }
-                    let v = sampleLuma(gray, w: w, h: h, x: px, y: py)
-                    if v < minVal {
-                        minVal = v
-                        minR = r
-                    }
-                    if v > maxVal { maxVal = v }
+        luma.withUnsafeMutableBufferPointer { dstBuf in
+            let dst = dstBuf.baseAddress!
+            if step == 1 {
+                for y in 0..<outH {
+                    let srcRow = base.advanced(by: (originY + y) * bytesPerRow + originX)
+                    dst.advanced(by: y * outW).update(from: srcRow, count: outW)
                 }
-                if maxVal - minVal >= 22 {
-                    ptsX.append(bestCx + minR * ca)
-                    ptsY.append(bestCy + minR * sa)
-                }
-            }
-            if ptsX.count >= 40 {
-                let minX = ptsX.min()!
-                let maxX = ptsX.max()!
-                let minY = ptsY.min()!
-                let maxY = ptsY.max()!
-                bestCx = (minX + maxX) * 0.5
-                bestCy = (minY + maxY) * 0.5
-                bestRx = (maxX - minX) * 0.5
-                bestRy = (maxY - minY) * 0.5
-            }
-        }
-
-        // Find north orientation by scanning 360 degrees along outer ring (r = 158)
-        // North has bright white gap (~16 deg) with dark polaris dot right at center (0, -158)
-        // So outer ring profile around north has a distinctive bright-dark-bright notch!
-        var profile = [Double](repeating: 0, count: 360)
-        for deg in 0..<360 {
-            let rad = Double(deg) * .pi / 180.0
-            let px = bestCx + bestRx * cos(rad)
-            let py = bestCy + bestRy * sin(rad)
-            profile[deg] = sampleLuma(gray, w: w, h: h, x: px, y: py)
-        }
-
-        var scores = [(deg: Int, score: Double)]()
-        scores.reserveCapacity(360)
-        for deg in 0..<360 {
-            // North dot at `deg` is dark; +/- 4..7 deg is white gap; +/- 12..18 deg is dark outer arc
-            let centerVal = profile[deg]
-            let gapL = (profile[(deg + 355) % 360] + profile[(deg + 354) % 360] + profile[(deg + 356) % 360]) / 3.0
-            let gapR = (profile[(deg + 5) % 360] + profile[(deg + 4) % 360] + profile[(deg + 6) % 360]) / 3.0
-            let arcL = (profile[(deg + 344) % 360] + profile[(deg + 346) % 360]) / 2.0
-            let arcR = (profile[(deg + 14) % 360] + profile[(deg + 16) % 360]) / 2.0
-            let score = (gapL + gapR) - centerVal - 0.5 * (arcL + arcR)
-            scores.append((deg, score))
-        }
-        scores.sort { $0.score > $1.score }
-
-        var topPeaks: [Int] = []
-        for entry in scores {
-            let tooClose = topPeaks.contains { existing in
-                let diff = abs(existing - entry.deg)
-                return min(diff, 360 - diff) < 12
-            }
-            if !tooClose {
-                topPeaks.append(entry.deg)
-                if topPeaks.count >= 4 { break }
-            }
-        }
-
-        // Sample 10 rings across small scale/angle/bias perturbations
-        let scales = [1.0, 1.012, 0.988, 1.022, 0.978]
-        let angleOffsets = [0.0, 0.45, -0.45, 0.9, -0.9]
-        let biases = [0.50, 0.44, 0.56]
-
-        for northDeg in topPeaks {
-            // In canonical coords, north is -90 deg (-pi/2), so rotation = (northDeg + 90) deg
-            let baseRot = Double(northDeg + 90) * .pi / 180.0
-            for sc in scales {
-                let sRx = (bestRx / outerRadius) * sc
-                let sRy = (bestRy / outerRadius) * sc
-                for aOff in angleOffsets {
-                    let rot = baseRot + aOff * .pi / 180.0
-                    var ringSamples: [[Double]] = []
-                    ringSamples.reserveCapacity(10)
-                    for rIdx in 0..<10 {
-                        let r = ringRadii[rIdx]
-                        let slots = ringSlots[rIdx]
-                        var vals = [Double](repeating: 0, count: slots)
-                        for s in 0..<slots {
-                            let theta = Double(s) * 2.0 * .pi / Double(slots) + rot
-                            let px = bestCx + r * sRx * cos(theta)
-                            let py = bestCy + r * sRy * sin(theta)
-                            vals[s] = sampleLuma(gray, w: w, h: h, x: px, y: py)
-                        }
-                        ringSamples.append(vals)
+            } else if step == 2 {
+                for y in 0..<outH {
+                    let r0 = base.advanced(by: (originY + y * 2) * bytesPerRow + originX)
+                    let r1 = r0.advanced(by: bytesPerRow)
+                    let dRow = dst.advanced(by: y * outW)
+                    for x in 0..<outW {
+                        let sx = x << 1
+                        let sum = Int(r0[sx]) + Int(r0[sx + 1]) + Int(r1[sx]) + Int(r1[sx + 1])
+                        dRow[x] = UInt8((sum + 2) >> 2)
                     }
-
-                    for bias in biases {
-                        var bytes = [UInt8](repeating: 0, count: totalBytes)
-                        var bitIndex = 0
-                        for rIdx in 0..<10 {
-                            let vals = ringSamples[rIdx]
-                            let sortedVals = vals.sorted()
-                            let p15 = sortedVals[max(0, Int(Double(sortedVals.count) * 0.15))]
-                            let p85 = sortedVals[min(sortedVals.count - 1, Int(Double(sortedVals.count) * 0.85))]
-                            let thresh = p15 + (p85 - p15) * bias
-                            for v in vals {
-                                if v < thresh {
-                                    bytes[bitIndex >> 3] |= UInt8(0x80 >> (bitIndex & 7))
-                                }
-                                bitIndex += 1
+                }
+            } else {
+                let area = step * step
+                let halfArea = area >> 1
+                for y in 0..<outH {
+                    let sy0 = originY + y * step
+                    let dRow = dst.advanced(by: y * outW)
+                    for x in 0..<outW {
+                        let sx0 = originX + x * step
+                        var sum = 0
+                        for dy in 0..<step {
+                            let row = base.advanced(by: (sy0 + dy) * bytesPerRow + sx0)
+                            for dx in 0..<step {
+                                sum += Int(row[dx])
                             }
                         }
-                        if let invite = unpack(bytes) {
-                            return invite
+                        dRow[x] = UInt8((sum + halfArea) / area)
+                    }
+                }
+            }
+        }
+        return GrayImage(width: outW, height: outH, luma: luma)
+    }
+
+    /// Decodes a Desket Bound Code from a contiguous 8-bit grayscale buffer (`width * height` bytes).
+    static func decodeGrayscale(_ luma: [UInt8], width: Int, height: Int) -> Invite? {
+        guard width >= 64, height >= 64, luma.count >= width * height else { return nil }
+        if max(width, height) <= 800 {
+            let pixels = luma.count == width * height ? luma : Array(luma[0..<(width * height)])
+            return readGray(GrayImage(width: width, height: height, luma: pixels))
+        }
+        return luma.withUnsafeBufferPointer { buf in
+            decodeLumaPlane(baseAddress: buf.baseAddress!, width: width, height: height, bytesPerRow: width)
+        }
+    }
+
+    private static func readGray(_ gray: GrayImage) -> Invite? {
+        let dark = gray.adaptiveDarkMask()
+        for candidate in discoverCandidates(gray: gray, dark: dark) {
+            guard let outer = sampleOuterRing(gray: gray, coarse: candidate.conic) else { continue }
+            guard let map = refineProjectiveMap(gray: gray, dark: dark, outer: outer) else { continue }
+            for northRad in findOrientations(gray: gray, map: map) {
+                if let invite = decodeAtOrientation(gray: gray, map: map, northRad: northRad) {
+                    return invite
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func solveLinear(_ matrix: [[Double]], _ rhs: [Double]) -> [Double]? {
+        let n = rhs.count
+        var a = matrix
+        var b = rhs
+        for col in 0..<n {
+            var pivot = col
+            var best = abs(a[col][col])
+            for row in (col + 1)..<n {
+                let value = abs(a[row][col])
+                if value > best {
+                    best = value
+                    pivot = row
+                }
+            }
+            if best < 1e-12 { return nil }
+            if pivot != col {
+                a.swapAt(col, pivot)
+                b.swapAt(col, pivot)
+            }
+            let diag = a[col][col]
+            for row in (col + 1)..<n {
+                let factor = a[row][col] / diag
+                if factor == 0.0 { continue }
+                for k in (col + 1)..<n { a[row][k] -= factor * a[col][k] }
+                b[row] -= factor * b[col]
+            }
+        }
+        var x = [Double](repeating: 0, count: n)
+        for row in stride(from: n - 1, through: 0, by: -1) {
+            var sum = b[row]
+            for k in (row + 1)..<n { sum -= a[row][k] * x[k] }
+            let val = sum / a[row][row]
+            if !val.isFinite { return nil }
+            x[row] = val
+        }
+        return x
+    }
+
+    private static func fitConicRaw(_ points: [Pt]) -> Conic? {
+        guard points.count >= 8 else { return nil }
+        var mx = 0.0
+        var my = 0.0
+        for p in points {
+            mx += p.x
+            my += p.y
+        }
+        let invN = 1.0 / Double(points.count)
+        mx *= invN
+        my *= invN
+        var scale = 0.0
+        for p in points { scale += hypot(p.x - mx, p.y - my) }
+        scale *= invN
+        guard scale >= 6.0 else { return nil }
+
+        var ata = [[Double]](repeating: [Double](repeating: 0, count: 5), count: 5)
+        var atb = [Double](repeating: 0, count: 5)
+        var row = [Double](repeating: 0, count: 5)
+        for p in points {
+            let u = (p.x - mx) / scale
+            let v = (p.y - my) / scale
+            row[0] = u * u
+            row[1] = u * v
+            row[2] = v * v
+            row[3] = u
+            row[4] = v
+            for i in 0..<5 {
+                atb[i] += row[i]
+                for j in i..<5 { ata[i][j] += row[i] * row[j] }
+            }
+        }
+        for i in 0..<5 {
+            for j in 0..<i { ata[i][j] = ata[j][i] }
+        }
+        guard let params = solveLinear(ata, atb) else { return nil }
+        let a = params[0]
+        let b = params[1]
+        let c = params[2]
+        let d = params[3]
+        let e = params[4]
+        guard a > 0.0, c > 0.0, 4.0 * a * c - b * b > 1e-6 else { return nil }
+        let conic = Conic(mx: mx, my: my, scale: scale, a: a, b: b, c: c, d: d, e: e)
+        let f0 =
+            a * conic.centerU * conic.centerU + b * conic.centerU * conic.centerV
+            + c * conic.centerV * conic.centerV + d * conic.centerU + e * conic.centerV - 1.0
+        guard f0 < -1e-6 else { return nil }
+        return conic
+    }
+
+    private static func fitConicRobust(_ points: [Pt], minInliers: Int, maxMedianError: Double) -> Conic? {
+        guard let initial = fitConicRaw(points) else { return nil }
+        let distances = points.map { initial.sampsonDistance($0.x, $0.y) }
+        let sorted = distances.sorted()
+        let median = sorted[sorted.count / 2]
+        let threshold = max(2.4, median * 2.6)
+        var inliers: [Pt] = []
+        inliers.reserveCapacity(points.count)
+        for i in 0..<points.count where distances[i] <= threshold {
+            inliers.append(points[i])
+        }
+        guard inliers.count >= minInliers else { return nil }
+        guard let refined = fitConicRaw(inliers) else { return nil }
+        let finalErrors = inliers.map { refined.sampsonDistance($0.x, $0.y) }.sorted()
+        guard finalErrors[finalErrors.count / 2] <= maxMedianError else { return nil }
+        return refined
+    }
+
+    private static func fitCircle(_ points: [Pt]) -> (cx: Double, cy: Double, r: Double)? {
+        guard points.count >= 6 else { return nil }
+        var ata = [[Double]](repeating: [Double](repeating: 0, count: 3), count: 3)
+        var atb = [Double](repeating: 0, count: 3)
+        var row = [Double](repeating: 0, count: 3)
+        for p in points {
+            row[0] = 2.0 * p.x
+            row[1] = 2.0 * p.y
+            row[2] = 1.0
+            let rhs = p.x * p.x + p.y * p.y
+            for i in 0..<3 {
+                atb[i] += row[i] * rhs
+                for j in i..<3 { ata[i][j] += row[i] * row[j] }
+            }
+        }
+        for i in 0..<3 {
+            for j in 0..<i { ata[i][j] = ata[j][i] }
+        }
+        guard let sol = solveLinear(ata, atb) else { return nil }
+        let r2 = sol[2] + sol[0] * sol[0] + sol[1] * sol[1]
+        guard r2 > 16.0 else { return nil }
+        return (sol[0], sol[1], sqrt(r2))
+    }
+
+    private static func buildProjectiveMap(conic: Conic, center: Pt) -> ProjectiveMap? {
+        let u0 = (center.x - conic.mx) / conic.scale
+        let v0 = (center.y - conic.my) / conic.scale
+        let dPrime = conic.d + 2.0 * conic.a * u0 + conic.b * v0
+        let ePrime = conic.e + conic.b * u0 + 2.0 * conic.c * v0
+        let fPrime =
+            conic.a * u0 * u0 + conic.b * u0 * v0 + conic.c * v0 * v0 + conic.d * u0 + conic.e * v0 - 1.0
+        guard fPrime < -1e-6 else { return nil }
+        let k = -fPrime
+        let bigA = conic.a / k
+        let bigB = conic.b / k
+        let bigC = conic.c / k
+        let px = -dPrime / (2.0 * k)
+        let py = -ePrime / (2.0 * k)
+        let m11 = bigA + px * px
+        let m12 = bigB * 0.5 + px * py
+        let m22 = bigC + py * py
+        guard m11 > 1e-9, m11 * m22 - m12 * m12 > 1e-9 else { return nil }
+        let angle = 0.5 * atan2(2.0 * m12, m11 - m22)
+        let ca = cos(angle)
+        let sa = sin(angle)
+        let l1 = m11 * ca * ca + 2.0 * m12 * ca * sa + m22 * sa * sa
+        let l2 = m11 * sa * sa - 2.0 * m12 * ca * sa + m22 * ca * ca
+        guard l1 > 1e-9, l2 > 1e-9 else { return nil }
+        return ProjectiveMap(
+            mx: conic.mx, my: conic.my, scale: conic.scale, u0: u0, v0: v0,
+            px: px, py: py, ca: ca, sa: sa,
+            s1: outerRadius * sqrt(l1), s2: outerRadius * sqrt(l2)
+        )
+    }
+
+    private static func bfsComponent(
+        dark: [UInt8],
+        visited: inout [UInt8],
+        width: Int,
+        height: Int,
+        startX: Int,
+        startY: Int,
+        queue: inout [Int],
+        maxPixels: Int
+    ) -> Component? {
+        let startIdx = startY * width + startX
+        visited[startIdx] = 1
+        var head = 0
+        var tail = 0
+        queue[tail] = startIdx
+        tail += 1
+        var minX = startX
+        var maxX = startX
+        var minY = startY
+        var maxY = startY
+        var touchedBorder = startX == 0 || startX == width - 1 || startY == 0 || startY == height - 1
+        var sampled: [Pt] = []
+        sampled.reserveCapacity(256)
+        var sampleStride = 1
+
+        let overflowed: Bool = dark.withUnsafeBufferPointer { darkBuf in
+            visited.withUnsafeMutableBufferPointer { visBuf in
+                queue.withUnsafeMutableBufferPointer { qBuf in
+                    let dPtr = darkBuf.baseAddress!
+                    let vPtr = visBuf.baseAddress!
+                    let qPtr = qBuf.baseAddress!
+                    while head < tail {
+                        let idx = qPtr[head]
+                        head += 1
+                        let x = idx % width
+                        let y = idx / width
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                        if x == 0 || x == width - 1 || y == 0 || y == height - 1 { touchedBorder = true }
+                        if head % sampleStride == 0 {
+                            sampled.append(Pt(x: Double(x), y: Double(y)))
+                            if sampled.count >= 256 {
+                                var write = 0
+                                var i = 0
+                                while i < sampled.count {
+                                    sampled[write] = sampled[i]
+                                    write += 1
+                                    i += 2
+                                }
+                                sampled.removeLast(sampled.count - write)
+                                sampleStride *= 2
+                            }
                         }
+                        for k in 0..<8 {
+                            let nx = x + dx8[k]
+                            let ny = y + dy8[k]
+                            if nx < 0 || nx >= width || ny < 0 || ny >= height { continue }
+                            let nIdx = ny * width + nx
+                            if dPtr[nIdx] == 0 || vPtr[nIdx] != 0 { continue }
+                            vPtr[nIdx] = 1
+                            if tail >= maxPixels { return true }
+                            qPtr[tail] = nIdx
+                            tail += 1
+                        }
+                    }
+                    return false
+                }
+            }
+        }
+        if overflowed || sampled.count < 8 { return nil }
+        return Component(
+            minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+            count: tail, touchedBorder: touchedBorder, points: sampled
+        )
+    }
+
+    private static func discoverCandidates(gray: GrayImage, dark: [UInt8]) -> [Candidate] {
+        let w = gray.width
+        let h = gray.height
+        let minDim = Double(min(w, h))
+        var visited = [UInt8](repeating: 0, count: w * h)
+        let maxPixels = max(4096, (w * h) / 6)
+        var queue = [Int](repeating: 0, count: maxPixels)
+        var candidates: [Candidate] = []
+
+        func consider(_ comp: Component) {
+            if comp.touchedBorder { return }
+            let bw = Double(comp.width)
+            let bh = Double(comp.height)
+            let fill = Double(comp.count) / (bw * bh)
+            let aspect = bw / bh
+            if max(bw, bh) >= minDim * 0.20 && bw <= Double(w) * 0.96 && bh <= Double(h) * 0.96 && fill < 0.30 {
+                if min(bw, bh) >= minDim * 0.20 && aspect >= 0.40 && aspect <= 2.5,
+                    let full = fitConicRobust(
+                        comp.points, minInliers: max(12, comp.points.count / 3),
+                        maxMedianError: max(6.0, min(bw, bh) * 0.05)
+                    )
+                {
+                    candidates.append(Candidate(conic: full, priority: 2000 + comp.count))
+                    return
+                }
+                if let arc = fitCircle(comp.points) {
+                    let (cx, cy, r) = arc
+                    if r >= minDim * 0.12 && r <= minDim * 0.52
+                        && cx >= r * 0.4 && cx <= Double(w) - r * 0.4
+                        && cy >= r * 0.4 && cy <= Double(h) - r * 0.4
+                    {
+                        let errs = comp.points.map { abs(hypot($0.x - cx, $0.y - cy) - r) }.sorted()
+                        if errs[errs.count / 2] < max(5.0, r * 0.08) {
+                            candidates.append(
+                                Candidate(conic: Conic.circle(cx: cx, cy: cy, radius: r), priority: 1000 + comp.count))
+                        }
+                    }
+                }
+            } else if bw >= minDim * 0.05 && bw <= minDim * 0.28
+                && bh >= minDim * 0.05 && bh <= minDim * 0.28
+                && aspect >= 0.42 && aspect <= 2.4 && fill < 0.60
+            {
+                let inner: Conic? =
+                    fitConicRobust(
+                        comp.points, minInliers: max(8, comp.points.count / 3),
+                        maxMedianError: max(3.5, min(bw, bh) * 0.10)
+                    )
+                    ?? fitCircle(comp.points).map { Conic.circle(cx: $0.cx, cy: $0.cy, radius: $0.r) }
+                guard let inner,
+                    let rx = inner.radiusAlong(0.0),
+                    let ry = inner.radiusAlong(.pi / 2.0)
+                else { return }
+                var whiteMoat = 0
+                for step in 0..<8 {
+                    let angle = Double(step) * .pi / 4.0
+                    guard let baseR = inner.radiusAlong(angle) else { continue }
+                    let rad = baseR * 1.25
+                    let px = Int((inner.centerX + rad * cos(angle)).rounded())
+                    let py = Int((inner.centerY + rad * sin(angle)).rounded())
+                    if px >= 0 && px < w && py >= 0 && py < h && dark[py * w + px] == 0 {
+                        whiteMoat += 1
+                    }
+                }
+                if whiteMoat >= 5
+                    && rx * (outerRadius / innerRadius) <= Double(w) * 0.65
+                    && ry * (outerRadius / innerRadius) <= Double(h) * 0.65
+                {
+                    candidates.append(
+                        Candidate(conic: inner.scaled(outerRadius / innerRadius), priority: 500 + comp.count))
+                }
+            }
+        }
+
+        let scanLines = 24
+        for i in 1...scanLines {
+            let y = h * i / (scanLines + 1)
+            let row = y * w
+            for x in 1..<(w - 1) {
+                if dark[row + x] != 0 && visited[row + x] == 0 {
+                    if let comp = bfsComponent(
+                        dark: dark, visited: &visited, width: w, height: h,
+                        startX: x, startY: y, queue: &queue, maxPixels: maxPixels
+                    ) {
+                        consider(comp)
+                    }
+                }
+            }
+        }
+        for i in 1...scanLines {
+            let x = w * i / (scanLines + 1)
+            for y in 1..<(h - 1) {
+                let idx = y * w + x
+                if dark[idx] != 0 && visited[idx] == 0 {
+                    if let comp = bfsComponent(
+                        dark: dark, visited: &visited, width: w, height: h,
+                        startX: x, startY: y, queue: &queue, maxPixels: maxPixels
+                    ) {
+                        consider(comp)
+                    }
+                }
+            }
+        }
+
+        var deduped: [Candidate] = []
+        for candidate in candidates.sorted(by: { $0.priority > $1.priority }) {
+            guard let r0 = candidate.conic.radiusAlong(0.0) else { continue }
+            let isDup = deduped.contains { existing in
+                guard let r1 = existing.conic.radiusAlong(0.0) else { return false }
+                let dist = hypot(existing.conic.centerX - candidate.conic.centerX, existing.conic.centerY - candidate.conic.centerY)
+                return dist < min(r0, r1) * 0.22 && abs(r0 - r1) < max(r0, r1) * 0.22
+            }
+            if !isDup { deduped.append(candidate) }
+            if deduped.count >= 8 { break }
+        }
+        return deduped
+    }
+
+    private static func sampleOuterRing(gray: GrayImage, coarse: Conic) -> Conic? {
+        var points: [Pt] = []
+        points.reserveCapacity(72)
+        for i in 0..<72 {
+            let angle = Double(i) * 2.0 * .pi / 72.0
+            guard let radial = coarse.radiusAlong(angle) else { continue }
+            let ca = cos(angle)
+            let sa = sin(angle)
+            let tMin = 0.89
+            let tMax = 1.11
+            let steps = max(16, Int(((tMax - tMin) * radial * 1.4).rounded()))
+            var samples = [Double](repeating: 0, count: steps + 1)
+            var valid = true
+            var minVal = 255.0
+            var maxVal = 0.0
+            for k in 0...steps {
+                let t = tMin + (tMax - tMin) * Double(k) / Double(steps)
+                let v = gray.sample(coarse.centerX + t * radial * ca, coarse.centerY + t * radial * sa)
+                if v < 0.0 {
+                    valid = false
+                    break
+                }
+                samples[k] = v
+                if v < minVal { minVal = v }
+                if v > maxVal { maxVal = v }
+            }
+            if !valid || maxVal - minVal < 22.0 { continue }
+            let threshold = minVal + (maxVal - minVal) * 0.48
+            var bestT = -1.0
+            var bestDiff = Double.infinity
+            var k = 0
+            while k <= steps {
+                if samples[k] >= threshold {
+                    k += 1
+                    continue
+                }
+                let start = k
+                while k <= steps && samples[k] < threshold { k += 1 }
+                let end = k - 1
+                if start == 0 || end == steps { continue }
+                let widthT = Double(end - start + 1) / Double(steps) * (tMax - tMin)
+                if widthT < 0.008 || widthT > 0.095 { continue }
+                var num = 0.0
+                var den = 0.0
+                for j in start...end {
+                    let weight = threshold - samples[j]
+                    num += Double(j) * weight
+                    den += weight
+                }
+                let centerK = den > 1e-6 ? num / den : Double(start + end) * 0.5
+                let midT = tMin + (tMax - tMin) * centerK / Double(steps)
+                let diff = abs(midT - 1.0)
+                if diff < bestDiff {
+                    bestDiff = diff
+                    bestT = midT
+                }
+            }
+            if bestT > 0.0 {
+                points.append(Pt(x: coarse.centerX + bestT * radial * ca, y: coarse.centerY + bestT * radial * sa))
+            }
+        }
+        guard points.count >= 34 else { return nil }
+        return fitConicRobust(points, minInliers: 30, maxMedianError: 2.2)
+    }
+
+    private static func findInnerRingInitialCenter(dark: [UInt8], width: Int, height: Int, outer: Conic) -> Pt {
+        guard let rx = outer.radiusAlong(0.0), let ry = outer.radiusAlong(.pi / 2.0) else {
+            return Pt(x: outer.centerX, y: outer.centerY)
+        }
+        let minSize = min(rx, ry) * 2.0 * 0.11
+        let maxSize = max(rx, ry) * 2.0 * 0.40
+        let left = max(1, Int(outer.centerX - rx * 0.42))
+        let right = min(width - 2, Int(outer.centerX + rx * 0.42))
+        let top = max(1, Int(outer.centerY - ry * 0.42))
+        let bottom = min(height - 2, Int(outer.centerY + ry * 0.42))
+        if right <= left + 4 || bottom <= top + 4 { return Pt(x: outer.centerX, y: outer.centerY) }
+
+        var visited = [UInt8](repeating: 0, count: width * height)
+        let maxPixels = min(32768, max(512, Int(rx * ry * 0.5)))
+        var queue = [Int](repeating: 0, count: maxPixels)
+        var bestCenter: Pt?
+        var bestScore = Double.infinity
+
+        for i in 1...10 {
+            let y = top + (bottom - top) * i / 11
+            let row = y * width
+            for x in left...right {
+                if dark[row + x] == 0 || visited[row + x] != 0 { continue }
+                guard let comp = bfsComponent(
+                    dark: dark, visited: &visited, width: width, height: height,
+                    startX: x, startY: y, queue: &queue, maxPixels: maxPixels
+                ) else { continue }
+                if comp.touchedBorder { continue }
+                let bw = Double(comp.width)
+                let bh = Double(comp.height)
+                if bw < minSize || bw > maxSize || bh < minSize || bh > maxSize { continue }
+                let aspect = bw / bh
+                if aspect < 0.42 || aspect > 2.4 || Double(comp.count) / (bw * bh) > 0.65 { continue }
+                let inner: Conic? =
+                    fitConicRobust(comp.points, minInliers: max(8, comp.points.count / 3), maxMedianError: 3.0)
+                    ?? fitCircle(comp.points).map { Conic.circle(cx: $0.cx, cy: $0.cy, radius: $0.r) }
+                guard let inner else { continue }
+                let dist = hypot(inner.centerX - outer.centerX, inner.centerY - outer.centerY)
+                if dist > max(rx, ry) * 0.35 { continue }
+                let expectedR = (rx + ry) * 0.5 * (innerRadius / outerRadius)
+                guard let irx = inner.radiusAlong(0.0), let iry = inner.radiusAlong(.pi / 2.0) else { continue }
+                let actualR = (irx + iry) * 0.5
+                let score = abs(actualR - expectedR) / expectedR
+                if score < 0.38 && score < bestScore {
+                    bestScore = score
+                    bestCenter = Pt(x: inner.centerX, y: inner.centerY)
+                }
+            }
+        }
+        return bestCenter ?? Pt(x: outer.centerX, y: outer.centerY)
+    }
+
+    private static func refineProjectiveMap(gray: GrayImage, dark: [UInt8], outer: Conic) -> ProjectiveMap? {
+        var center = findInnerRingInitialCenter(dark: dark, width: gray.width, height: gray.height, outer: outer)
+        guard let initialMap = buildProjectiveMap(conic: outer, center: center) else { return nil }
+
+        var innerPoints: [Pt] = []
+        innerPoints.reserveCapacity(36)
+        let steps = 32
+        let rStart = 45.0
+        let rEnd = 25.0
+        var profile = [Double](repeating: 0, count: steps + 1)
+        for i in 0..<36 {
+            let angle = Double(i) * 2.0 * .pi / 36.0
+            let ca = cos(angle)
+            let sa = sin(angle)
+            var valid = true
+            var minVal = 255.0
+            var maxVal = 0.0
+            for k in 0...steps {
+                let r = rStart + (rEnd - rStart) * Double(k) / Double(steps)
+                guard let pt = initialMap.toImage(r * ca, r * sa) else {
+                    valid = false
+                    break
+                }
+                let v = gray.sample(pt.x, pt.y)
+                if v < 0.0 {
+                    valid = false
+                    break
+                }
+                profile[k] = v
+                if v < minVal { minVal = v }
+                if v > maxVal { maxVal = v }
+            }
+            if !valid || maxVal - minVal < 22.0 { continue }
+            let threshold = minVal + (maxVal - minVal) * 0.50
+            var k = 0
+            while k <= steps && profile[k] < threshold { k += 1 }
+            while k <= steps && profile[k] >= threshold { k += 1 }
+            if k > steps { continue }
+            let darkStart = k
+            while k <= steps && profile[k] < threshold { k += 1 }
+            let darkEnd = k - 1
+            if darkEnd >= steps { continue }
+            let widthR = Double(darkEnd - darkStart + 1) / Double(steps) * (rStart - rEnd)
+            if widthR < 1.5 || widthR > 12.0 { continue }
+            var num = 0.0
+            var den = 0.0
+            for j in darkStart...darkEnd {
+                let wgt = threshold - profile[j]
+                num += Double(j) * wgt
+                den += wgt
+            }
+            let midK = den > 1e-6 ? num / den : Double(darkStart + darkEnd) * 0.5
+            let midR = rStart + (rEnd - rStart) * midK / Double(steps)
+            if let pt = initialMap.toImage(midR * ca, midR * sa) {
+                innerPoints.append(pt)
+            }
+        }
+        guard innerPoints.count >= 16 else { return nil }
+
+        for _ in 0..<4 {
+            guard let map = buildProjectiveMap(conic: outer, center: center) else { return nil }
+            let canonical = innerPoints.compactMap { map.toCanonical($0.x, $0.y) }
+            guard canonical.count >= 14, let coarse = fitCircle(canonical) else { return nil }
+            let filtered = canonical.filter { abs(hypot($0.x - coarse.cx, $0.y - coarse.cy) - innerRadius) < 6.5 }
+            guard filtered.count >= 12 else { return nil }
+            let refined = fitCircle(filtered) ?? coarse
+            guard let nextCenter = map.toImage(refined.cx, refined.cy) else { return nil }
+            center = nextCenter
+            if hypot(refined.cx, refined.cy) < 0.02 { break }
+        }
+
+        guard let finalMap = buildProjectiveMap(conic: outer, center: center) else { return nil }
+        let radii = innerPoints.compactMap { finalMap.toCanonical($0.x, $0.y) }.map { hypot($0.x, $0.y) }.sorted()
+        guard radii.count >= 14 else { return nil }
+        let medianRadius = radii[radii.count / 2]
+        guard medianRadius >= 29.0 && medianRadius <= 43.0 else { return nil }
+        let radialErrors = radii.map { abs($0 - medianRadius) }.sorted()
+        guard radialErrors[radialErrors.count / 2] <= 2.8 else { return nil }
+        return finalMap
+    }
+
+    private static func findOrientations(gray: GrayImage, map: ProjectiveMap) -> [Double] {
+        var raw = [Double](repeating: 0, count: 360)
+        for deg in 0..<360 {
+            let rad = Double(deg) * .pi / 180.0
+            guard let pt = map.toImage(outerRadius * cos(rad), outerRadius * sin(rad)) else { return [] }
+            let v = gray.sample(pt.x, pt.y)
+            if v < 0.0 { return [] }
+            raw[deg] = v
+        }
+        let sorted = raw.sorted()
+        let darkLevel = sorted[36]
+        let lightLevel = sorted[352]
+        let span = lightLevel - darkLevel
+        guard span >= 18.0 else { return [] }
+        var darkness = [Double](repeating: 0, count: 360)
+        for i in 0..<360 {
+            let d = (lightLevel - raw[i]) / span
+            darkness[i] = min(1.0, max(0.0, d))
+        }
+
+        var scores = [Double](repeating: 0, count: 360)
+        for deg in 0..<360 {
+            var score = 0.0
+            for delta in -1...1 {
+                score += (darkness[(deg + delta + 360) % 360] - 0.35) * 2.0
+            }
+            for delta in 4...7 {
+                score += (0.55 - darkness[(deg + delta) % 360]) * 4.0
+                score += (0.55 - darkness[(deg - delta + 360) % 360]) * 4.0
+            }
+            for delta in 10...18 {
+                score += (darkness[(deg + delta) % 360] - 0.45) * 1.5
+                score += (darkness[(deg - delta + 360) % 360] - 0.45) * 1.5
+            }
+            scores[deg] = score
+        }
+
+        let order = (0..<360).sorted { scores[$0] > scores[$1] }
+        var peaks: [Int] = []
+        for deg in order {
+            if scores[deg] < 5.0 { break }
+            let tooClose = peaks.contains { existing in
+                let diff = abs(existing - deg)
+                return min(diff, 360 - diff) < 15
+            }
+            if !tooClose { peaks.append(deg) }
+            if peaks.count >= 3 { break }
+        }
+
+        return peaks.map { peak in
+            var leftEdge = -8.0
+            for offset in 3...14 {
+                if darkness[(peak - offset + 360) % 360] > 0.5 {
+                    leftEdge = -Double(offset)
+                    break
+                }
+            }
+            var rightEdge = 8.0
+            for offset in 3...14 {
+                if darkness[(peak + offset) % 360] > 0.5 {
+                    rightEdge = Double(offset)
+                    break
+                }
+            }
+            return (Double(peak) + (leftEdge + rightEdge) * 0.5) * .pi / 180.0
+        }
+    }
+
+    private static func decodeAtOrientation(gray: GrayImage, map: ProjectiveMap, northRad: Double) -> Invite? {
+        let baseAngle = northRad + .pi / 2.0
+        let angleOffsets = [0.0, 0.45, -0.45, 0.9, -0.9]
+        let scaleFactors = [1.0, 1.012, 0.988]
+        let biases = [0.50, 0.44, 0.56]
+        let sx = sampleCoords.x
+        let sy = sampleCoords.y
+        var values = [Double](repeating: 0, count: totalBits)
+        var ringDark = [Double](repeating: 0, count: 10)
+        var ringLight = [Double](repeating: 0, count: 10)
+        var bytes = [UInt8](repeating: 0, count: totalBytes)
+
+        for radialScale in scaleFactors {
+            for deltaDeg in angleOffsets {
+                let angle = baseAngle + deltaDeg * .pi / 180.0
+                let c = cos(angle) * radialScale
+                let s = sin(angle) * radialScale
+                var valid = true
+                for bit in 0..<totalBits {
+                    let x = sx[bit] * c - sy[bit] * s
+                    let y = sx[bit] * s + sy[bit] * c
+                    guard let pt = map.toImage(x, y) else {
+                        valid = false
+                        break
+                    }
+                    let v = gray.sample(pt.x, pt.y)
+                    if v < 0.0 {
+                        valid = false
+                        break
+                    }
+                    values[bit] = v
+                }
+                if !valid { continue }
+
+                var offset = 0
+                for ring in 0..<10 {
+                    let slots = ringSlots[ring]
+                    var slice = Array(values[offset..<(offset + slots)])
+                    slice.sort()
+                    ringDark[ring] = slice[slots * 15 / 100]
+                    ringLight[ring] = slice[slots * 85 / 100]
+                    offset += slots
+                }
+
+                for bias in biases {
+                    for i in 0..<totalBytes { bytes[i] = 0 }
+                    var bit = 0
+                    for ring in 0..<10 {
+                        let threshold = ringDark[ring] + (ringLight[ring] - ringDark[ring]) * bias
+                        let slots = ringSlots[ring]
+                        for _ in 0..<slots {
+                            if values[bit] < threshold {
+                                bytes[bit >> 3] |= UInt8(0x80 >> (bit & 7))
+                            }
+                            bit += 1
+                        }
+                    }
+                    if let invite = unpack(bytes) {
+                        return invite
                     }
                 }
             }

@@ -8,180 +8,661 @@ import SwiftUI
     struct BoundCodeScannerSheet: View {
         let onScanned: (String) -> Void
         @Environment(\.dismiss) private var dismiss
+        @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
         @State private var authorized: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        @State private var cameraUnavailable = false
         @State private var torchOn = false
         @State private var hasTorch = false
-        @State private var scanning = true
-        @State private var ringPhase: Double = 0
+        @State private var maxZoom: CGFloat = 1.0
+        @State private var zoomLevel: CGFloat = 1.0
+        @State private var pinchStartZoom: CGFloat = 1.0
+        @State private var matched = false
+        @State private var focusIndicator: FocusIndicator?
+        @State private var hintMessage: String?
+        @State private var hintDismissTask: Task<Void, Never>?
+        @State private var focusDismissTask: Task<Void, Never>?
+        @State private var orbitPhase: Double = 0
+        @State private var haloPulse = false
         @State private var manualInvite = ""
         @State private var showManual = false
+        @State private var scannerController = ScannerController()
+
+        private struct FocusIndicator: Equatable {
+            let id = UUID()
+            let point: CGPoint
+        }
+
+        private let matchedColor = Color(red: 0.06, green: 0.73, blue: 0.51)
+        private let brandIndigo = Color(red: 0.40, green: 0.32, blue: 0.81)
 
         var body: some View {
-            NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                switch authorized {
+                case .authorized:
+                    if cameraUnavailable {
+                        cameraUnavailableView
+                    } else {
+                        cameraScannerStage
+                    }
+                case .notDetermined:
+                    requestingPermissionView
+                default:
+                    permissionDeniedView
+                }
+            }
+            .preferredColorScheme(.dark)
+            .statusBarHidden(false)
+            .task {
+                if authorized == .notDetermined {
+                    let granted = await AVCaptureDevice.requestAccess(for: .video)
+                    authorized = granted ? .authorized : .denied
+                }
+            }
+            .onDisappear {
+                hintDismissTask?.cancel()
+                focusDismissTask?.cancel()
+            }
+            .sheet(isPresented: $showManual) {
+                manualInviteSheet
+            }
+        }
+
+        // MARK: - Live Scanner Stage
+
+        private var cameraScannerStage: some View {
+            GeometryReader { geo in
+                let topInset = max(geo.safeAreaInsets.top, 16)
+                let bottomInset = max(geo.safeAreaInsets.bottom, 20)
+                let topChromeHeight: CGFloat = 68
+                let bottomChromeHeight: CGFloat = 136
+                let usableHeight = max(200, geo.size.height - topInset - bottomInset - topChromeHeight - bottomChromeHeight)
+                let diameter = min(min(geo.size.width * 0.74, usableHeight * 0.86), 312)
+                let apertureCenterY = topInset + topChromeHeight + usableHeight * 0.50
+
                 ZStack {
-                    Color.black.ignoresSafeArea()
-                    switch authorized {
-                    case .authorized:
-                        CameraScannerRepresentable(torchOn: torchOn, hasTorch: $hasTorch) { code in
-                            guard scanning else { return }
-                            scanning = false
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            onScanned(code)
-                            dismiss()
+                    CameraScannerRepresentable(
+                        controller: scannerController,
+                        torchOn: torchOn && !matched,
+                        zoomLevel: zoomLevel,
+                        active: !matched,
+                        onReady: { torchAvailable, zoomCap in
+                            hasTorch = torchAvailable
+                            maxZoom = zoomCap
+                        },
+                        onUnavailable: {
+                            cameraUnavailable = true
+                        },
+                        onCode: { code in
+                            handleMatched(code)
+                        },
+                        onUnrecognizedQR: {
+                            showTemporaryHint("未识别到 Desket 配对码，请扫描电脑端同步页")
                         }
-                        .ignoresSafeArea()
-                        viewfinderOverlay
-                    case .notDetermined:
-                        ProgressView("请求相机权限…")
-                            .tint(.white)
-                            .foregroundStyle(.white)
-                    default:
-                        ContentUnavailableView {
-                            Label("需要相机权限", systemImage: "camera.fill")
-                                .foregroundStyle(.white)
-                        } description: {
-                            Text("请在系统设置中允许 Desket Pocket 访问相机，以扫描电脑端的圆环配对码或二维码。")
-                                .foregroundStyle(.white.opacity(0.8))
-                        } actions: {
-                            Button("前往系统设置") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(url)
-                                }
+                    )
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .gesture(
+                        SpatialTapGesture()
+                            .onEnded { value in
+                                guard !matched else { return }
+                                handleTapToFocus(at: value.location)
                             }
-                            .buttonStyle(.borderedProminent)
-                            Button("粘贴配对邀请") { showManual = true }
-                                .buttonStyle(.bordered)
-                                .tint(.white)
-                        }
-                    }
-                }
-                .navigationTitle("扫码连接电脑")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbarColorScheme(.dark, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { dismiss() }
-                    }
-                    if hasTorch && authorized == .authorized {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button(torchOn ? "关闭补光" : "打开补光", systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill") {
-                                torchOn.toggle()
+                    )
+                    .simultaneousGesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                guard !matched, maxZoom > 1.05 else { return }
+                                let target = min(max(pinchStartZoom * value.magnification, 1.0), maxZoom)
+                                zoomLevel = target
                             }
-                        }
-                    }
-                }
-                .task {
-                    if authorized == .notDetermined {
-                        let granted = await AVCaptureDevice.requestAccess(for: .video)
-                        authorized = granted ? .authorized : .denied
-                    }
-                }
-                .sheet(isPresented: $showManual) {
-                    NavigationStack {
-                        Form {
-                            Section {
-                                SecureField("粘贴电脑端配对邀请", text: $manualInvite)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            } footer: {
-                                Text("在电脑端「设备同步」页面复制完整邀请链接粘贴到此处。")
+                            .onEnded { _ in
+                                pinchStartZoom = zoomLevel
                             }
-                        }
-                        .navigationTitle("使用邀请配对")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("取消") { showManual = false } }
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("连接") {
-                                    let val = manualInvite.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    showManual = false
-                                    onScanned(val)
-                                    dismiss()
-                                }
-                                .disabled(manualInvite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            }
-                        }
+                    )
+
+                    viewfinderMaskAndReticle(
+                        size: geo.size,
+                        diameter: diameter,
+                        centerY: apertureCenterY
+                    )
+                    .allowsHitTesting(false)
+
+                    if let indicator = focusIndicator {
+                        focusReticleView
+                            .position(indicator.point)
+                            .allowsHitTesting(false)
+                            .transition(.scale(scale: 1.35).combined(with: .opacity))
                     }
-                    .presentationDetents([.medium])
+
+                    VStack(spacing: 0) {
+                        topBar
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
+                        Spacer()
+                        bottomDock
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 16)
+                    }
                 }
             }
         }
 
-        private var viewfinderOverlay: some View {
-            GeometryReader { geo in
-                let diameter = min(geo.size.width, geo.size.height) * 0.70
-                ZStack {
-                    Color.black.opacity(0.48)
-                        .ignoresSafeArea()
-                        .mask {
+        private func viewfinderMaskAndReticle(size: CGSize, diameter: CGFloat, centerY: CGFloat) -> some View {
+            let center = CGPoint(x: size.width * 0.5, y: centerY)
+            let ringColor: Color = matched ? matchedColor : .white
+
+            return ZStack {
+                // Dimmed surround with crisp circular aperture
+                Color.black.opacity(matched ? 0.62 : 0.52)
+                    .ignoresSafeArea()
+                    .mask {
+                        ZStack {
                             Rectangle()
-                                .overlay {
-                                    Circle()
-                                        .frame(width: diameter, height: diameter)
-                                        .blendMode(.destinationOut)
-                                }
-                                .compositingGroup()
+                            Circle()
+                                .frame(width: diameter, height: diameter)
+                                .position(center)
+                                .blendMode(.destinationOut)
+                        }
+                        .compositingGroup()
+                    }
+                    .animation(.easeOut(duration: 0.22), value: matched)
+
+                // Soft breathing outer halo
+                Circle()
+                    .stroke(
+                        (matched ? matchedColor : brandIndigo).opacity(matched ? 0.55 : (haloPulse ? 0.42 : 0.16)),
+                        lineWidth: matched ? 4 : 2
+                    )
+                    .frame(width: diameter + 18, height: diameter + 18)
+                    .position(center)
+                    .animation(.easeInOut(duration: 0.25), value: matched)
+
+                // Segmented orbital ring echoing Desket Bound Code's kinetic ring
+                if !matched {
+                    ZStack {
+                        Circle()
+                            .stroke(.white.opacity(0.16), style: StrokeStyle(lineWidth: 1.5, dash: [6, 8]))
+                        Circle()
+                            .trim(from: 0.0, to: 0.22)
+                            .stroke(
+                                AngularGradient(
+                                    colors: [brandIndigo.opacity(0.0), brandIndigo, .cyan, .white],
+                                    center: .center
+                                ),
+                                style: StrokeStyle(lineWidth: 3.0, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(reducedMotion ? -90 : orbitPhase))
+                    }
+                    .frame(width: diameter + 12, height: diameter + 12)
+                    .position(center)
+                }
+
+                // Crisp aperture border
+                Circle()
+                    .strokeBorder(ringColor.opacity(matched ? 1.0 : 0.92), lineWidth: matched ? 3.5 : 2.4)
+                    .frame(width: diameter, height: diameter)
+                    .scaleEffect(matched ? 1.02 : 1.0)
+                    .position(center)
+                    .animation(.spring(duration: 0.3, bounce: 0.35), value: matched)
+
+                // Subtle 12-o'clock calibration dot nod (Desket Bound Code north notch)
+                if !matched {
+                    Circle()
+                        .fill(.white.opacity(0.75))
+                        .frame(width: 5, height: 5)
+                        .position(x: center.x, y: center.y - diameter * 0.5 - 6)
+                }
+
+                // Match confirmation badge
+                if matched {
+                    ZStack {
+                        Circle()
+                            .fill(matchedColor.opacity(0.22))
+                            .frame(width: 84, height: 84)
+                        Circle()
+                            .fill(matchedColor)
+                            .frame(width: 60, height: 60)
+                            .shadow(color: matchedColor.opacity(0.45), radius: 14)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .position(center)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+            }
+            .onAppear {
+                guard !reducedMotion else { return }
+                withAnimation(.linear(duration: 3.2).repeatForever(autoreverses: false)) {
+                    orbitPhase = 360
+                }
+                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
+                    haloPulse = true
+                }
+            }
+        }
+
+        private var focusReticleView: some View {
+            Circle()
+                .strokeBorder(Color.yellow.opacity(0.92), lineWidth: 1.8)
+                .background(Circle().fill(Color.yellow.opacity(0.10)))
+                .frame(width: 64, height: 64)
+        }
+
+        // MARK: - Top Floating Header
+
+        private var topBar: some View {
+            HStack(spacing: 12) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
+                }
+                .accessibilityLabel("关闭扫码")
+
+                Spacer()
+
+                VStack(spacing: 2) {
+                    Text("扫码连接电脑")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("Desket Bound Code · 二维码")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.75))
+
+                Spacer()
+
+                if hasTorch {
+                    Button {
+                        torchOn.toggle()
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } label: {
+                        Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(torchOn ? Color.black : Color.white)
+                            .frame(width: 42, height: 42)
+                            .background(
+                                torchOn ? AnyShapeStyle(Color.yellow.opacity(0.92)) : AnyShapeStyle(.ultraThinMaterial),
+                                in: Circle()
+                            )
+                            .overlay(Circle().strokeBorder(.white.opacity(torchOn ? 0.4 : 0.18), lineWidth: 0.75))
+                    }
+                    .disabled(matched)
+                    .accessibilityLabel(torchOn ? "关闭补光" : "打开补光")
+                } else {
+                    Color.clear.frame(width: 42, height: 42)
+                }
+            }
+        }
+
+        // MARK: - Bottom Action Dock
+
+        private var bottomDock: some View {
+            VStack(spacing: 14) {
+                // Dynamic status pill
+                HStack(spacing: 8) {
+                    if matched {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(matchedColor)
+                        Text("已识别配对码，正在连接电脑…")
+                            .foregroundStyle(.white)
+                    } else if let hintMessage {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text(hintMessage)
+                            .foregroundStyle(.white)
+                    } else {
+                        Image(systemName: "viewfinder.circle")
+                            .foregroundStyle(.white.opacity(0.85))
+                        Text("将圆环配对码或二维码对准圆框")
+                            .foregroundStyle(.white)
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        matched ? matchedColor.opacity(0.55) : (hintMessage != nil ? Color.orange.opacity(0.5) : .white.opacity(0.16)),
+                        lineWidth: 1
+                    )
+                )
+                .animation(.snappy(duration: 0.22), value: matched)
+                .animation(.snappy(duration: 0.22), value: hintMessage)
+
+                // Quick controls: Zoom + Manual Paste
+                HStack(spacing: 12) {
+                    if maxZoom >= 1.8 {
+                        zoomControlPill
+                    }
+
+                    Button {
+                        showManual = true
+                    } label: {
+                        Label("粘贴邀请配对", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
+                    }
+                    .disabled(matched)
+                }
+            }
+        }
+
+        private var zoomControlPill: some View {
+            let isZoomed = zoomLevel >= 1.5
+            let targetZoom: CGFloat = min(2.0, maxZoom)
+            return HStack(spacing: 2) {
+                zoomChip(label: "1×", selected: !isZoomed) {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        zoomLevel = 1.0
+                        pinchStartZoom = 1.0
+                    }
+                }
+                zoomChip(label: String(format: "%.0f×", targetZoom), selected: isZoomed) {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        zoomLevel = targetZoom
+                        pinchStartZoom = targetZoom
+                    }
+                }
+            }
+            .padding(3)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
+            .disabled(matched)
+        }
+
+        private func zoomChip(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                Text(label)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(selected ? .black : .white.opacity(0.85))
+                    .frame(minWidth: 34, minHeight: 30)
+                    .background(selected ? Color.white : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+
+        // MARK: - Fallback & Permission States
+
+        private var requestingPermissionView: some View {
+            VStack(spacing: 16) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                Text("正在请求相机权限…")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+
+        private var permissionDeniedView: some View {
+            fallbackContainer(
+                symbol: "camera.fill",
+                title: "需要相机权限",
+                description: "请在系统设置中允许 Desket Pocket 访问相机，以扫描电脑端的 Desket Bound Code 或兼容二维码。"
+            ) {
+                Button("前往系统设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button("改用文本邀请配对") { showManual = true }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .controlSize(.large)
+            }
+        }
+
+        private var cameraUnavailableView: some View {
+            fallbackContainer(
+                symbol: "video.slash.fill",
+                title: "当前设备无法使用后置相机",
+                description: "可以直接从电脑端「设备同步」复制邀请链接进行配对。"
+            ) {
+                Button("粘贴配对邀请") { showManual = true }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+            }
+        }
+
+        private func fallbackContainer<Actions: View>(
+            symbol: String,
+            title: String,
+            description: String,
+            @ViewBuilder actions: () -> Actions
+        ) -> some View {
+            ZStack {
+                RadialGradient(
+                    colors: [brandIndigo.opacity(0.28), .black],
+                    center: .top, startRadius: 20, endRadius: 420
+                )
+                .ignoresSafeArea()
+
+                VStack {
+                    HStack {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+
+                    Spacer()
+
+                    VStack(spacing: 18) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 36, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 76, height: 76)
+                            .background(brandIndigo.opacity(0.28), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1))
+
+                        VStack(spacing: 8) {
+                            Text(title)
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text(description)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.75))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 300)
                         }
 
-                    Circle()
-                        .strokeBorder(.white.opacity(0.32), lineWidth: 2)
-                        .frame(width: diameter, height: diameter)
+                        VStack(spacing: 10) {
+                            actions()
+                        }
+                        .padding(.top, 6)
+                    }
+                    .padding(.horizontal, 24)
 
-                    Circle()
-                        .trim(from: 0, to: 0.24)
-                        .stroke(
-                            AngularGradient(colors: [.indigo, .cyan, .white], center: .center),
-                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
-                        )
-                        .frame(width: diameter + 10, height: diameter + 10)
-                        .rotationEffect(.degrees(ringPhase))
-                        .onAppear {
-                            withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) {
-                                ringPhase = 360
+                    Spacer()
+                }
+            }
+        }
+
+        // MARK: - Manual Invite Sheet
+
+        private var manualInviteSheet: some View {
+            let trimmed = manualInvite.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsed = trimmed.isEmpty ? nil : BoundCode.parseInvite(trimmed)
+
+            return NavigationStack {
+                Form {
+                    Section {
+                        SecureField("粘贴电脑端完整配对邀请", text: $manualInvite)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        PasteButton(payloadType: String.self) { items in
+                            if let first = items.first {
+                                manualInvite = first.trimmingCharacters(in: .whitespacesAndNewlines)
                             }
                         }
-
-                    VStack {
-                        Spacer()
-                        VStack(spacing: 12) {
-                            Text("对准电脑上的圆环配对码或二维码")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(.ultraThinMaterial, in: Capsule())
-
-                            Button("改用文本邀请") { showManual = true }
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .padding(.bottom, 20)
+                        .labelStyle(.titleAndIcon)
+                    } header: {
+                        Text("配对邀请")
+                    } footer: {
+                        if let parsed {
+                            Label("邀请格式有效，包含 \(parsed.endpoints.count) 个可用连接地址。", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        } else if !trimmed.isEmpty {
+                            Label("格式不完整，请在电脑端「设备同步」重新复制完整邀请。", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("在电脑端「设备同步」页面复制完整配对邀请并粘贴到此处。")
                         }
                     }
                 }
+                .navigationTitle("使用邀请配对")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showManual = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("连接") {
+                            let val = parsed?.raw ?? trimmed
+                            showManual = false
+                            onScanned(val)
+                            dismiss()
+                        }
+                        .disabled(parsed == nil)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+
+        // MARK: - Interaction Handlers
+
+        private func handleMatched(_ code: String) {
+            guard !matched else { return }
+            withAnimation(.spring(duration: 0.3, bounce: 0.35)) {
+                matched = true
+                torchOn = false
+                hintMessage = nil
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                onScanned(code)
+                dismiss()
+            }
+        }
+
+        private func handleTapToFocus(at location: CGPoint) {
+            scannerController.focus(at: location)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(duration: 0.22)) {
+                focusIndicator = FocusIndicator(point: location)
+            }
+            focusDismissTask?.cancel()
+            focusDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    focusIndicator = nil
+                }
+            }
+        }
+
+        private func showTemporaryHint(_ message: String) {
+            guard !matched, hintMessage == nil else { return }
+            hintMessage = message
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            hintDismissTask?.cancel()
+            hintDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(2400))
+                guard !Task.isCancelled else { return }
+                hintMessage = nil
             }
         }
     }
 
+    // MARK: - Camera Bridge & Optical Pipeline
+
+    @MainActor
+    private final class ScannerController {
+        fileprivate weak var coordinator: CameraScannerRepresentable.Coordinator?
+        fileprivate weak var previewView: CameraScannerRepresentable.PreviewView?
+        var onReady: ((Bool, CGFloat) -> Void)?
+        var onUnavailable: (() -> Void)?
+        var onCode: ((String) -> Void)?
+        var onUnrecognizedQR: (() -> Void)?
+
+        func focus(at viewPoint: CGPoint) {
+            guard let previewView, let coordinator else { return }
+            let devicePoint = previewView.previewLayer.captureDevicePointConverted(fromLayerPoint: viewPoint)
+            coordinator.focus(at: devicePoint)
+        }
+    }
+
     private struct CameraScannerRepresentable: UIViewRepresentable {
+        let controller: ScannerController
         let torchOn: Bool
-        @Binding var hasTorch: Bool
+        let zoomLevel: CGFloat
+        let active: Bool
+        let onReady: (Bool, CGFloat) -> Void
+        let onUnavailable: () -> Void
         let onCode: (String) -> Void
+        let onUnrecognizedQR: () -> Void
 
         func makeCoordinator() -> Coordinator {
-            Coordinator(onCode: onCode)
+            Coordinator(controller: controller)
         }
 
         func makeUIView(context: Context) -> PreviewView {
             let view = PreviewView()
-            context.coordinator.start(in: view) { available in
-                Task { @MainActor in hasTorch = available }
-            }
+            controller.coordinator = context.coordinator
+            controller.previewView = view
+            controller.onReady = onReady
+            controller.onUnavailable = onUnavailable
+            controller.onCode = onCode
+            controller.onUnrecognizedQR = onUnrecognizedQR
+            context.coordinator.start(in: view)
             return view
         }
 
         func updateUIView(_ uiView: PreviewView, context: Context) {
+            controller.onReady = onReady
+            controller.onUnavailable = onUnavailable
+            controller.onCode = onCode
+            controller.onUnrecognizedQR = onUnrecognizedQR
             context.coordinator.setTorch(torchOn)
+            context.coordinator.setZoom(zoomLevel)
+            if !active {
+                context.coordinator.pauseScanning()
+            }
         }
 
         static func dismantleUIView(_ uiView: PreviewView, coordinator: Coordinator) {
@@ -191,38 +672,109 @@ import SwiftUI
         final class PreviewView: UIView {
             override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
             var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                updateVideoOrientation()
+            }
+
+            func updateVideoOrientation() {
+                guard let connection = previewLayer.connection else { return }
+                let orientation = window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+                let angle: CGFloat
+                switch orientation {
+                case .landscapeRight: angle = 0
+                case .portraitUpsideDown: angle = 270
+                case .landscapeLeft: angle = 180
+                default: angle = 90
+                }
+                if connection.isVideoRotationAngleSupported(angle) {
+                    connection.videoRotationAngle = angle
+                }
+            }
         }
 
         nonisolated final class Coordinator: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
             private let session = AVCaptureSession()
             private let queue = DispatchQueue(label: "desket.pocket.scanner", qos: .userInitiated)
             private var device: AVCaptureDevice?
+            private var baseZoomFactor: CGFloat = 1.0
             private var busy = false
             private var found = false
-            private let onCode: @MainActor (String) -> Void
+            private var frameCounter = 0
+            private var lastHintTimestamp: CFTimeInterval = 0
+            private let controller: ScannerController
 
-            init(onCode: @escaping @MainActor (String) -> Void) {
-                self.onCode = onCode
+            init(controller: ScannerController) {
+                self.controller = controller
             }
 
-            func start(in view: PreviewView, onTorchCheck: @escaping @Sendable (Bool) -> Void) {
+            func start(in view: PreviewView) {
                 Task { @MainActor in
                     view.previewLayer.session = session
                     view.previewLayer.videoGravity = .resizeAspectFill
+                    view.updateVideoOrientation()
                 }
                 queue.async { [weak self] in
                     guard let self else { return }
                     self.session.beginConfiguration()
-                    self.session.sessionPreset = .hd1280x720
-                    guard let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                    if self.session.canSetSessionPreset(.hd1920x1080) {
+                        self.session.sessionPreset = .hd1920x1080
+                    } else {
+                        self.session.sessionPreset = .hd1280x720
+                    }
+
+                    // Prefer multi-camera devices on Pro iPhones so macro focus engages automatically at close range
+                    let discovery = AVCaptureDevice.DiscoverySession(
+                        deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera],
+                        mediaType: .video,
+                        position: .back
+                    )
+                    guard let cam = discovery.devices.first,
                         let input = try? AVCaptureDeviceInput(device: cam),
                         self.session.canAddInput(input)
                     else {
                         self.session.commitConfiguration()
+                        let ctrl = self.controller
+                        Task { @MainActor in ctrl.onUnavailable?() }
                         return
                     }
+
                     self.device = cam
-                    onTorchCheck(cam.hasTorch)
+                    let baseZoom: CGFloat
+                    if let firstSwitch = cam.virtualDeviceSwitchOverVideoZoomFactors.first {
+                        baseZoom = min(
+                            max(CGFloat(firstSwitch.doubleValue), cam.minAvailableVideoZoomFactor),
+                            cam.maxAvailableVideoZoomFactor
+                        )
+                    } else {
+                        baseZoom = 1.0
+                    }
+                    self.baseZoomFactor = baseZoom
+
+                    do {
+                        try cam.lockForConfiguration()
+                        if cam.isFocusModeSupported(.continuousAutoFocus) {
+                            cam.focusMode = .continuousAutoFocus
+                        }
+                        if cam.isFocusPointOfInterestSupported {
+                            cam.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                        }
+                        if cam.isAutoFocusRangeRestrictionSupported {
+                            cam.autoFocusRangeRestriction = .near
+                        }
+                        if cam.isExposureModeSupported(.continuousAutoExposure) {
+                            cam.exposureMode = .continuousAutoExposure
+                        }
+                        if cam.isExposurePointOfInterestSupported {
+                            cam.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                        }
+                        cam.videoZoomFactor = baseZoom
+                        cam.unlockForConfiguration()
+                    } catch {
+                        // Continue with camera defaults if configuration lock fails
+                    }
+
                     self.session.addInput(input)
 
                     let output = AVCaptureVideoDataOutput()
@@ -233,6 +785,14 @@ import SwiftUI
                     output.setSampleBufferDelegate(self, queue: self.queue)
                     if self.session.canAddOutput(output) { self.session.addOutput(output) }
                     self.session.commitConfiguration()
+
+                    let hasTorch = cam.hasTorch
+                    let maxUserZoom = min(3.0, cam.maxAvailableVideoZoomFactor / max(1.0, baseZoom))
+                    let ctrl = self.controller
+                    Task { @MainActor in
+                        view.updateVideoOrientation()
+                        ctrl.onReady?(hasTorch, max(1.0, maxUserZoom))
+                    }
                     self.session.startRunning()
                 }
             }
@@ -240,9 +800,57 @@ import SwiftUI
             func setTorch(_ on: Bool) {
                 queue.async { [weak self] in
                     guard let dev = self?.device, dev.hasTorch else { return }
+                    let target: AVCaptureDevice.TorchMode = on ? .on : .off
+                    guard dev.torchMode != target else { return }
                     try? dev.lockForConfiguration()
-                    dev.torchMode = on ? .on : .off
+                    dev.torchMode = target
                     dev.unlockForConfiguration()
+                }
+            }
+
+            func setZoom(_ relativeZoom: CGFloat) {
+                queue.async { [weak self] in
+                    guard let self, let dev = self.device else { return }
+                    let clamped = min(
+                        max(self.baseZoomFactor * relativeZoom, dev.minAvailableVideoZoomFactor),
+                        min(self.baseZoomFactor * 3.0, dev.maxAvailableVideoZoomFactor)
+                    )
+                    guard abs(dev.videoZoomFactor - clamped) > 0.01 else { return }
+                    try? dev.lockForConfiguration()
+                    dev.ramp(toVideoZoomFactor: clamped, withRate: 8.0)
+                    dev.unlockForConfiguration()
+                }
+            }
+
+            func focus(at devicePoint: CGPoint) {
+                queue.async { [weak self] in
+                    guard let dev = self?.device else { return }
+                    let clamped = CGPoint(
+                        x: min(max(devicePoint.x, 0.0), 1.0),
+                        y: min(max(devicePoint.y, 0.0), 1.0)
+                    )
+                    try? dev.lockForConfiguration()
+                    if dev.isFocusPointOfInterestSupported {
+                        dev.focusPointOfInterest = clamped
+                        if dev.isFocusModeSupported(.continuousAutoFocus) {
+                            dev.focusMode = .continuousAutoFocus
+                        } else if dev.isFocusModeSupported(.autoFocus) {
+                            dev.focusMode = .autoFocus
+                        }
+                    }
+                    if dev.isExposurePointOfInterestSupported {
+                        dev.exposurePointOfInterest = clamped
+                        if dev.isExposureModeSupported(.continuousAutoExposure) {
+                            dev.exposureMode = .continuousAutoExposure
+                        }
+                    }
+                    dev.unlockForConfiguration()
+                }
+            }
+
+            func pauseScanning() {
+                queue.async { [weak self] in
+                    self?.found = true
                 }
             }
 
@@ -264,28 +872,31 @@ import SwiftUI
                 guard !found, !busy, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
                 busy = true
                 defer { busy = false }
+                frameCounter &+= 1
 
-                // 1. Try Desket Bound Code v1/v2 optical ring decoder on Y-plane (8-bit grayscale)
+                // 1. Try Desket Bound Code v1/v2 optical conic + projective homography decoder on Y-plane
                 CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-                let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
-                let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
-                let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-                var luma: [UInt8] = []
+                var decodedBoundCode: BoundCode.Invite?
                 if let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) {
-                    luma = [UInt8](repeating: 0, count: width * height)
-                    let src = base.assumingMemoryBound(to: UInt8.self)
-                    for y in 0..<height {
-                        luma.withUnsafeMutableBufferPointer { dst in
-                            dst.baseAddress!.advanced(by: y * width).update(from: src.advanced(by: y * bytesPerRow), count: width)
-                        }
-                    }
+                    let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+                    let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+                    let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+                    let ptr = base.assumingMemoryBound(to: UInt8.self)
+                    decodedBoundCode = BoundCode.decodeLumaPlane(
+                        baseAddress: ptr,
+                        width: width,
+                        height: height,
+                        bytesPerRow: bytesPerRow,
+                        includeFullFrameFallback: (frameCounter % 3 == 0)
+                    )
                 }
                 CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
 
-                if !luma.isEmpty, let invite = BoundCode.decodeGrayscale(luma, width: width, height: height) {
+                if let invite = decodedBoundCode {
                     found = true
                     let raw = invite.raw
-                    Task { @MainActor [onCode] in onCode(raw) }
+                    let ctrl = controller
+                    Task { @MainActor in ctrl.onCode?(raw) }
                     return
                 }
 
@@ -294,13 +905,27 @@ import SwiftUI
                 request.symbologies = [.qr]
                 let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
                 if (try? handler.perform([request])) != nil,
-                    let results = request.results
+                    let results = request.results, !results.isEmpty
                 {
+                    var sawNonDesketQR = false
                     for item in results {
-                        if let payload = item.payloadStringValue, BoundCode.parseInvite(payload) != nil {
-                            found = true
-                            Task { @MainActor [onCode] in onCode(payload) }
-                            return
+                        if let payload = item.payloadStringValue {
+                            if BoundCode.parseInvite(payload) != nil {
+                                found = true
+                                let ctrl = controller
+                                Task { @MainActor in ctrl.onCode?(payload) }
+                                return
+                            } else if !payload.isEmpty {
+                                sawNonDesketQR = true
+                            }
+                        }
+                    }
+                    if sawNonDesketQR {
+                        let now = CACurrentMediaTime()
+                        if now - lastHintTimestamp > 3.0 {
+                            lastHintTimestamp = now
+                            let ctrl = controller
+                            Task { @MainActor in ctrl.onUnrecognizedQR?() }
                         }
                     }
                 }

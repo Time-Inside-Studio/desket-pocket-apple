@@ -248,60 +248,250 @@ for idx in 0..<15 { v1Damaged[idx * 6] ^= 0xFF }
 let unpackedV1 = BoundCode.unpack(v1Damaged)!
 precondition(unpackedV1.endpoints == ["10.0.0.5:39761"] && unpackedV1.fingerprint == fpStr)
 
-// Synthetic 392x392 Bound Code optical rasterization + full optical decode round-trip
+// Cross-platform compatibility vector matching Android DesketBoundCodeTest.codeV1
 do {
-    let dim = 392
-    let cx = 196.0
-    let cy = 196.0
-    var img = [UInt8](repeating: 248, count: dim * dim)
-    func drawDot(_ x0: Double, _ y0: Double, radius: Double) {
-        let r2 = radius * radius
-        let xMin = max(0, Int(floor(x0 - radius - 1)))
-        let xMax = min(dim - 1, Int(ceil(x0 + radius + 1)))
-        let yMin = max(0, Int(floor(y0 - radius - 1)))
-        let yMax = min(dim - 1, Int(ceil(y0 + radius + 1)))
-        for y in yMin...yMax {
-            for x in xMin...xMax {
-                let dx = Double(x) - x0
-                let dy = Double(y) - y0
-                if dx * dx + dy * dy <= r2 { img[y * dim + x] = 24 }
-            }
-        }
+    let androidFP = BoundCode.base64URLNoPad(Data((0..<32).map { UInt8($0) }))
+    let androidTok = BoundCode.base64URLNoPad(Data((0..<32).map { UInt8(255 - $0) }))
+    let hexV1 =
+        "d1645001049b51"
+        + (0..<32).map { String(format: "%02x", $0) }.joined()
+        + (0..<32).map { String(format: "%02x", 255 - $0) }.joined()
+        + "b22848d814410333863adaaae1893bd1276d06efa29ee700dc01caee6df8761584f8"
+    var bytesV1: [UInt8] = []
+    var idx = hexV1.startIndex
+    while idx < hexV1.endIndex {
+        let next = hexV1.index(idx, offsetBy: 2)
+        bytesV1.append(UInt8(hexV1[idx..<next], radix: 16)!)
+        idx = next
     }
-    // Outer ring r=158 with 16-deg north gap around -pi/2 (-90 deg)
-    for step in 0..<1440 {
-        let deg = Double(step) * 0.25
-        // -90 deg == 270 deg
-        let diff = abs(deg - 270.0)
-        if min(diff, 360.0 - diff) < 8.0 { continue }
-        let rad = deg * .pi / 180.0
-        drawDot(cx + 158.0 * cos(rad), cy + 158.0 * sin(rad), radius: 3.2)
-    }
-    // North calibration dot at (0, -158)
-    drawDot(cx, cy - 158.0, radius: 4.6)
-    // Inner calibration ring r=36
-    for step in 0..<720 {
-        let rad = Double(step) * 0.5 * .pi / 180.0
-        drawDot(cx + 36.0 * cos(rad), cy + 36.0 * sin(rad), radius: 2.6)
-    }
-    // 10 data rings (840 bits MSB-first)
-    var bitIdx = 0
-    for rIdx in 0..<10 {
-        let r = BoundCode.ringRadii[rIdx]
-        let slots = BoundCode.ringSlots[rIdx]
-        for s in 0..<slots {
-            let bit = (v2Bytes[bitIdx >> 3] & UInt8(0x80 >> (bitIdx & 7))) != 0
-            if bit {
-                let theta = Double(s) * 2.0 * .pi / Double(slots)
-                drawDot(cx + r * cos(theta), cy + r * sin(theta), radius: 2.9)
-            }
-            bitIdx += 1
-        }
-    }
-    let optical = BoundCode.decodeGrayscale(img, width: dim, height: dim)
-    precondition(optical == unpackedV2, "Optical Bound Code decode failed")
+    let decodedAndroidV1 = BoundCode.unpack(bytesV1)!
+    precondition(decodedAndroidV1.endpoints == ["100.80.1.4:39761"])
+    precondition(decodedAndroidV1.fingerprint == androidFP && decodedAndroidV1.token == androidTok)
+    let packedV1 = BoundCode.packV1(primaryIP: [100, 80, 1, 4], port: 39761, fingerprint: androidFP, token: androidTok)!
+    precondition(packedV1 == bytesV1, "iOS packV1 must match Android/desktop vector byte-for-byte")
 }
-print("PASS · Reed-Solomon GF(256), Bound Code v1/v2 pack/unpack and optical grayscale decode")
+
+// Realistic optical Bound Code tests: rotation, perspective tilt, dark backdrop, rotating outer purple ring,
+// glare splitting the calibration ring, missing north dot, defocus blur, low contrast, and 1080p luma plane.
+do {
+    func solveHomography(_ src: [(Double, Double)], _ dst: [(Double, Double)]) -> [Double] {
+        // Maps (x, y) in src -> (u, v) in dst using 8-DOF homography [h0..h7, 1]
+        var a = [[Double]](repeating: [Double](repeating: 0, count: 8), count: 8)
+        var b = [Double](repeating: 0, count: 8)
+        for i in 0..<4 {
+            let (x, y) = src[i]
+            let (u, v) = dst[i]
+            a[2 * i] = [x, y, 1, 0, 0, 0, -u * x, -u * y]
+            b[2 * i] = u
+            a[2 * i + 1] = [0, 0, 0, x, y, 1, -v * x, -v * y]
+            b[2 * i + 1] = v
+        }
+        for col in 0..<8 {
+            var pivot = col
+            for row in (col + 1)..<8 where abs(a[row][col]) > abs(a[pivot][col]) { pivot = row }
+            a.swapAt(col, pivot)
+            b.swapAt(col, pivot)
+            let diag = a[col][col]
+            for row in (col + 1)..<8 {
+                let f = a[row][col] / diag
+                for k in col..<8 { a[row][k] -= f * a[col][k] }
+                b[row] -= f * b[col]
+            }
+        }
+        var h = [Double](repeating: 0, count: 8)
+        for row in stride(from: 7, through: 0, by: -1) {
+            var s = b[row]
+            for k in (row + 1)..<8 { s -= a[row][k] * h[k] }
+            h[row] = s / a[row][row]
+        }
+        return h
+    }
+
+    func renderPixel(
+        code: [UInt8],
+        horizontal: Double,
+        vertical: Double,
+        outerSpinDeg: Double = 0.0,
+        darkBackdrop: Bool = false,
+        glareSpots: [(Double, Double, Double)] = []
+    ) -> Int {
+        let distance = hypot(horizontal, vertical)
+        if distance > 196.0 { return darkBackdrop ? 0x18181B : 0xFFFFFF }
+        for (gx, gy, gr) in glareSpots {
+            if hypot(horizontal - gx, vertical - gy) <= gr { return 0xFFFFFF }
+        }
+        if distance < 21.0 {
+            let inPaw = hypot(horizontal + 4.0, vertical + 3.0) < 11.0 || hypot(horizontal - 7.0, vertical - 5.0) < 7.0
+            return inPaw ? 0x222328 : 0xFFFFFF
+        }
+        // Inner calibration ring r = 36, stroke 5.2
+        if abs(distance - 36.0) <= 2.6 { return 0x171832 }
+        // Outer kinetic dashed purple ring r = 178, stroke 3.8 + satellite dot
+        let angleDeg = (atan2(vertical, horizontal) * 180.0 / .pi - outerSpinDeg + 720.0).truncatingRemainder(dividingBy: 360.0)
+        let satX = 178.0 * cos(outerSpinDeg * .pi / 180.0)
+        let satY = 178.0 * sin(outerSpinDeg * .pi / 180.0)
+        if hypot(horizontal - satX, vertical - satY) <= 4.8 { return 0x6552CE }
+        if abs(distance - 178.0) <= 1.9 {
+            let pct = angleDeg / 3.6
+            let inDash =
+                (0.0...30.0).contains(pct) || (35.0...41.0).contains(pct) || (46.0...60.0).contains(pct)
+                || (65.0...87.0).contains(pct) || (92.0...95.0).contains(pct)
+            if inDash { return 0x6552CE }
+        }
+        // Calibration ring r = 158, stroke 6.4, 16-deg gap at -90 deg + north-star dot at (0, -158)
+        if hypot(horizontal, vertical + 158.0) <= 4.6 { return 0x171832 }
+        if abs(distance - 158.0) <= 3.2 {
+            let rawDeg = atan2(vertical, horizontal) * 180.0 / .pi
+            let diffFromNorth = abs(((rawDeg + 90.0 + 540.0).truncatingRemainder(dividingBy: 360.0)) - 180.0)
+            if diffFromNorth >= 8.0 { return 0x171832 }
+        }
+        // 10 Data rings: r = 50..140 step 10, slots = 48..120 step 8, stroke 5.6
+        let ringIndex = Int(((distance - 50.0) / 10.0).rounded())
+        if ringIndex < 0 || ringIndex > 9 { return 0xFFFFFF }
+        let radius = Double(50 + ringIndex * 10)
+        let slots = 48 + ringIndex * 8
+        let slotFloat = atan2(vertical, horizontal) * Double(slots) / (2.0 * .pi)
+        let nearest = Int(slotFloat.rounded())
+        let startBit = ringIndex * (48 + 48 + (ringIndex - 1) * 8) / 2
+        func marked(_ slot: Int) -> Bool {
+            let wrapped = ((slot % slots) + slots) % slots
+            let bit = startBit + wrapped
+            return (code[bit >> 3] & UInt8(0x80 >> (bit & 7))) != 0
+        }
+        let neighbor = nearest + (slotFloat > Double(nearest) ? 1 : -1)
+        let along = marked(neighbor) ? 0.0 : (slotFloat - Double(nearest)) * 2.0 * .pi * radius / Double(slots)
+        return (marked(nearest) && hypot(radius - distance, along) < 2.8) ? 0x171832 : 0xFFFFFF
+    }
+
+    func renderLuma(
+        code: [UInt8],
+        width: Int,
+        height: Int,
+        corners: [(Double, Double)],
+        outerSpinDeg: Double = 0.0,
+        darkBackdrop: Bool = false,
+        glareSpots: [(Double, Double, Double)] = [],
+        blur: Bool = false,
+        lowContrastGradient: Bool = false
+    ) -> [UInt8] {
+        let h = solveHomography(corners, [(-196, -196), (196, -196), (196, 196), (-196, 196)])
+        var luma = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let yd = Double(y)
+            for x in 0..<width {
+                let xd = Double(x)
+                let w = h[6] * xd + h[7] * yd + 1.0
+                let cx = (h[0] * xd + h[1] * yd + h[2]) / w
+                let cy = (h[3] * xd + h[4] * yd + h[5]) / w
+                let rgb = renderPixel(
+                    code: code, horizontal: cx, vertical: cy,
+                    outerSpinDeg: outerSpinDeg, darkBackdrop: darkBackdrop, glareSpots: glareSpots
+                )
+                let r = (rgb >> 16) & 0xFF
+                let g = (rgb >> 8) & 0xFF
+                let b = rgb & 0xFF
+                luma[y * width + x] = UInt8((r * 30 + g * 59 + b * 11) / 100)
+            }
+        }
+        if blur {
+            let src = luma
+            for y in 1..<(height - 1) {
+                for x in 1..<(width - 1) {
+                    var sum = 0
+                    for dy in -1...1 {
+                        for dx in -1...1 { sum += Int(src[(y + dy) * width + (x + dx)]) }
+                    }
+                    luma[y * width + x] = UInt8(sum / 9)
+                }
+            }
+        }
+        if lowContrastGradient {
+            for y in 0..<height {
+                for x in 0..<width {
+                    let lum = Int(luma[y * width + x])
+                    let grad = Int(((Double(x) / Double(width) - 0.5) * 36.0 + (Double(y) / Double(height) - 0.5) * 28.0).rounded())
+                    let mapped = min(245, max(15, 68 + lum * 125 / 255 + grad))
+                    luma[y * width + x] = UInt8(mapped)
+                }
+            }
+        }
+        return luma
+    }
+
+    let cases: [(Int, Int, [(Double, Double)])] = [
+        (512, 512, [(76, 76), (436, 76), (436, 436), (76, 436)]),
+        (512, 512, [(432, 70), (465, 410), (90, 448), (65, 80)]),
+        (512, 512, [(180, 18), (488, 193), (344, 486), (43, 326)]),
+        (512, 512, [(106, 106), (406, 106), (406, 406), (106, 406)]),
+        (512, 512, [(130, 75), (382, 75), (472, 432), (40, 432)]),
+        (640, 480, [(505, 415), (195, 425), (185, 95), (495, 85)]),
+    ]
+    for (idx, (w, h, corners)) in cases.enumerated() {
+        let img = renderLuma(
+            code: v2Bytes, width: w, height: h, corners: corners,
+            outerSpinDeg: Double(idx) * 53.0,
+            darkBackdrop: idx % 2 == 1,
+            lowContrastGradient: idx >= 2
+        )
+        let decoded = BoundCode.decodeGrayscale(img, width: w, height: h)
+        precondition(decoded == unpackedV2, "Optical Bound Code tilt/rotation case \(idx) failed")
+    }
+
+    // Glare spots splitting the calibration ring into disconnected arcs
+    let corners: [(Double, Double)] = [(76, 76), (436, 76), (436, 436), (76, 436)]
+    let splitRing = renderLuma(
+        code: v2Bytes, width: 512, height: 512, corners: corners,
+        outerSpinDeg: 127.0, darkBackdrop: true,
+        glareSpots: [(115, 105, 24), (-150, 45, 20)],
+        lowContrastGradient: true
+    )
+    precondition(BoundCode.decodeGrayscale(splitRing, width: 512, height: 512) == unpackedV2, "Split-ring glare decode failed")
+
+    // Glare erasing the 12 o'clock north-star dot
+    let dotErased = renderLuma(
+        code: v2Bytes, width: 512, height: 512, corners: corners,
+        outerSpinDeg: 215.0, glareSpots: [(0, -158, 8)]
+    )
+    precondition(BoundCode.decodeGrayscale(dotErased, width: 512, height: 512) == unpackedV2, "Erased north-dot decode failed")
+
+    // Small code (~39% of frame) with camera defocus blur and low contrast gradient
+    let smallBlurred = renderLuma(
+        code: v2Bytes, width: 512, height: 512,
+        corners: [(156, 156), (356, 156), (356, 356), (156, 356)],
+        outerSpinDeg: 310.0, darkBackdrop: true, blur: true, lowContrastGradient: true
+    )
+    precondition(BoundCode.decodeGrayscale(smallBlurred, width: 512, height: 512) == unpackedV2, "Blurred small code decode failed")
+
+    // Simulated 1280x720 landscape camera buffer (portrait-held iPhone rotated 90 deg) with strided rows
+    let camW = 1280
+    let camH = 720
+    let rowStride = 1312
+    let camCorners: [(Double, Double)] = [(820, 180), (835, 540), (455, 550), (470, 175)]
+    let camImg = renderLuma(
+        code: v2Bytes, width: camW, height: camH, corners: camCorners,
+        outerSpinDeg: 77.0, darkBackdrop: true, lowContrastGradient: true
+    )
+    var strided = [UInt8](repeating: 0, count: rowStride * camH)
+    for y in 0..<camH {
+        for x in 0..<camW { strided[y * rowStride + x] = camImg[y * camW + x] }
+    }
+    let decodedCam = strided.withUnsafeBufferPointer { buf in
+        BoundCode.decodeLumaPlane(baseAddress: buf.baseAddress!, width: camW, height: camH, bytesPerRow: rowStride)
+    }
+    precondition(decodedCam == unpackedV2, "1280x720 landscape camera buffer decode failed")
+
+    // Blank and checkerboard frames must cleanly return nil
+    let blank = [UInt8](repeating: 240, count: 320 * 320)
+    precondition(BoundCode.decodeGrayscale(blank, width: 320, height: 320) == nil)
+    var grid = [UInt8](repeating: 240, count: 320 * 320)
+    for y in 40..<280 {
+        for x in 40..<280 where ((x / 10) + (y / 10)) % 2 == 0 {
+            grid[y * 320 + x] = 20
+        }
+    }
+    precondition(BoundCode.decodeGrayscale(grid, width: 320, height: 320) == nil)
+}
+print("PASS · Reed-Solomon GF(256), Bound Code v1/v2 pack/unpack and optical perspective/glare decode")
 
 // MARK: - PocketNet, SyncProtocol & Package ZIP32/Tombstone Round-Trip
 precondition(PocketNet.classify("192.168.1.10") == .lan)
