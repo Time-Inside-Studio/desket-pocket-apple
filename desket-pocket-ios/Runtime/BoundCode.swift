@@ -243,6 +243,68 @@ nonisolated enum BoundCode {
         return Data(base64Encoded: s)
     }
 
+    struct ArcMark: Sendable {
+        let radius: Double
+        let startRad: Double
+        let endRad: Double
+    }
+
+    private static func parseIPv4Endpoint(_ endpoint: String) -> ([UInt8], UInt16)? {
+        guard let parsed = PocketNet.parseEndpoint(endpoint),
+              let bytes = PocketNet.ipv4Bytes(parsed.host),
+              let port = UInt16(exactly: parsed.port), port > 0
+        else { return nil }
+        return (bytes, port)
+    }
+
+    private static func isTailscaleIPv4(_ ip: [UInt8]) -> Bool {
+        ip.count == 4 && ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127
+            && !(ip[1] == 100 && (ip[2] == 0 || ip[2] == 100))
+            && !(ip[1] == 115 && (ip[2] == 92 || ip[2] == 93))
+    }
+
+    static func encodeMarks(for raw: String) -> [ArcMark]? {
+        guard let invite = parseInvite(raw) else { return nil }
+        let ipv4 = invite.endpoints.compactMap(parseIPv4Endpoint)
+        let fallbackPort = invite.endpoints.compactMap { PocketNet.parseEndpoint($0)?.port }.first.flatMap { UInt16(exactly: $0) }
+        guard let primary = ipv4.first ?? fallbackPort.map({ ([UInt8(0), 0, 0, 0], $0) }) else { return nil }
+        let samePort = ipv4.filter { $0.1 == primary.1 && $0.0 != primary.0 }
+        let secondary = (!isTailscaleIPv4(primary.0)
+            ? samePort.first(where: { isTailscaleIPv4($0.0) })
+            : samePort.first(where: { !isTailscaleIPv4($0.0) })) ?? samePort.first
+        guard let words = packV2(
+            primaryIP: primary.0,
+            secondaryIP: secondary?.0 ?? [0, 0, 0, 0],
+            port: primary.1,
+            fingerprint: invite.fingerprint,
+            token: invite.token
+        ) else { return nil }
+
+        var marks: [ArcMark] = []
+        var offset = 0
+        for ring in 0..<10 {
+            let radius = ringRadii[ring]
+            let slots = ringSlots[ring]
+            func marked(_ slot: Int) -> Bool {
+                (words[offset + (slot >> 3)] & UInt8(128 >> (slot & 7))) != 0
+            }
+            var slot = 0
+            while slot < slots {
+                if !marked(slot) { slot += 1; continue }
+                let start = slot
+                while slot + 1 < slots && slot - start < 2 && marked(slot + 1) { slot += 1 }
+                marks.append(ArcMark(
+                    radius: radius,
+                    startRad: Double(start) * 2.0 * .pi / Double(slots),
+                    endRad: Double(slot) * 2.0 * .pi / Double(slots)
+                ))
+                slot += 1
+            }
+            offset += slots / 8
+        }
+        return marks
+    }
+
     /// Parses `<ep1>[,<ep2>,...]#<43c-fp>.<43c-token>`.
     static func parseInvite(_ raw: String) -> Invite? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -327,11 +389,15 @@ nonisolated enum BoundCode {
         let port = (Int(decoded[9]) << 8) | Int(decoded[10])
         guard port > 0 else { return nil }
         let p1 = "\(decoded[1]).\(decoded[2]).\(decoded[3]).\(decoded[4])"
-        var eps = ["\(p1):\(port)"]
+        var eps: [String] = []
+        if decoded[1] != 0 || decoded[2] != 0 || decoded[3] != 0 || decoded[4] != 0 {
+            eps.append("\(p1):\(port)")
+        }
         if decoded[5] != 0 || decoded[6] != 0 || decoded[7] != 0 || decoded[8] != 0 {
             let p2 = "\(decoded[5]).\(decoded[6]).\(decoded[7]).\(decoded[8])"
             if p2 != p1 { eps.append("\(p2):\(port)") }
         }
+        if eps.isEmpty { eps.append("0.0.0.0:\(port)") }
         let fp = base64URLNoPad(Data(decoded[11..<43]))
         let tok = base64URLNoPad(Data(decoded[43..<75]))
         return Invite(endpoints: eps, fingerprint: fp, token: tok)

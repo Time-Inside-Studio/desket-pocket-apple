@@ -5,110 +5,81 @@ import SwiftUI
     import UIKit
 #endif
 
+private func deviceDisplayName(rawLabel: String, platform: String) -> String {
+    switch platform {
+    case "PC": return "电脑"
+    case "iOS": return "iPhone / iPad"
+    case "Android": return "Android 手机"
+    default:
+        if rawLabel.hasPrefix("PC") { return "电脑" }
+        if rawLabel.hasPrefix("iOS") { return "iPhone / iPad" }
+        if rawLabel.hasPrefix("Android") { return "Android 手机" }
+        if rawLabel.contains(":") { return "组内设备" }
+        return rawLabel.components(separatedBy: " · ").first ?? "组内设备"
+    }
+}
+
 struct SyncPage: View {
     @Environment(Pocket.self) private var app
     @Environment(\.scenePhase) private var scenePhase
-    @State private var draftScopes: Set<String> = []
-    @State private var draftAuto = false
-    @State private var expandedPeer: String?
-    @State private var pinInput = ""
-    @State private var inviteInput = ""
+    @State private var showCode = false
+    @State private var showScanner = false
     @State private var endpointInput = ""
     @State private var sharedKeyInput = ""
-    @State private var receivingScopes: Set<String> = ["messages", "care"]
-    @State private var adding = false
-    @State private var showScanner = false
     @State private var showAdvanced = false
-    @State private var manualKind: SyncScopeKind = .preferences
-    @State private var confirmUnpair = false
-    @State private var confirmPushKind: SyncScopeKind?
+    @State private var removingTarget: (kind: String, id: String, title: String)?
     @State private var confirmShareKey = false
+    @State private var showAddresses = false
 
     private var sync: SyncManager { app.sync }
-    private var isDirty: Bool { draftScopes != sync.scopes || draftAuto != sync.automatic }
+    private var receiver: PocketListener { app.receiver }
+    // Settings remain editable anytime even while background sync is running.
+    private var canEditSettings: Bool { !app.busy && sync.pendingID == nil }
+    private var actionLocked: Bool {
+        app.busy || sync.running || sync.pendingID != nil || !receiver.preview.isEmpty
+    }
 
     var body: some View {
         List {
-            receivingSection
-            if !app.receiver.active {
-                if sync.paired && !sync.needsReview {
-                    Section("信任设备") {
-                        ForEach(sync.devices, id: \.self) { id in
-                            Button {
-                                sync.selectDevice(id, app: app)
-                            } label: {
-                                Label(sync.coordinator.store.label(id), systemImage: sync.selection == id ? "checkmark.circle.fill" : "circle")
-                            }
-                        }
-                        Button(adding ? "取消添加" : "添加设备") { adding.toggle() }
-                    }
-                    .disabled(sync.running || isDirty || sync.pendingID != nil || sync.preview != nil)
-                }
-                headerSection
-                if !sync.message.isEmpty {
-                    Section {
-                        Label(sync.message, systemImage: "info.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if let preview = sync.preview {
-                    previewSection(preview)
-                }
-                if sync.pendingID != nil {
-                    pendingSection
-                }
-                if sync.paired && !sync.conflicts.isEmpty {
-                    conflictSections
-                }
-                if sync.paired && !adding {
-                    scopesSection
-                    if !sync.needsReview {
-                        advancedSection
-                    }
-                    Section {
-                        Button("解除所选设备配对", systemImage: "link.badge.plus", role: .destructive) {
-                            confirmUnpair = true
-                        }
-                        .disabled(sync.running)
-                    }
-                } else {
-                    unpairedAdvancedSection
+            pairingSection
+            if !sync.message.isEmpty {
+                Label(sync.message, systemImage: "info.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if !receiver.preview.isEmpty {
+                Section("收到确认请求") {
+                    Text(receiver.preview)
+                    Button("确认保存") { receiver.decide(true) }
+                    Button("忽略", role: .cancel) { receiver.decide(false) }
                 }
             }
+            if sync.pendingID != nil { pendingSection }
+            if app.hasSyncGroup { memberSection }
+            scopesSection
+            if sync.paired && !sync.needsReview { advancedSection }
         }
         .grouped()
         .onAppear {
             sync.reloadFromStore()
-            draftScopes = sync.scopes
-            draftAuto = sync.automatic
             endpointInput = sync.address
-            if !app.receiver.active && !sync.paired && scenePhase == .active { sync.startDiscovery() }
+            if scenePhase == .active { listenIfNeeded() }
         }
-        .onDisappear { sync.stopDiscovery() }
+        .onDisappear {
+            if !sync.automatic && !showScanner && !showCode { receiver.stop() }
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && !app.receiver.active && !sync.paired {
-                sync.startDiscovery()
-            } else {
-                sync.stopDiscovery()
-            }
-        }
-        .onChange(of: adding) { _, active in
-            if active { sync.startDiscovery() } else { sync.stopDiscovery() }
+            if phase == .active { listenIfNeeded() } else { showCode = false }
         }
         .onChange(of: sync.selection) { _, _ in
-            adding = false
-            draftScopes = sync.scopes
-            draftAuto = sync.automatic
             endpointInput = sync.address
             sharedKeyInput = ""
-            inviteInput = ""
         }
-        .onChange(of: sync.paired) { _, isPaired in
-            draftScopes = sync.scopes
-            draftAuto = sync.automatic
-            endpointInput = sync.address
-            if isPaired { sync.stopDiscovery() } else { sync.startDiscovery() }
+        .sheet(isPresented: $showCode, onDismiss: { receiver.cancelInvitation(); listenIfNeeded() }) {
+            codeSheet
+        }
+        .onChange(of: receiver.joined) { _, member in
+            if !member.isEmpty { showCode = false }
         }
         #if os(iOS)
             .fullScreenCover(isPresented: $showScanner) {
@@ -116,243 +87,190 @@ struct SyncPage: View {
                     Task { await sync.pair(invite: invite, app: app) }
                 }
             }
+        #else
+            .sheet(isPresented: $showScanner) { inviteSheet }
         #endif
-        .confirmationDialog("解除配对？", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("解除配对", role: .destructive) { sync.forget(app: app) }
-        } message: {
-            Text("本机会移除所选设备的配对信息，并保留角色和聊天记录。")
-        }
         .confirmationDialog(
-            "发送到对方设备？",
-            isPresented: Binding(get: { confirmPushKind != nil }, set: { if !$0 { confirmPushKind = nil } }),
+            "移出设备组？",
+            isPresented: Binding(
+                get: { removingTarget != nil },
+                set: { if !$0 { removingTarget = nil } }
+            ),
             titleVisibility: .visible,
-            presenting: confirmPushKind
-        ) { kind in
-            Button("发送「\(kind.label)」到对方设备") {
-                Task { await sync.pushManual(kind: kind, app: app) }
+            presenting: removingTarget
+        ) { item in
+            Button("移出「\(item.title)」", role: .destructive) {
+                if item.kind == "in" {
+                    receiver.forget(item.id)
+                } else {
+                    sync.forget(id: item.id, app: app)
+                }
+                removingTarget = nil
             }
-        } message: { kind in
-            Text("对方手动确认后才会替换「\(kind.label)」。")
+        } message: { item in
+            Text("将「\(item.title)」移出设备组后将停止同步，已同步的角色与聊天记录都会保留。")
         }
-        .confirmationDialog("使用新密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
-            Button("确认保存到两台设备") {
+        .confirmationDialog("发送新密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
+            Button("确认发送到组内设备") {
                 let key = sharedKeyInput
                 sharedKeyInput = ""
                 Task { await sync.shareCredentials(apiKey: key, app: app) }
             }
         } message: {
-            Text("新密钥将立即保存到本机 Keychain，并在电脑端确认后更新电脑上的同地址服务密钥。")
+            Text("新密钥将立即保存到本机 Keychain，并在对方设备确认后更新。")
         }
     }
 
-    @ViewBuilder private var receivingSection: some View {
-        let receiver = app.receiver
-        Section("接收其他设备") {
-            if !receiver.status.isEmpty { Text(receiver.status) }
-            if receiver.active {
-                if !receiver.preview.isEmpty {
-                    Text(receiver.preview)
-                    Button("确认替换") { receiver.decide(true) }
-                    Button("保留本机") { receiver.decide(false) }
+    private func listenIfNeeded() {
+        if !receiver.active && app.hasSyncGroup && !sync.needsReview { receiver.start(app: app) }
+    }
+
+    private var pairingSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Button { showScanner = true } label: {
+                    Label("扫码加入", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
                 }
-                if !receiver.invitation.isEmpty {
-                    #if os(iOS)
-                        if let image = invitationCode(receiver.invitation) {
-                            Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(height: 228)
+                .buttonStyle(.borderedProminent)
+                Button {
+                    receiver.start(app: app, invite: true)
+                    showCode = true
+                } label: {
+                    Label("展示配对码", systemImage: "qrcode").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+            .controlSize(.large)
+            .disabled(!canEditSettings || sync.needsReview)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        } footer: {
+            Text("连接同一 Wi-Fi 或 Tailscale。扫电脑或其他手机的配对码即可加入同一个设备组。")
+        }
+    }
+
+    private var codeSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    if !receiver.invitation.isEmpty {
+                        BoundCodeDisplayView(invite: receiver.invitation)
+                        Text("同一局域网会自动发现设备（mDNS）。配对码 15 分钟内有效，使用一次或关闭后失效。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        if receiver.endpoints.count > 1 {
+                            DisclosureGroup("连不上？手动选择网络地址", isExpanded: $showAddresses) {
+                                ForEach(receiver.endpoints, id: \.self) { host in
+                                    let selected = receiver.selectedEndpoints
+                                    let included = selected.contains(host)
+                                    Toggle(host, isOn: Binding(get: { included }, set: { value in
+                                        receiver.choose(value ? selected + [host] : selected.filter { $0 != host })
+                                    })).disabled(included ? selected.count == 1 : selected.count >= 4)
+                                }
+                                Button("恢复自动发现") { receiver.choose([]) }
+                            }
                         }
-                    #endif
-                    Text(receiver.invitation).font(.caption).textSelection(.enabled)
-                }
-                Button("停止接收") { receiver.stop() }
-            } else {
-                DisclosureGroup("选择接收范围") {
-                    Text("在前台与对方双向同步当前角色。")
-                    ForEach(SyncScopeKind.allCases.filter { $0 != .credentials }) { kind in
-                        Toggle(kind.label, isOn: Binding(get: { receivingScopes.contains(kind.rawValue) }, set: { value in
-                            if value { receivingScopes.insert(kind.rawValue) } else { receivingScopes.remove(kind.rawValue) }
-                        }))
+                    } else if !receiver.status.isEmpty {
+                        Label(receiver.status, systemImage: "info.circle")
+                    } else {
+                        ProgressView("正在生成配对码…")
                     }
-                    ForEach(receiver.devices, id: \.self) { id in
-                        Button("接收 " + id) { receiver.start(id, scopes: receivingScopes, app: app) }
-                            .disabled(receivingScopes.isEmpty || sync.running)
-                        Button("解除配对 " + id, role: .destructive) { receiver.forget(id) }
-                    }
-                    Button("邀请新设备") { receiver.start(nil, scopes: receivingScopes, app: app) }
-                        .disabled(receivingScopes.isEmpty || sync.running)
                 }
-                .disabled(app.busy || sync.running || sync.pendingID != nil || sync.preview != nil || isDirty)
+                .padding(24)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("展示配对码")
+            .compactTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { showCode = false } }
             }
         }
+        .presentationDetents([.large])
     }
 
-    #if os(iOS)
-        private func invitationCode(_ invite: String) -> UIImage? {
-            let filter = CIFilter.qrCodeGenerator()
-            filter.message = Data(invite.utf8)
-            guard let output = filter.outputImage,
-                  let code = CIContext().createCGImage(output, from: output.extent) else { return nil }
-            return UIImage(cgImage: code)
-        }
-    #endif
-
-    @ViewBuilder private var headerSection: some View {
-        if sync.paired && sync.needsReview {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("确认同步范围", systemImage: "checkmark.shield.fill")
-                        .font(.headline)
-                        .foregroundStyle(.tint)
-                    Text("已连接对方设备。请在下方选择需要同步的内容与自动同步选项，然后点击「完成配对」。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 4)
-            }
-        } else if sync.paired && !adding {
-            Section("当前设备") {
+    private var memberSection: some View {
+        Section {
+            ForEach(sync.devices, id: \.self) { id in
+                let online = app.isOutboundDeviceOnline(id)
+                let realtime = app.isOutboundDeviceRealtime(id)
+                let rawLabel = sync.coordinator.store.label(id)
+                let title = deviceDisplayName(rawLabel: rawLabel, platform: sync.memberPlatform(id))
                 HStack(spacing: 12) {
-                    Image(systemName: "desktopcomputer")
-                        .font(.title2)
-                        .foregroundStyle(.tint)
-                        .frame(width: 40, height: 40)
-                        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(sync.address)
-                            .font(.subheadline.weight(.semibold))
-                        Text(sync.running ? "正在同步…" : (sync.lastSync.isEmpty ? "等待第一次同步" : sync.lastSync))
+                    Circle()
+                        .fill(online ? Color.green : Color.secondary.opacity(0.35))
+                        .frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.body.weight(.medium))
+                        Text(sync.running && id == sync.selection ? "正在同步…" : (realtime ? "实时在线" : (online ? "在线" : (sync.lastSync.isEmpty ? "等待上线" : sync.lastSync))))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !sync.lastNetwork.isEmpty {
-                        Text(sync.lastNetwork)
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.secondary.opacity(0.14), in: Capsule())
+                    Button(role: .destructive) {
+                        removingTarget = (kind: "out", id: id, title: title)
+                    } label: {
+                        Image(systemName: "trash")
+                            .accessibilityLabel("移出 \(title)")
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(!canEditSettings)
                 }
-                Button {
-                    Task { await sync.syncNow(manual: true, app: app) }
-                } label: {
-                    HStack {
-                        Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
-                        Spacer()
-                        if sync.running { ProgressView() }
-                    }
-                }
-                .disabled(sync.running || sync.preview != nil || sync.pendingID != nil)
             }
-        } else {
-            Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.title2)
-                            .foregroundStyle(.tint)
-                            .frame(width: 44, height: 44)
-                            .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("连接 Desket 或 Pocket")
-                                .font(.headline)
-                            Text("两台设备连接同一 Wi-Fi 后，在电脑上开启同步，或在另一台 Pocket 上选择「接收其他设备 → 邀请新设备」。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    #if os(iOS)
-                        Button {
-                            showScanner = true
-                        } label: {
-                            Label("扫码连接设备", systemImage: "camera.viewfinder")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(sync.running)
-                    #endif
-                }
-                .padding(.vertical, 6)
-            } header: {
-                Text("连接其他设备")
-            }
-
-            Section("附近的电脑") {
-                if sync.discoveredPeers.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在查找局域网内的电脑…")
-                            .font(.subheadline)
+            ForEach(app.uniqueIncomingDevices, id: \.self) { id in
+                let realtime = receiver.connectedDevices.contains(id)
+                let title = deviceDisplayName(rawLabel: id, platform: "")
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(realtime ? Color.green : Color.secondary.opacity(0.35))
+                        .frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.body.weight(.medium))
+                        Text(realtime ? "实时在线" : "等待连接")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                } else {
-                    ForEach(sync.discoveredPeers) { peer in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Button {
-                                withAnimation(.snappy) {
-                                    expandedPeer = expandedPeer == peer.id ? nil : peer.id
-                                    pinInput = ""
-                                }
-                            } label: {
-                                HStack {
-                                    Label("附近的电脑 · \(peer.shortFingerprint)", systemImage: "desktopcomputer")
-                                        .font(.subheadline.weight(.medium))
-                                    Spacer()
-                                    Image(systemName: expandedPeer == peer.id ? "chevron.up" : "chevron.down")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-
-                            if expandedPeer == peer.id {
-                                Text("请核对电脑端显示的证书指纹前缀「\(peer.shortFingerprint)」，再输入 8 位配对码。")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                HStack {
-                                    SecureField("8 位配对码", text: $pinInput)
-                                        #if os(iOS)
-                                            .keyboardType(.numberPad)
-                                        #endif
-                                    Button("配对") {
-                                        let pin = pinInput
-                                        Task { await sync.pair(address: peer.address, fingerprint: peer.fingerprint, pin: pin, app: app) }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(pinInput.count != 8 || sync.running)
-                                }
-                            }
+                    Spacer()
+                    Button(role: .destructive) {
+                        removingTarget = (kind: "in", id: id, title: title)
+                    } label: {
+                        Image(systemName: "trash")
+                            .accessibilityLabel("移出 \(title)")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!canEditSettings)
+                }
+            }
+            if !receiver.status.isEmpty {
+                Text(receiver.status).font(.footnote).foregroundStyle(.secondary)
+            }
+            if !sync.needsReview {
+                Button {
+                    receiver.changed()
+                    if sync.paired { Task { await sync.syncNow(manual: true, app: app) } }
+                } label: {
+                    HStack {
+                        Label(sync.running ? "正在同步…" : "立即同步", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if sync.running {
+                            ProgressView()
+                        } else if !sync.lastSync.isEmpty {
+                            Text(sync.lastSync).font(.caption).foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 2)
                     }
                 }
+                .disabled(actionLocked || sync.scopes.isEmpty)
             }
-        }
-    }
-
-    private func previewSection(_ preview: SyncPreview) -> some View {
-        Section("使用对方设备上的「\(preview.scope.kind.label)」？") {
-            Text(preview.summary)
-                .font(.subheadline)
-                .textSelection(.enabled)
-            HStack(spacing: 12) {
-                Button("确认替换") {
-                    Task { await sync.applyPreview(app: app) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(sync.running)
-                Button("取消") {
-                    sync.preview = nil
-                }
-                .buttonStyle(.bordered)
-                .disabled(sync.running)
-            }
+        } header: {
+            Text("我的设备组 · \(app.syncOnlineCount)/\(app.syncTotalCount) 台在线")
+        } footer: {
+            Text("前台通过实时长连接即时同步，后台或待机时按计划自动同步，所有冲突自动合并。")
         }
     }
 
     private var pendingSection: some View {
-        Section("等待对方确认") {
-            Text("请在对方设备的「设备同步」窗口确认本次写入请求。")
+        Section("等待对方确认模型密钥") {
+            Text("请在对方设备的「设备同步」页面确认保存新密钥。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -370,78 +288,62 @@ struct SyncPage: View {
         }
     }
 
-    @ViewBuilder private var conflictSections: some View {
-        ForEach(Array(sync.conflicts).sorted { $0.rawValue < $1.rawValue }) { kind in
-            Section("\(kind.label) · 保留哪一份？") {
-                if kind != .model, let pack = app.current {
-                    Text("当前角色：\(pack.name) (\(pack.version))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if kind == .worldbook {
-                    Text("个人世界书以整份为单位替换，请先核对对方内容。")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                HStack(spacing: 10) {
-                    Button("查看对方内容") {
-                        Task { await sync.pullPreview(kind: kind, app: app) }
+    private func save(_ scopes: Set<String>, automatic: Bool, confirm: Bool = false) {
+        sync.saveOptions(scopes: scopes, automatic: automatic, confirm: confirm, app: app)
+        listenIfNeeded()
+    }
+
+    private func scopeGroup(_ name: String, icon: String, kinds: [SyncScopeKind]) -> some View {
+        let count = kinds.filter { sync.scopes.contains($0.rawValue) }.count
+        return DisclosureGroup {
+            ForEach(kinds) { kind in
+                Toggle(isOn: Binding(get: { sync.scopes.contains(kind.rawValue) }, set: { on in
+                    var next = sync.scopes
+                    if on { next.insert(kind.rawValue) } else { next.remove(kind.rawValue) }
+                    save(next, automatic: sync.automatic)
+                })) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(kind.label)
+                        Text(kind.detail).font(.caption).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.bordered)
-                    Button("保留手机内容") {
-                        confirmPushKind = kind
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
-                .disabled(sync.running)
+            }
+        } label: {
+            HStack {
+                Label(name, systemImage: icon)
+                Spacer()
+                Text("\(count)/\(kinds.count)").monospacedDigit().foregroundStyle(.secondary).font(.subheadline)
             }
         }
     }
 
     private var scopesSection: some View {
         Section {
-            Toggle("自动同步", isOn: $draftAuto)
-            ForEach(SyncScopeKind.allCases) { kind in
-                Toggle(isOn: Binding(
-                    get: { draftScopes.contains(kind.rawValue) },
-                    set: { on in
-                        if on { draftScopes.insert(kind.rawValue) } else { draftScopes.remove(kind.rawValue) }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(kind.label)
-                        Text(kind.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+            if sync.needsReview {
+                Text("请核对同步内容，确认后即可开始自动同步。")
+                Button("确认同步设置") { save(sync.scopes, automatic: sync.automatic, confirm: true) }
             }
-            HStack(spacing: 12) {
-                Button(sync.needsReview ? "完成配对" : "保存设置") {
-                    sync.saveOptions(scopes: draftScopes, automatic: draftAuto, app: app)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!sync.needsReview && !isDirty)
-                if isDirty {
-                    Button("重置") {
-                        draftScopes = sync.scopes
-                        draftAuto = sync.automatic
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
+            Toggle("实时自动同步", isOn: Binding(get: { sync.automatic }, set: { save(sync.scopes, automatic: $0) }))
+            Toggle("全部同步", isOn: Binding(get: { sync.scopes == SyncScopeKind.defaults }, set: {
+                save($0 ? SyncScopeKind.defaults : [], automatic: sync.automatic)
+            }))
+            scopeGroup("角色与集合", icon: "shippingbox", kinds: [.characters, .collections])
+            scopeGroup("相处与养成", icon: "heart", kinds: [.preferences, .wardrobe, .care, .events])
+            scopeGroup("聊天与记忆", icon: "bubble.left.and.bubble.right", kinds: [.messages, .groups, .summaries, .memories, .worldbook])
+            scopeGroup("模型与服务", icon: "slider.horizontal.3", kinds: [.model, .credentials])
         } header: {
-            Text("同步设置")
+            Text("同步内容 · \(sync.scopes.count)/\(SyncScopeKind.allCases.count)")
         } footer: {
-            Text("两端分别授权，仅同步双方同时开启的项目。后台自动同步受 iOS 系统调度影响，回到前台时会自动补核对。")
+            Text("随时可调整，更改立即生效。仅同步双方开启的项目，冲突自动合并。模型密钥仍需手动发送确认。")
         }
+        .disabled(!canEditSettings)
     }
 
     @ViewBuilder private var advancedSection: some View {
         Section {
-            DisclosureGroup(showAdvanced ? "收起高级设置" : "高级设置", isExpanded: $showAdvanced) {
+            DisclosureGroup(showAdvanced ? "收起网络与高级设置" : "网络与高级设置", isExpanded: $showAdvanced) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("连接方式：\(sync.lastNetwork.isEmpty ? "自动选路" : sync.lastNetwork)")
+                    Text("当前通道：\(sync.lastNetwork.isEmpty ? "自动发现" : sync.lastNetwork)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     TextField("192.168.1.2:39761", text: $endpointInput)
@@ -449,7 +351,7 @@ struct SyncPage: View {
                         #if os(iOS)
                             .textInputAutocapitalization(.never)
                         #endif
-                    Button("验证并保存地址") {
+                    Button("验证并更新地址") {
                         Task { await sync.verifyEndpoint(endpointInput, app: app) }
                     }
                     .buttonStyle(.bordered)
@@ -466,7 +368,7 @@ struct SyncPage: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             SecureField("输入新的 API Key", text: $sharedKeyInput)
-                            Button("保存到两台设备") { confirmShareKey = true }
+                            Button("发送到组内设备") { confirmShareKey = true }
                                 .buttonStyle(.bordered)
                                 .disabled(sharedKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
                         } else {
@@ -477,51 +379,143 @@ struct SyncPage: View {
                     }
                     .padding(.vertical, 4)
                 }
-
-                let manualOptions = SyncScopeKind.threeWayScopes.filter { sync.scopes.contains($0.rawValue) }
-                if !manualOptions.isEmpty && sync.conflicts.isEmpty && sync.preview == nil && sync.pendingID == nil {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("手动替换单项数据")
-                            .font(.subheadline.weight(.medium))
-                        Picker("类别", selection: $manualKind) {
-                            ForEach(manualOptions) { item in
-                                Text(item.label).tag(item)
-                            }
-                        }
-                        HStack(spacing: 10) {
-                            Button("预览对方内容") {
-                                Task { await sync.pullPreview(kind: manualKind, app: app) }
-                            }
-                            .buttonStyle(.bordered)
-                            Button("发送手机内容") {
-                                confirmPushKind = manualKind
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        .disabled(sync.running)
-                    }
-                    .padding(.vertical, 4)
-                }
             }
         }
     }
 
-    private var unpairedAdvancedSection: some View {
-        Section {
-            DisclosureGroup(showAdvanced ? "收起其他配对方式" : "其他配对方式（文本邀请）", isExpanded: $showAdvanced) {
-                SecureField("粘贴完整配对邀请", text: $inviteInput)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
-                Button("使用邀请配对") {
+    #if !os(iOS)
+        @State private var inviteInput = ""
+        private var inviteSheet: some View {
+            VStack {
+                SecureField("粘贴完整入组邀请", text: $inviteInput)
+                Button("使用邀请加入设备组") {
                     let raw = inviteInput
                     inviteInput = ""
+                    showScanner = false
                     Task { await sync.pair(invite: raw, app: app) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
+                Button("取消") { showScanner = false }
+            }.padding()
+        }
+    #endif
+}
+
+private struct BoundCodeDisplayView: View {
+    let invite: String
+    @State private var compatQr = false
+    @State private var orbitAngle: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    var body: some View {
+        let marks = BoundCode.encodeMarks(for: invite)
+        let showQr = compatQr || marks == nil
+
+        VStack(spacing: 14) {
+            if showQr {
+                #if os(iOS)
+                    if let image = qrImage(invite) {
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(20)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 24))
+                            .frame(maxWidth: 276)
+                            .accessibilityLabel("加入设备组的兼容二维码")
+                    }
+                #else
+                    Text(invite).textSelection(.enabled)
+                #endif
+            } else if let marks {
+                ZStack {
+                    Circle().fill(Color.white).shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+                    Canvas { ctx, size in
+                        let scale = min(size.width, size.height) / 392.0
+                        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+
+                        // Faint guide rings
+                        for r in BoundCode.ringRadii {
+                            let rad = r * scale
+                            let rect = CGRect(x: center.x - rad, y: center.y - rad, width: rad * 2, height: rad * 2)
+                            ctx.stroke(Path(ellipseIn: rect), with: .color(Color(red: 0.40, green: 0.32, blue: 0.81).opacity(0.08)), lineWidth: 1 * scale)
+                        }
+
+                        // Data marks
+                        let ink = Color(red: 0.09, green: 0.09, blue: 0.20)
+                        for mark in marks {
+                            let rad = mark.radius * scale
+                            if mark.startRad == mark.endRad {
+                                let px = center.x + rad * cos(mark.startRad)
+                                let py = center.y + rad * sin(mark.startRad)
+                                let dotR = 2.8 * scale
+                                ctx.fill(Path(ellipseIn: CGRect(x: px - dotR, y: py - dotR, width: dotR * 2, height: dotR * 2)), with: .color(ink))
+                            } else {
+                                var p = Path()
+                                p.addArc(center: center, radius: rad, startAngle: .radians(mark.startRad), endAngle: .radians(mark.endRad), clockwise: false)
+                                ctx.stroke(p, with: .color(ink), style: StrokeStyle(lineWidth: 5.6 * scale, lineCap: .round))
+                            }
+                        }
+
+                        // Calibration arc + 12-o'clock north calibration dot
+                        let calR = 158.0 * scale
+                        var cal = Path()
+                        cal.addArc(center: center, radius: calR, startAngle: .degrees(-82), endAngle: .degrees(262), clockwise: false)
+                        ctx.stroke(cal, with: .color(ink), style: StrokeStyle(lineWidth: 6.4 * scale, lineCap: .round))
+                        let dotR = 4.6 * scale
+                        ctx.fill(Path(ellipseIn: CGRect(x: center.x - dotR, y: center.y - calR - dotR, width: dotR * 2, height: dotR * 2)), with: .color(ink))
+
+                        // Center circle ring
+                        let innerR = 36.0 * scale
+                        let innerRect = CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2)
+                        ctx.fill(Path(ellipseIn: innerRect), with: .color(.white))
+                        ctx.stroke(Path(ellipseIn: innerRect), with: .color(ink), lineWidth: 5.2 * scale)
+                    }
+                    Circle()
+                        .stroke(
+                            Color(red: 0.40, green: 0.32, blue: 0.81),
+                            style: StrokeStyle(lineWidth: 3.2, lineCap: .round, dash: [76, 18, 22, 18, 44, 18])
+                        )
+                        .padding(8)
+                        .rotationEffect(.degrees(reducedMotion ? 0 : orbitAngle))
+
+                    Image("desket_icon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .frame(width: 280, height: 280)
+                .accessibilityLabel("Desket Bound Code 配对码")
+                .onAppear {
+                    guard !reducedMotion else { return }
+                    withAnimation(.linear(duration: 14).repeatForever(autoreverses: false)) {
+                        orbitAngle = 360
+                    }
+                }
+            }
+
+            Text(showQr ? "兼容二维码 · 请用另一台手机扫码" : "Desket Bound Code · 请用另一台手机扫码")
+                .font(.headline)
+
+            if marks != nil {
+                Button(compatQr ? "切换回 Desket Bound Code" : "切换为普通二维码") {
+                    compatQr.toggle()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
     }
+
+    #if os(iOS)
+        private func qrImage(_ text: String) -> UIImage? {
+            let filter = CIFilter.qrCodeGenerator()
+            filter.message = Data(text.utf8)
+            guard let output = filter.outputImage,
+                  let code = CIContext().createCGImage(output, from: output.extent) else { return nil }
+            return UIImage(cgImage: code)
+        }
+    #endif
 }

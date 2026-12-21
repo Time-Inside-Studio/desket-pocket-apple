@@ -242,10 +242,26 @@ struct ContentView: View {
                         HStack {
                             Label(Page.sync.rawValue, systemImage: Page.sync.symbol)
                             Spacer()
-                            if app.sync.paired {
-                                Text(app.sync.conflicts.isEmpty ? "已配对" : "\(app.sync.conflicts.count) 项冲突")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(app.sync.conflicts.isEmpty ? .green : .orange)
+                            if app.hasSyncGroup {
+                                Text(
+                                    app.sync.pendingID != nil || app.sync.needsReview
+                                        ? "待确认"
+                                        : (app.sync.running
+                                            ? "同步中…"
+                                            : (app.syncRealtime
+                                                ? "实时在线"
+                                                : (app.syncOnlineCount > 0
+                                                    ? "\(app.syncOnlineCount) 台在线"
+                                                    : (app.sync.automatic ? "等待上线" : "已暂停"))))
+                                )
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(
+                                    app.sync.pendingID != nil || app.sync.needsReview
+                                        ? Color.orange
+                                        : (app.sync.running
+                                            ? Color.blue
+                                            : (app.syncRealtime || app.syncOnlineCount > 0 ? Color.green : Color.secondary))
+                                )
                             }
                         }
                     }

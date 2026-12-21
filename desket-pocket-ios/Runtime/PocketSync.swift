@@ -60,7 +60,7 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
     static let characterThreeWayScopes: [Self] = [
         .preferences, .worldbook, .memories, .events, .summaries, .care, .wardrobe,
     ]
-    static let defaults: Set<String> = ["preferences", "worldbook", "model"]
+    static let defaults = Set(allCases.map(\.rawValue))
 }
 
 nonisolated enum SyncDirection: Equatable, Sendable {
@@ -154,6 +154,114 @@ nonisolated enum SyncProtocol {
         }
     }
 
+    private static func fields(_ value: JSON) -> JSON? {
+        var output: JSON = [:]
+        for (key, item) in value {
+            if key == "entries" || key == "rows" {
+                guard let rows = item as? [JSON] else { return nil }
+                for row in rows {
+                    let id = row.string("id")
+                    guard !id.isEmpty, output[":" + id] == nil else { return nil }
+                    output[":" + id] = row
+                }
+            } else { output[key] = item }
+        }
+        return output
+    }
+
+    static func fieldHashes(_ value: JSON) -> [String: String]? {
+        fields(value)?.mapValues { canonicalHash([$0]) }
+    }
+
+    private static func itemTime(_ value: Any?) -> Double {
+        guard let obj = value as? JSON else { return 0 }
+        for key in ["updatedAt", "updated_at", "at", "time", "createdAt", "created_at"] {
+            if let num = obj[key] as? NSNumber, num.doubleValue > 0 { return num.doubleValue }
+            if let str = obj[key] as? String, !str.isEmpty, let date = ISO8601DateFormatter().date(from: str) {
+                return date.timeIntervalSince1970 * 1000
+            }
+        }
+        return 0
+    }
+
+    private static func pickWinner(_ left: Any, _ right: Any, localTime: Double = 0, remoteTime: Double = 0) -> Any {
+        let lt = itemTime(left) > 0 ? itemTime(left) : localTime
+        let rt = itemTime(right) > 0 ? itemTime(right) : remoteTime
+        if lt != rt { return lt > rt ? left : right }
+        return canonicalHash([left]) >= canonicalHash([right]) ? left : right
+    }
+
+    static func merge(_ kind: SyncScopeKind, _ local: JSON, _ remote: JSON,
+                      previous: [String: String]?, initial: Bool,
+                      localTime: Double = 0, remoteTime: Double = 0) -> JSON? {
+        if kind == .care {
+            let cap = Date().timeIntervalSince1970 * 1000 + 300_000
+            let a = (local.number("at") > 0 && local.number("at") <= cap) ? local.number("at") : 0
+            let b = (remote.number("at") > 0 && remote.number("at") <= cap) ? remote.number("at") : 0
+            if a != b { return a > b ? local : remote }
+            return canonicalHash(local) >= canonicalHash(remote) ? local : remote
+        }
+        if kind == .model {
+            if isBlank(kind: .model, value: local) { return remote }
+            if isBlank(kind: .model, value: remote) { return local }
+            let lBase = local.string("baseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let rBase = remote.string("baseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if lBase != rBase {
+                if let previous, canonicalHash([local.string("baseUrl")]) == previous["baseUrl"] { return remote }
+                if let previous, canonicalHash([remote.string("baseUrl")]) == previous["baseUrl"] { return local }
+                return pickWinner(local, remote, localTime: localTime, remoteTime: remoteTime) as? JSON
+            }
+            var out: JSON = ["baseUrl": local.string("baseUrl").isEmpty ? remote.string("baseUrl") : local.string("baseUrl")]
+            for key in ["model", "memoryModel", "enabled"] {
+                let a = local[key], b = remote[key]
+                let ah = a.map { canonicalHash([$0]) }, bh = b.map { canonicalHash([$0]) }
+                let next: Any?
+                if ah == bh { next = a }
+                else if let previous, ah == previous[key] { next = b }
+                else if let previous, bh == previous[key] { next = a }
+                else if initial, (a as? String == "" || a as? Bool == false) { next = b }
+                else if initial, (b as? String == "" || b as? Bool == false) { next = a }
+                else if let a, let b { next = pickWinner(a, b, localTime: localTime, remoteTime: remoteTime) }
+                else { next = a ?? b }
+                if let next { out[key] = next }
+            }
+            if out.flag("enabled") && (out.string("baseUrl").isEmpty || out.string("model").isEmpty) {
+                out["enabled"] = false
+            }
+            return out
+        }
+        guard [.preferences, .wardrobe, .events, .summaries, .memories, .worldbook].contains(kind),
+              let left = fields(local), let right = fields(remote) else { return nil }
+        var output: JSON = [:], rows: [JSON] = []
+        for key in Set(left.keys).union(right.keys) {
+            let a = left[key], b = right[key]
+            let ah = a.map { canonicalHash([$0]) }, bh = b.map { canonicalHash([$0]) }
+            let next: Any?
+            if ah == bh { next = a }
+            else if let previous, ah == previous[key] { next = b }
+            else if let previous, bh == previous[key] { next = a }
+            else if key.hasPrefix(":") {
+                if let a, let b { next = pickWinner(a, b, localTime: localTime, remoteTime: remoteTime) }
+                else { next = a ?? b }
+            } else if initial, kind == .preferences, a as? String == "" { next = b }
+            else if initial, kind == .preferences, b as? String == "" { next = a }
+            else if let a, let b { next = pickWinner(a, b, localTime: localTime, remoteTime: remoteTime) }
+            else { next = a ?? b }
+            guard let next else { continue }
+            if key.hasPrefix(":"), let row = next as? JSON { rows.append(row) }
+            else { output[key] = next }
+        }
+        let limit = kind == .events ? 200 : 1000
+        let trimmed = rows.count > limit ? Array(rows.sorted { itemTime($0) > itemTime($1) }.prefix(limit)) : rows
+        if local["rows"] != nil { output["rows"] = trimmed.sorted { $0.string("id") < $1.string("id") } }
+        if local["entries"] != nil {
+            let order = (local.rows("entries") + remote.rows("entries")).map { $0.string("id") }
+            let positions = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+            output["entries"] = trimmed.sorted { positions[$0.string("id"), default: 0] < positions[$1.string("id"), default: 0] }
+        }
+        return output
+    }
+
     static func direction(
         kind: SyncScopeKind,
         localValue: JSON,
@@ -163,6 +271,16 @@ nonisolated enum SyncProtocol {
         let localHash = canonicalHash(localValue)
         let remoteHash = canonicalHash(remoteValue)
         if localHash == remoteHash { return .same }
+        if kind == .care, localValue["at"] == nil, remoteValue["at"] == nil { return .same }
+        if kind == .model {
+            func normalized(_ value: JSON) -> String {
+                var copy = value, url = value.string("baseUrl")
+                while url.hasSuffix("/") { url.removeLast() }
+                copy["baseUrl"] = url
+                return canonicalHash(copy)
+            }
+            if normalized(localValue) == normalized(remoteValue) { return .same }
+        }
         if kind == .care, baseline == nil, (localValue["at"] == nil) != (remoteValue["at"] == nil) {
             return localValue["at"] == nil ? .pull : .push
         }
@@ -301,35 +419,62 @@ nonisolated final class SyncCoordinator: Sendable {
         guard let invite = BoundCode.parseInvite(raw) else {
             throw PocketError("配对邀请格式无效")
         }
-        guard !store.contains(invite.fingerprint) else { throw PocketError("此设备已配对，请从列表选择") }
-        let ordered = PocketNet.orderPairingEndpoints(invite.endpoints, allowLoopback: client.allowLoopback)
-        let fast = ordered.count > 1
-        var lastError: Error = PocketError("无法连接电脑，请检查同一网络或防火墙")
-        for endpoint in ordered {
-            do {
-                let resp = try await client.post(
-                    endpoint: endpoint, fingerprint: invite.fingerprint, bearer: invite.token,
-                    route: "pair", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints()], fastConnect: fast)
-                let token = resp.string("token")
-                guard BoundCode.decodeBase64URL(token)?.count == 32 else {
-                    throw PocketError("电脑返回的配对凭据无效")
+        guard !store.contains(invite.fingerprint) else { throw PocketError("此设备已在设备组中") }
+        if !client.allowLoopback { PocketGroup.shared.pin = try ListenerIdentity.load().1 }
+        let direct = invite.endpoints.filter { !$0.hasPrefix("0.0.0.0:") }
+
+        func attemptPair(_ candidates: [String]) async throws -> (address: String, scopes: Set<String>) {
+            let ordered = PocketNet.orderPairingEndpoints(candidates, allowLoopback: client.allowLoopback)
+            guard !ordered.isEmpty else {
+                throw PocketError("未在局域网发现目标设备，请在对方设备手动选择网络地址后重试")
+            }
+            let fast = ordered.count > 1
+            var lastError: Error = PocketError("无法连接对方设备，请检查同一网络或防火墙")
+            for endpoint in ordered {
+                do {
+                    let resp = try await client.post(
+                        endpoint: endpoint, fingerprint: invite.fingerprint, bearer: invite.token,
+                        route: "pair", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints(), "mesh": PocketGroup.shared.packet()], fastConnect: fast)
+                    let token = resp.string("token")
+                    guard BoundCode.decodeBase64URL(token)?.count == 32 else {
+                        throw PocketError("对方返回的配对凭据无效")
+                    }
+                    try PocketGroup.shared.receive(resp.object("mesh"), expected: invite.fingerprint, joining: true)
+                    let desktopAddrs = resp["addresses"] as? [String] ?? []
+                    try savePairing(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token, advertised: candidates + desktopAddrs)
+                    // Send hello so desktop pairing ring closes to green checkmark
+                    _ = try? await hello(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token)
+                    return (endpoint, store.scopes)
+                } catch let err as PeerError where err.kind == .forbidden {
+                    throw err
+                } catch {
+                    lastError = error
                 }
-                let desktopAddrs = resp["addresses"] as? [String] ?? []
-                try savePairing(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token, advertised: desktopAddrs)
-                // Send hello so desktop pairing ring closes to green checkmark
-                _ = try? await hello(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token)
-                return (endpoint, store.scopes)
+            }
+            throw lastError
+        }
+
+        if !direct.isEmpty {
+            do {
+                return try await attemptPair(direct)
             } catch let err as PeerError where err.kind == .forbidden {
                 throw err
             } catch {
-                lastError = error
+                if !client.allowLoopback {
+                    let discovered = await PocketGroup.discoverPin(invite.fingerprint)
+                    if !discovered.isEmpty {
+                        return try await attemptPair(discovered)
+                    }
+                }
+                throw error
             }
         }
-        throw lastError
+        let discovered = client.allowLoopback ? [] : await PocketGroup.discoverPin(invite.fingerprint)
+        return try await attemptPair(discovered)
     }
 
     func pair(address: String, fingerprint: String, pin: String) async throws -> (address: String, scopes: Set<String>) {
-        guard !store.contains(fingerprint) else { throw PocketError("此设备已配对，请从列表选择") }
+        guard !store.contains(fingerprint) else { throw PocketError("此设备已在设备组中") }
         guard pin.range(of: "^\\d{8}$", options: .regularExpression) != nil else {
             throw PocketError("请输入 8 位数字配对码")
         }
@@ -350,7 +495,6 @@ nonisolated final class SyncCoordinator: Sendable {
         try store.add(fingerprint: fingerprint, bearer: bearer, endpoint: endpoint)
         store.endpoints = PocketNet.cachedRoutes(
             current: endpoint, advertised: advertised, previous: store.endpoints, allowLoopback: client.allowLoopback)
-        store.needsReview = true
         store.failures = 0
         if let p = PocketNet.parseEndpoint(endpoint), let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback) {
             store.lastNetwork = net.rawValue
@@ -360,42 +504,59 @@ nonisolated final class SyncCoordinator: Sendable {
     struct HelloResult: Sendable {
         let endpoint: String
         let desktopScopes: Set<String>
+        let otherMembers: Int
+        let platform: String
+        let mobile: Bool
+        let characterID: String
+        let characterVersion: String
         let desktopAutomatic: Bool
         let desktopNeedsReview: Bool
         let cursor: String
+        let supportsWs: Bool
         let careActions: Bool
         let turns: Bool
         let addresses: [String]
     }
 
     func hello(endpoint: String, fingerprint: String, bearer: String) async throws -> HelloResult {
-        let resp = try await client.post(
-            endpoint: endpoint, fingerprint: fingerprint, bearer: bearer,
-            route: "hello", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints()], fastConnect: true)
+        guard !PocketGroup.shared.removed(fingerprint) else { throw PocketError("设备已移出组") }
+        var body: JSON = ["platform": "iOS", "addresses": localAdvertisedEndpoints()]
+        if !PocketGroup.shared.pin.isEmpty { body["mesh"] = PocketGroup.shared.packet() }
+        let resp = try await client.post(endpoint: endpoint, fingerprint: fingerprint, bearer: bearer,
+            route: "hello", body: body, fastConnect: true)
+        if store.automatic && resp.flag("automatic") { try PocketGroup.shared.receive(resp.object("mesh"), expected: fingerprint, established: true) }
         let desktopAddrs = resp["addresses"] as? [String] ?? []
         let scopes = Set(resp["scopes"] as? [String] ?? [])
+        let caps = resp["capabilities"] as? [String] ?? []
         return HelloResult(
             endpoint: endpoint,
             desktopScopes: scopes,
+            otherMembers: min(999, max(0, resp["otherMembers"] as? Int ?? 0)),
+            platform: resp.string("platform"),
+            mobile: ["iOS", "Android"].contains(resp.string("platform")),
+            characterID: resp.object("activeCharacter").string("id"),
+            characterVersion: resp.object("activeCharacter").string("version"),
             desktopAutomatic: resp.flag("automatic"),
             desktopNeedsReview: resp.flag("needsReview"),
             cursor: resp.string("cursor"),
-            careActions: (resp["capabilities"] as? [String])?.contains("careAction") == true,
-            turns: (resp["capabilities"] as? [String])?.contains("turns") == true,
+            supportsWs: caps.contains("ws"),
+            careActions: caps.contains("careAction"),
+            turns: caps.contains("turns"),
             addresses: desktopAddrs)
     }
 
     /// Probes candidate endpoints (same-subnet LAN first in parallel, then remote in parallel) and picks lowest latency.
     func connect(discovered: [DiscoveredPeer] = []) async throws -> HelloResult {
         guard let creds = store.credentials(), !store.address.isEmpty else {
-            throw PocketError("尚未配对电脑")
+            throw PocketError("尚未加入设备组")
         }
         var pool: [String] = []
         var seen = Set<String>()
         let extra = discovered.filter { $0.fingerprint == creds.fingerprint }.map(\.address)
-        for ep in ([store.address] + store.endpoints + extra) {
+        let gossiped = PocketGroup.shared.routes(creds.fingerprint)
+        for ep in ([store.address] + store.endpoints + PocketGroup.shared.nearby(creds.fingerprint) + gossiped + extra) {
             guard let p = PocketNet.parseEndpoint(ep),
-                p.port == PocketNet.servicePort || client.allowLoopback,
+                PocketNet.isServicePort(p.port) || client.allowLoopback,
                 PocketNet.classify(p.host, allowLoopback: client.allowLoopback) != nil
             else { continue }
             if seen.insert(ep).inserted {
@@ -412,13 +573,11 @@ nonisolated final class SyncCoordinator: Sendable {
 
         func probeBatch(_ endpoints: [String]) async throws -> HelloResult? {
             guard !endpoints.isEmpty else { return nil }
-            return try await withThrowingTaskGroup(of: (HelloResult, Duration)?.self) { group in
+            return try await withThrowingTaskGroup(of: HelloResult?.self) { group in
                 for ep in endpoints {
                     group.addTask {
-                        let start = ContinuousClock.now
                         do {
-                            let res = try await self.hello(endpoint: ep, fingerprint: creds.fingerprint, bearer: creds.bearer)
-                            return (res, ContinuousClock.now - start)
+                            return try await self.hello(endpoint: ep, fingerprint: creds.fingerprint, bearer: creds.bearer)
                         } catch let err as PeerError where err.kind == .forbidden {
                             throw err
                         } catch {
@@ -426,17 +585,28 @@ nonisolated final class SyncCoordinator: Sendable {
                         }
                     }
                 }
-                var best: (HelloResult, Duration)?
                 for try await item in group {
-                    guard let item else { continue }
-                    if best == nil || item.1 < best!.1 { best = item }
+                    if let hit = item {
+                        group.cancelAll()
+                        return hit
+                    }
                 }
-                return best?.0
+                return nil
             }
         }
 
         var resolved = try await probeBatch(direct)
         if resolved == nil { resolved = try await probeBatch(remote) }
+        if resolved == nil && !client.allowLoopback && discovered.isEmpty {
+            let fresh = await PocketGroup.discoverPin(creds.fingerprint, timeoutSeconds: 1.5)
+            if !fresh.isEmpty {
+                _ = PocketGroup.shared.discovered(creds.fingerprint, routes: fresh)
+                let unseen = fresh.filter { !seen.contains($0) }
+                if !unseen.isEmpty {
+                    resolved = try await probeBatch(unseen)
+                }
+            }
+        }
         if let hit = resolved {
             store.address = hit.endpoint
             store.endpoints = PocketNet.cachedRoutes(
@@ -449,11 +619,11 @@ nonisolated final class SyncCoordinator: Sendable {
             }
             return hit
         }
-        throw PeerError(kind: .network, message: "无法连接到已配对电脑，请确认电脑端已开启同步且在同一网络。")
+        throw PeerError(kind: .network, message: "无法连接组内设备，请确认对方已开启同步且在同一网络。")
     }
 
     func verifyAndSaveEndpoint(_ endpoint: String) async throws -> HelloResult {
-        guard let creds = store.credentials() else { throw PocketError("尚未配对电脑") }
+        guard let creds = store.credentials() else { throw PocketError("尚未加入设备组") }
         let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard PocketNet.parseEndpoint(trimmed) != nil else { throw PocketError("请输入有效的 IP:端口 地址") }
         let res = try await hello(endpoint: trimmed, fingerprint: creds.fingerprint, bearer: creds.bearer)
@@ -470,9 +640,9 @@ nonisolated final class SyncCoordinator: Sendable {
     }
 
     func request(route: String, body: JSON = [:], endpoint: String? = nil, fastConnect: Bool = false) async throws -> JSON {
-        guard let creds = store.credentials() else { throw PocketError("尚未配对电脑") }
+        guard let creds = store.credentials() else { throw PocketError("尚未加入设备组") }
         let target = endpoint ?? store.address
-        guard !target.isEmpty else { throw PocketError("尚未配对电脑") }
+        guard !target.isEmpty else { throw PocketError("尚未加入设备组") }
         return try await client.post(
             endpoint: target, fingerprint: creds.fingerprint, bearer: creds.bearer,
             route: route, body: body, fastConnect: fastConnect)
@@ -498,7 +668,7 @@ nonisolated final class SyncCoordinator: Sendable {
         let sortedCats = categories.sorted()
         guard !sortedCats.isEmpty else { return (0, 0) }
         guard let creds = store.credentials(), !store.address.isEmpty else {
-            throw PocketError("尚未配对电脑")
+            throw PocketError("尚未加入设备组")
         }
         let endpoint = store.address
         let baselineKey = "packages." + sortedCats.joined(separator: ".")

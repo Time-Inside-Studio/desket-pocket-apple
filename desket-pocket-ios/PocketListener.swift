@@ -4,213 +4,334 @@ import Network
 import Observation
 import Security
 
-// Security.framework keeps the private P-256 key in the application keychain.
-// The certificate is used only with the fingerprint in a one-time invitation.
-private enum ListenerIdentity {
-    private static let label = "desket.pocket.listener.v1"
-    private static func element(_ tag: UInt8, _ value: Data) -> Data {
-        let size = value.count
-        let length: [UInt8]
-        if size < 128 { length = [UInt8(size)] }
-        else if size < 256 { length = [0x81, UInt8(size)] }
-        else { length = [0x82, UInt8(size >> 8), UInt8(size & 255)] }
-        return Data([tag] + length) + value
-    }
-
-    private static func issue() throws {
-        let privateAttrs: JSON = [kSecAttrIsPermanent as String: true,
-                                  kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-                                  kSecAttrApplicationTag as String: Data(label.utf8)]
-        let attrs: JSON = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-                           kSecAttrKeySizeInBits as String: 256, kSecPrivateKeyAttrs as String: privateAttrs]
-        var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &error),
-              let publicKey = SecKeyCopyPublicKey(key),
-              let raw = SecKeyCopyExternalRepresentation(publicKey, &error) as Data? else {
-            throw PocketError("创建设备密钥失败")
-        }
-        let algorithm = element(0x30, Data([6, 8, 42, 134, 72, 206, 61, 4, 3, 2])) // ecdsa-with-SHA256
-        let commonName = Data([6, 3, 85, 4, 3]) + element(12, Data("Desket Pocket".utf8))
-        let name = element(0x30, element(0x31, element(0x30, commonName)))
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(secondsFromGMT: 0)
-        format.dateFormat = "yyMMddHHmmss'Z'"
-        func time(_ seconds: TimeInterval) -> Data {
-            element(23, Data(format.string(from: Date(timeIntervalSinceNow: seconds)).utf8))
-        }
-        let validity = element(0x30, time(-86400) + time(5 * 365 * 86400))
-        let ec = element(0x30, Data([6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3, 1, 7]))
-        let publicInfo = element(0x30, ec + element(3, Data([0]) + raw))
-        let serial = element(2, Data([1]) + Data(SHA256.hash(data: raw).prefix(15)))
-        let body = element(0x30, serial + algorithm + name + validity + name + publicInfo)
-        guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, body as CFData, &error) as Data? else {
-            throw PocketError("设备证书签名失败")
-        }
-        let der = element(0x30, body + algorithm + element(3, Data([0]) + signature))
-        guard let certificate = SecCertificateCreateWithData(nil, der as CFData) else { throw PocketError("设备证书无效") }
-        let record: JSON = [kSecClass as String: kSecClassCertificate, kSecValueRef as String: certificate,
-                            kSecAttrLabel as String: label]
-        guard SecItemAdd(record as CFDictionary, nil) == errSecSuccess else { throw PocketError("保存设备证书失败") }
-    }
-
-    static func load() throws -> (sec_identity_t, String) {
-        let query: JSON = [kSecClass as String: kSecClassIdentity, kSecAttrLabel as String: label,
-                           kSecReturnRef as String: true]
-        var found: CFTypeRef?
-        var status = SecItemCopyMatching(query as CFDictionary, &found)
-        if status == errSecItemNotFound {
-            try issue()
-            status = SecItemCopyMatching(query as CFDictionary, &found)
-        }
-        guard status == errSecSuccess, let found, CFGetTypeID(found) == SecIdentityGetTypeID() else {
-            throw PocketError("读取设备身份失败")
-        }
-        let identity = found as! SecIdentity
-        var cert: SecCertificate?
-        guard SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert,
-              let tls = sec_identity_create(identity) else { throw PocketError("读取设备证书失败") }
-        let digest = SHA256.hash(data: SecCertificateCopyData(cert) as Data)
-        return (tls, urlToken(Data(digest)))
-    }
-}
-
-private func urlToken(_ bytes: Data) -> String {
-    bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-        .replacingOccurrences(of: "=", with: "")
-}
-
 @Observable final class PocketListener {
+    private let browser = GroupBrowser()
+    private let group = PocketGroup.shared
+    private var challenges: [String: (nonce: String, until: Date)] = [:]
     private let storeKey = "pocket.listener.v1"
     private var trusted: [String: String] = UserDefaults.standard.dictionary(forKey: "pocket.listener.v1") as? [String: String] ?? [:]
-    var devices: [String] { trusted.keys.sorted() }
-    private var selected = ""
+    var devices: [String] { trusted.keys.filter { !group.removed(group.link($0)) }.sorted() }
     private var allowed = Set<String>()
-    private var endpoint = ""
-    private var server: NWListener?
-    private var packages: ReceivingPackages?
+    private var servers: [String: NWListener] = [:]
+    private var hosts = [String]()
+    private(set) var endpoints = [String]()
+    private var manual = UserDefaults.standard.stringArray(forKey: "pocket.qr.hosts") ?? []
+    var selectedEndpoints: [String] {
+        let live = manual.filter(endpoints.contains)
+        return Array((live.isEmpty ? endpoints : live).prefix(4))
+    }
+    func choose(_ values: [String]) {
+        manual = values
+        UserDefaults.standard.set(values, forKey: "pocket.qr.hosts")
+        updateCode()
+    }
+    private func updateCode() {
+        if let suffix = invitation.firstIndex(of: "#") {
+            invitation = selectedEndpoints.joined(separator: ",") + String(invitation[suffix...])
+        }
+    }
+    private var packages: [String: ReceivingPackages] = [:]
+    private var fingerprint = ""
+    private var ready = false
+    private var inviting = false
+    private var expiry: Task<Void, Never>?
+    private var pendingOwner = ""
+    private var outcomes: [String: JSON] = [:]
     private var transfers = Set<ObjectIdentifier>()
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var watchers: [ObjectIdentifier: NWConnection] = [:]
+    private var wsPeers: [ObjectIdentifier: (connection: NWConnection, owner: String)] = [:]
+    private var wsBuffers: [ObjectIdentifier: Data] = [:]
+    private(set) var connectedDevices: Set<String> = []
     private var cursor = UUID().uuidString
     private weak var app: Pocket?
-    var active: Bool { server != nil }
+    var active: Bool { !servers.isEmpty }
     private var pending: JSON?
-    private var outcome: JSON?
+    private(set) var joined = ""
     private(set) var preview = ""
     private(set) var invitation = ""
     private(set) var status = ""
 
     func forget(_ id: String) {
-        if selected == id { stop() }
+        group.forget(group.link(id))
         trusted[id] = nil
         UserDefaults.standard.set(trusted, forKey: storeKey)
+        group.resetIfEmpty()
+        if let app { restart(app: app) }
     }
+
+    func restart(app: Pocket) {
+        stop()
+        if app.foreground && app.hasSyncGroup && app.sync.automatic && !app.sync.needsReview {
+            start(app: app)
+        }
+    }
+
+    func cancelInvitation() {
+        inviting = false
+        invitation = ""
+        expiry?.cancel()
+        expiry = nil
+        if devices.isEmpty && app?.sync.paired != true && active { stop() }
+    }
+
+    private func issueInvitation() {
+        guard inviting, ready else { return }
+        invitation = selectedEndpoints.joined(separator: ",") + "#" + fingerprint + "." + urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(900)) } catch { return }
+            self?.cancelInvitation()
+            self?.status = "二维码已过期，请重新展码。"
+        }
+    }
+
     func stop() {
-        guard active else { return }
-        if let packages { Task { await packages.close() } }
-        packages = nil
+        inviting = false
+        ready = false
+        expiry?.cancel()
+        expiry = nil
+        for session in packages.values { Task { await session.close() } }
+        packages.removeAll()
         transfers.removeAll()
-        server?.cancel()
-        server = nil
+        servers.values.forEach { $0.cancel() }
+        servers.removeAll()
+        challenges.removeAll()
+        browser.stop()
+        group.endpoints = []
+        endpoints.removeAll()
         connections.values.forEach { $0.cancel() }
         connections.removeAll()
         watchers.removeAll()
-        selected = ""
+        wsPeers.removeAll()
+        wsBuffers.removeAll()
+        connectedDevices.removeAll()
+        pendingOwner = ""
         invitation = ""
         status = ""
         pending = nil
-        outcome = nil
+        outcomes.removeAll()
         preview = ""
         cursor = UUID().uuidString
-        if let app {
-            app.sync.receiving = false
-            if app.foreground {
-                app.sync.restartSchedulers(app: app)
-                app.sync.scheduleMutationSync(immediate: true, app: app)
-            }
-        }
     }
-    private func dispatch(_ route: String, body: JSON) throws -> JSON {
+    private func dispatch(_ route: String, body: JSON, owner: String) throws -> JSON {
+        guard devices.contains(owner) else { throw PocketError("设备已移出组") }
         let scope = body.object("scope")
         guard let app, app.foreground, allowed.contains(scope.string("kind")) else { throw PocketError("请核对授权范围") }
         if scope.string("kind") == "model" { return try app.sync.receiveModel(route, body: body, app: app) }
-        return try app.receivePeer(["route": route, "owner": selected, "body": body])
+        return try app.receivePeer(["route": route, "owner": owner, "body": body])
     }
     func decide(_ approve: Bool) {
         guard let request = pending else { return }
-        let accepted = approve && (try? dispatch("apply", body: request.object("body"))) != nil
-        outcome = ["id": request.string("id"), "state": accepted ? "applied" : "rejected"]
+        let accepted = approve && (try? dispatch("apply", body: request.object("body"), owner: pendingOwner)) != nil
+        outcomes[pendingOwner] = ["id": request.string("id"), "state": accepted ? "applied" : "rejected"]
         pending = nil
         preview = ""
         status = accepted ? "已接收变更" : "已保留本机内容"
-        if accepted { changed() }
+        if accepted { relay() }
     }
-    func changed() {
+    func changed(kind: String? = nil) {
         cursor = UUID().uuidString
-        for connection in Array(watchers.values) { send(connection, ["cursor": cursor]) }
+        var event: JSON = ["type": "change", "cursor": cursor]
+        if let kind, !kind.isEmpty { event["kind"] = kind }
+        for connection in Array(watchers.values) {
+            var poll: JSON = ["cursor": cursor]
+            if let kind, !kind.isEmpty { poll["kind"] = kind }
+            send(connection, poll)
+        }
+        if let payload = try? JSONSerialization.data(withJSONObject: event) {
+            for entry in Array(wsPeers.values) { sendWsFrame(entry.connection, opcode: 0x1, payload: payload) }
+        }
     }
-    func start(_ id: String?, scopes: Set<String>, app: Pocket) {
-        guard !active, app.foreground, !app.busy, !app.sync.running, !scopes.isEmpty else { return }
+    private func relay() {
+        changed()
+        if let app { app.sync.scheduleMutationSync(app: app) }
+    }
+    func networkChanged(app: Pocket) {
+        guard app.foreground, !app.sync.needsReview else { return }
+        if active, hosts == PocketNet.listenerAddresses() { return }
+        let show = inviting
+        if active { stop() }
+        if show || (app.sync.automatic && app.hasSyncGroup) { start(app: app, invite: show) }
+    }
+
+    func start(app: Pocket, invite: Bool = false) {
+        guard app.foreground, !app.sync.needsReview else { return }
+        if invite {
+            joined = ""
+            status = ""
+            inviting = true
+        }
+        if active {
+            if invite { issueInvitation() }
+            return
+        }
+        let savedPort = UserDefaults.standard.integer(forKey: "pocket.listener.port")
+        let port = !devices.isEmpty && PocketNet.isServicePort(savedPort) ? savedPort : PocketNet.servicePort
+        listen(app: app, port: port, retry: true)
+    }
+
+    private func listen(app: Pocket, port: Int, retry: Bool) {
+        allowed = app.sync.scopes.subtracting(["credentials"])
         do {
-            guard let ip = PocketNet.localAddresses().first(where: { $0.network == .lan && PocketNet.ipv4Bytes($0.ip) != nil })?.ip else {
-                throw PocketError("请先连接局域网")
+            hosts = PocketNet.listenerAddresses()
+            guard !hosts.isEmpty else {
+                throw PocketError("请先连接 Wi-Fi 或有线局域网，再展码。")
             }
-            let (identity, fingerprint) = try ListenerIdentity.load()
-            let tls = NWProtocolTLS.Options()
-            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
-            let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: UInt16(PocketNet.servicePort))!)
-            let listener = try NWListener(using: parameters)
-            packages = try ReceivingPackages(library: app.packageLibrary)
-            server = listener
+            let (identity, fingerprint, _, _) = try ListenerIdentity.load()
+            group.pin = fingerprint
             self.app = app
-            app.sync.receiving = true
-            app.sync.stopSchedulers()
-            app.sync.stopDiscovery()
-            selected = id ?? ""
-            allowed = scopes
-            endpoint = "\(ip):\(PocketNet.servicePort)"
-            listener.stateUpdateHandler = { [weak self, weak listener] state in
-                Task { @MainActor in
-                    guard let self, let listener, server === listener else { return }
-                    switch state {
-                    case .ready:
-                        status = "正在接收 · \(endpoint)"
-                        if id == nil {
-                            invitation = endpoint + "#" + fingerprint + "." + urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
-                            try? await Task.sleep(for: .seconds(900))
-                            if server === listener && !invitation.isEmpty { stop() }
+            self.fingerprint = fingerprint
+            status = ""
+            for ip in hosts {
+                try bind(ip, identity: identity, port: port, retry: retry)
+            }
+        } catch { stop(); status = error.localizedDescription }
+    }
+
+    private func bind(_ ip: String, identity: sec_identity_t, port: Int, retry: Bool) throws {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: UInt16(port))!)
+        let listener = try NWListener(using: parameters)
+        if ip == hosts.first, PocketNet.classify(ip) == .lan {
+            let salt = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16))
+            listener.service = NWListener.Service(name: PocketGroup.alias(fingerprint, salt), type: "_desket-sync._tcp")
+        }
+        servers[ip] = listener
+        let endpoint = PocketNet.formatEndpoint(host: ip, port: port)
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            Task { @MainActor [weak self, weak listener] in
+                guard let self, let listener, servers[ip] === listener else { return }
+                switch state {
+                case .ready:
+                    endpoints = hosts.map { PocketNet.formatEndpoint(host: $0, port: port) }.filter { $0 == endpoint || self.endpoints.contains($0) }
+                    group.endpoints = Array(endpoints.prefix(4))
+                    if let app, app.sync.automaticReady { app.sync.scheduleMutationSync(app: app) }
+                    if ready { updateCode(); return }
+                    ready = true
+                    browser.start { [weak self] in
+                        if let app = self?.app {
+                            Task { await app.sync.connectMeshIfNeeded(app: app) }
+                            if app.sync.automaticReady { app.sync.scheduleMutationSync(immediate: true, app: app) }
                         }
-                    case .failed(let error): stop(); status = error.localizedDescription
-                    default: break
                     }
+                    UserDefaults.standard.set(port, forKey: "pocket.listener.port")
+                    issueInvitation()
+                case .failed where servers.count > 1:
+                    servers[ip] = nil
+                    endpoints.removeAll { $0 == endpoint }
+                    group.endpoints = Array(endpoints.prefix(4))
+                    if endpoints.isEmpty { ready = false; invitation = "" } else { updateCode() }
+                case .failed(.posix(.EADDRINUSE)):
+                    let invite = inviting
+                    stop()
+                    if retry, let app = self.app, app.foreground {
+                        inviting = invite
+                        let next = port == PocketNet.servicePort ? PocketNet.alternatePort : PocketNet.servicePort
+                        listen(app: app, port: next, retry: false)
+                    } else { status = "同步端口被占用，请稍后重试。" }
+                case .failed(let error): stop(); status = error.localizedDescription
+                default: break
                 }
             }
-            listener.newConnectionHandler = { [weak self, weak listener] connection in
-                Task { @MainActor in
-                    guard let self, let listener, server === listener, connections.count < 8,
-                          case .hostPort(let host, _) = connection.endpoint,
-                          PocketNet.classify(String(String(describing: host).prefix { $0 != "%" })) == .lan else { connection.cancel(); return }
-                    let key = ObjectIdentifier(connection)
-                    connections[key] = connection
-                    connection.start(queue: .main)
-                    receive(connection, Data())
-                    try? await Task.sleep(for: .seconds(10))
-                    if transfers.contains(key) { try? await Task.sleep(for: .seconds(590)) }
-                    if connections[key] != nil && watchers[key] == nil { close(connection) }
-                }
+        }
+        listener.newConnectionHandler = { [weak self, weak listener] connection in
+            Task { @MainActor [weak self, weak listener] in
+                guard let self, let listener, servers[ip] === listener, connections.count < 24,
+                      case .hostPort(let host, _) = connection.endpoint,
+                      PocketNet.classify(String(String(describing: host).prefix { $0 != "%" })) == PocketNet.classify(ip) else { connection.cancel(); return }
+                let key = ObjectIdentifier(connection)
+                connections[key] = connection
+                connection.start(queue: .main)
+                receive(connection, Data())
+                try? await Task.sleep(for: .seconds(10))
+                if transfers.contains(key) { try? await Task.sleep(for: .seconds(590)) }
+                if connections[key] != nil && watchers[key] == nil && wsPeers[key] == nil { close(connection) }
             }
-            listener.start(queue: .main)
-        } catch { status = error.localizedDescription }
+        }
+        listener.start(queue: .main)
     }
 
     private func close(_ connection: NWConnection) {
         let key = ObjectIdentifier(connection)
         watchers[key] = nil
+        if wsPeers.removeValue(forKey: key) != nil {
+            wsBuffers[key] = nil
+            connectedDevices = Set(wsPeers.values.map(\.owner))
+        }
         transfers.remove(key)
         connections[key] = nil
         connection.cancel()
+    }
+    private func sendWsFrame(_ connection: NWConnection, opcode: UInt8, payload: Data) {
+        var frame = Data([0x80 | (opcode & 0x0f)])
+        if payload.count < 126 {
+            frame.append(UInt8(payload.count))
+        } else if payload.count < 65536 {
+            frame.append(126)
+            frame.append(UInt8((payload.count >> 8) & 0xff))
+            frame.append(UInt8(payload.count & 0xff))
+        } else { return }
+        frame.append(payload)
+        connection.send(content: frame, completion: .contentProcessed { _ in })
+    }
+    private func receiveWs(_ connection: NWConnection, owner: String) {
+        let key = ObjectIdentifier(connection)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, done, error in
+            Task { @MainActor [weak self] in
+                guard let self, self.wsPeers[key] != nil else { return }
+                guard let chunk, error == nil else { self.close(connection); return }
+                var buf = (self.wsBuffers[key] ?? Data()) + chunk
+                while buf.count >= 2 {
+                    let b0 = buf[buf.startIndex], b1 = buf[buf.startIndex + 1]
+                    let opcode = b0 & 0x0f
+                    let masked = (b1 & 0x80) != 0
+                    var len = Int(b1 & 0x7f)
+                    var offset = 2
+                    if len == 126 {
+                        guard buf.count >= 4 else { break }
+                        len = (Int(buf[buf.startIndex + 2]) << 8) | Int(buf[buf.startIndex + 3])
+                        offset = 4
+                    } else if len == 127 {
+                        self.close(connection); return
+                    }
+                    if len > 65536 { self.close(connection); return }
+                    let total = offset + (masked ? 4 : 0) + len
+                    guard buf.count >= total else { break }
+                    let maskKey = masked ? Array(buf[(buf.startIndex + offset)..<(buf.startIndex + offset + 4)]) : []
+                    offset += masked ? 4 : 0
+                    var payload = Data(buf[(buf.startIndex + offset)..<(buf.startIndex + offset + len)])
+                    if masked {
+                        for i in 0..<payload.count { payload[i] ^= maskKey[i & 3] }
+                    }
+                    buf.removeFirst(total)
+                    switch opcode {
+                    case 0x8:
+                        self.sendWsFrame(connection, opcode: 0x8, payload: Data())
+                        self.close(connection)
+                        return
+                    case 0x9:
+                        self.sendWsFrame(connection, opcode: 0xA, payload: payload)
+                    case 0xA:
+                        break
+                    case 0x1:
+                        if let obj = try? payload.object() {
+                            let kind = obj.string("type")
+                            if kind == "ping", let pong = try? JSONSerialization.data(withJSONObject: ["type": "pong"]) {
+                                self.sendWsFrame(connection, opcode: 0x1, payload: pong)
+                            } else if kind == "change" {
+                                self.relay()
+                            }
+                        }
+                    default: break
+                    }
+                }
+                self.wsBuffers[key] = buf
+                if done { self.close(connection) } else { self.receiveWs(connection, owner: owner) }
+            }
+        }
     }
     private func send(_ connection: NWConnection, _ body: JSON) {
         watchers[ObjectIdentifier(connection)] = nil
@@ -218,12 +339,12 @@ private func urlToken(_ bytes: Data) -> String {
         let code = body["error"] == nil ? "200 OK" : "400 Bad Request"
         let header = "HTTP/1.1 \(code)\r\nContent-Type: application/json\r\nContent-Length: \(bytes.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(header.utf8) + bytes, completion: .contentProcessed { [weak self] _ in
-            Task { @MainActor in self?.close(connection) }
+            Task { @MainActor [weak self] in self?.close(connection) }
         })
     }
     private func receive(_ connection: NWConnection, _ buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, done, error in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 guard let self, connections[ObjectIdentifier(connection)] != nil else { return }
                 guard let chunk, error == nil else { close(connection); return }
                 let data = buffer + chunk
@@ -247,19 +368,38 @@ private func urlToken(_ bytes: Data) -> String {
         guard path.count == 3, ["POST", "GET", "PUT"].contains(String(path[0])), path[1].hasPrefix("/desket/v1/"), path[2] == "HTTP/1.1" else { throw invalid }
         let route = String(path[1].dropFirst("/desket/v1/".count))
         var headers: [String: String] = [:]
+        let uniqueHeaders: Set<String> = ["authorization", "content-length", "content-type", "host", "sec-websocket-key"]
         for line in lines.dropFirst() {
             let parts = line.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2, headers[parts[0].lowercased()] == nil else { throw invalid }
-            headers[parts[0].lowercased()] = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            guard parts.count == 2 else { throw invalid }
+            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+            if uniqueHeaders.contains(key), headers[key] != nil { throw invalid }
+            headers[key] = String(parts[1]).trimmingCharacters(in: .whitespaces)
         }
         guard headers["origin"] == nil, headers["transfer-encoding"] == nil,
               let auth = headers["authorization"], auth.hasPrefix("Bearer "), auth.utf8.count == 50 else { throw invalid }
         let bearer = String(auth.dropFirst(7))
-        if route != "pair" {
-            guard !selected.isEmpty, trusted[selected] == urlToken(Data(SHA256.hash(data: Data(bearer.utf8)))) else { throw invalid }
+        let digest = urlToken(Data(SHA256.hash(data: Data(bearer.utf8))))
+        let owner = trusted.first(where: { $0.value == digest })?.key ?? ""
+        guard (!owner.isEmpty && !group.removed(group.link(owner))) ||
+            (["pair", "challenge", "member"].contains(route) && path[0] == "POST") else { throw invalid }
+        if path[0] == "GET" && route == "ws" {
+            guard !owner.isEmpty, let wsKey = headers["sec-websocket-key"] else { throw invalid }
+            let accept = Data(Insecure.SHA1.hash(data: Data((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+            let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+            let key = ObjectIdentifier(connection)
+            wsPeers[key] = (connection, owner)
+            wsBuffers[key] = Data(data[end.upperBound...])
+            connectedDevices = Set(wsPeers.values.map(\.owner))
+            connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] err in
+                Task { @MainActor [weak self] in
+                    if err != nil { self?.close(connection) } else { self?.receiveWs(connection, owner: owner) }
+                }
+            })
+            return true
         }
         if path[0] != "POST" {
-            guard route.hasPrefix("resources/file?id="), let packages else { throw invalid }
+            guard route.hasPrefix("resources/file?id="), let packages = packages[owner] else { throw invalid }
             let key = ObjectIdentifier(connection)
             transfers.insert(key)
             let id = String(route.dropFirst("resources/file?id=".count))
@@ -272,40 +412,76 @@ private func urlToken(_ bytes: Data) -> String {
             }
             return true
         }
-        guard headers["content-type"] == "application/json", let size = Int(headers["content-length"] ?? ""),
+        let contentType = headers["content-type"]?.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        guard contentType == "application/json", let size = Int(headers["content-length"] ?? ""),
               (2...2097152).contains(size) else { throw invalid }
         if data.count < end.upperBound + size { return false }
         guard data.count == end.upperBound + size else { throw invalid }
         let body = try Data(data[end.upperBound...]).object()
+        if route == "challenge" {
+            guard group.known(bearer) else { throw invalid }
+            let nonce = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
+            challenges[bearer] = (nonce, Date().addingTimeInterval(30))
+            send(connection, ["nonce": nonce])
+            return true
+        }
+        if route == "member" {
+            guard let challenge = challenges.removeValue(forKey: bearer), challenge.until >= Date(),
+                group.verify(bearer, nonce: challenge.nonce, body: body) else { throw invalid }
+            let member = devices.first { group.link($0) == bearer } ?? "Desket · " + String(bearer.prefix(8))
+            let secret = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
+            trusted[member] = urlToken(Data(SHA256.hash(data: Data(secret.utf8))))
+            group.link(member, bearer)
+            UserDefaults.standard.set(trusted, forKey: storeKey)
+            changed()
+            send(connection, ["token": secret])
+            return true
+        }
         if route == "pair" {
-            guard !invitation.isEmpty, invitation.hasSuffix("." + bearer) else { throw invalid }
+            guard inviting, !invitation.isEmpty, invitation.hasSuffix("." + bearer) else { throw invalid }
             let secret = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
             let platform = body.string("platform")
             let label = ["PC", "Android", "iOS"].contains(platform) ? platform : "Pocket"
-            selected = label + " · " + String(UUID().uuidString.prefix(8))
-            trusted[selected] = urlToken(Data(SHA256.hash(data: Data(secret.utf8))))
+            let member = label + " · " + String(UUID().uuidString.prefix(8))
+            try group.receive(body.object("mesh"), owner: member, joining: true)
+            trusted[member] = urlToken(Data(SHA256.hash(data: Data(secret.utf8))))
             UserDefaults.standard.set(trusted, forKey: storeKey)
+            inviting = false
+            expiry?.cancel()
             invitation = ""
-            status = "已连接 " + selected
-            send(connection, ["token": secret, "addresses": [endpoint]])
+            joined = member
+            status = member + " 已加入设备组"
+            changed()
+            if let app { app.sync.restartSchedulers(app: app) }
+            send(connection, ["token": secret, "addresses": endpoints, "mesh": group.packet()])
             return true
         }
         switch route {
         case "resources":
-            guard let packages else { throw invalid }
+            guard let app, !allowed.isDisjoint(with: ["characters", "collections"]) else { throw invalid }
+            if packages[owner] == nil { packages[owner] = try ReceivingPackages(library: app.packageLibrary) }
+            guard let packages = packages[owner] else { throw invalid }
             let key = ObjectIdentifier(connection)
             transfers.insert(key)
             Task {
                 guard connections[key] != nil else { return }
                 do {
                     let response = try await packages.request(body, allowed: allowed)
-                    if response.number("added") > 0 { app?.reloadPackagesFromDisk() }
+                    if response.number("added") > 0 { app.reloadPackagesFromDisk(); relay() }
                     send(connection, response)
                 } catch { send(connection, ["error": error.localizedDescription]) }
             }
         case "hello":
-            var hello: JSON = ["platform": "iOS", "addresses": [endpoint], "scopes": Array(allowed), "automatic": true,
-                               "needsReview": false, "cursor": cursor, "capabilities": ["turns", "careSnapshot", "careAction"]]
+            let updated = try group.receive(body.object("mesh"), owner: owner, established: true)
+            if updated { relay() }
+            if let app, app.sync.automatic, !app.sync.needsReview,
+               updated || group.hasUnlinkedPeers(app.sync.coordinator.store) {
+                Task { await app.sync.connectMeshIfNeeded(app: app) }
+            }
+            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(allowed), "automatic": true, "group": true,
+                               "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "careSnapshot", "careAction"]]
+            hello["otherMembers"] = max(0, devices.count - 1) + (app?.sync.devices.count ?? 0)
             if let current = app?.current { hello["activeCharacter"] = ["id": current.identity, "version": current.version] }
             send(connection, hello)
         case "groups":
@@ -322,6 +498,7 @@ private func urlToken(_ bytes: Data) -> String {
                 guard SyncProtocol.isSyncableGroupRecord(row), !row.string("id").isEmpty else { throw invalid }
                 let count = app.groups.records.count
                 try app.groups.importSynced(row)
+                if app.groups.records.count > count { relay() }
                 send(connection, ["added": app.groups.records.count > count])
             default: throw invalid
             }
@@ -338,20 +515,72 @@ private func urlToken(_ bytes: Data) -> String {
             let scope = body.object("scope")
             guard pending == nil, let kind = SyncScopeKind(rawValue: scope.string("kind")),
                   SyncScopeKind.threeWayScopes.contains(kind) else { throw invalid }
-            let previous = try dispatch("revision", body: ["scope": scope])
+            let previous = try dispatch("revision", body: ["scope": scope], owner: owner)
             guard previous.string("revision") == body.string("revision") else { throw PocketError("请重新核对本机内容") }
             let id = UUID().uuidString
+            pendingOwner = owner
             pending = ["id": id, "body": body]
-            preview = selected + " · " + kind.label + " " + scope.string("characterId") + "\n" + SyncProtocol.summary(kind: kind, value: body.object("value"))
+            preview = owner + " · " + kind.label + " " + scope.string("characterId") + "\n" + SyncProtocol.summary(kind: kind, value: body.object("value"))
             send(connection, ["id": id])
         case "status", "cancel":
             let id = body.string("id")
-            if pending?.string("id") == id && route == "cancel" { decide(false) }
-            let state = pending?.string("id") == id ? "pending" : (outcome?.string("id") == id ? outcome?.string("state") : nil)
+            let waiting = pendingOwner == owner && pending?.string("id") == id
+            if waiting && route == "cancel" { decide(false) }
+            let outcome = outcomes[owner]
+            let state = waiting && pending != nil ? "pending" : (outcome?.string("id") == id ? outcome?.string("state") : nil)
             send(connection, ["state": state ?? "unknown"])
         default:
-            send(connection, try dispatch(route, body: body))
+            let result = try dispatch(route, body: body, owner: owner)
+            if route == "apply" || route == "care" || result.number("added") > 0 { relay() }
+            send(connection, result)
         }
         return true
+    }
+}
+
+// A service name is only a hint. The TLS layer still pins the full certificate.
+@MainActor private final class GroupBrowser: NSObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
+    private var browser: NetServiceBrowser?
+    private var resolving = [String: NetService]()
+    private var update: (() -> Void)?
+    func start(_ update: @escaping () -> Void) {
+        stop()
+        self.update = update
+        let browser = NetServiceBrowser()
+        self.browser = browser
+        browser.delegate = self
+        browser.searchForServices(ofType: "_desket-sync._tcp.", inDomain: "local.")
+    }
+    func stop() {
+        browser?.stop()
+        browser = nil
+        resolving.values.forEach { $0.stop() }
+        resolving.removeAll()
+        update = nil
+    }
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        guard self.browser === browser, resolving.count < 32, PocketGroup.shared.match(service.name) != nil else { return }
+        resolving[service.name] = service
+        service.delegate = self
+        service.resolve(withTimeout: 4)
+    }
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) { resolving[sender.name] = nil }
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        defer { resolving[sender.name] = nil }
+        guard resolving[sender.name] === sender, PocketNet.isServicePort(sender.port),
+              let member = PocketGroup.shared.match(sender.name) else { return }
+        let endpoints = (sender.addresses ?? []).compactMap { data -> String? in
+            data.withUnsafeBytes { buffer in
+                guard let address = buffer.bindMemory(to: sockaddr.self).first else { return nil }
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard address.sa_len <= data.count, let base = buffer.baseAddress,
+                      getnameinfo(base.assumingMemoryBound(to: sockaddr.self), socklen_t(address.sa_len), &host,
+                                  socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+                let ip = String(cString: host).components(separatedBy: "%").first ?? ""
+                guard PocketNet.classify(ip) == .lan else { return nil }
+                return PocketNet.formatEndpoint(host: ip, port: sender.port)
+            }
+        }
+        if PocketGroup.shared.discovered(member, routes: endpoints) { update?() }
     }
 }

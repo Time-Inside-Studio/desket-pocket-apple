@@ -100,7 +100,7 @@ import SwiftUI
                             handleMatched(code)
                         },
                         onUnrecognizedQR: {
-                            showTemporaryHint("未识别到 Desket 配对码，请扫描电脑端同步页")
+                            showTemporaryHint("未识别到 Desket 配对码，请扫描另一台设备上的二维码")
                         }
                     )
                     .ignoresSafeArea()
@@ -272,7 +272,7 @@ import SwiftUI
                 Spacer()
 
                 VStack(spacing: 2) {
-                    Text("扫码连接电脑")
+                    Text("扫码加入设备组")
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(.white)
                     Text("Desket Bound Code · 二维码")
@@ -318,7 +318,7 @@ import SwiftUI
                     if matched {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(matchedColor)
-                        Text("已识别配对码，正在连接电脑…")
+                        Text("已识别配对码，正在加入设备组…")
                             .foregroundStyle(.white)
                     } else if let hintMessage {
                         Image(systemName: "exclamationmark.circle.fill")
@@ -420,7 +420,7 @@ import SwiftUI
             fallbackContainer(
                 symbol: "camera.fill",
                 title: "需要相机权限",
-                description: "请在系统设置中允许 Desket Pocket 访问相机，以扫描电脑端的 Desket Bound Code 或兼容二维码。"
+                description: "请在系统设置中允许 Desket Pocket 访问相机，以扫描对方设备的 Desket Bound Code 或兼容二维码。"
             ) {
                 Button("前往系统设置") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -441,7 +441,7 @@ import SwiftUI
             fallbackContainer(
                 symbol: "video.slash.fill",
                 title: "当前设备无法使用后置相机",
-                description: "可以直接从电脑端「设备同步」复制邀请链接进行配对。"
+                description: "可以直接从对方设备「设备同步」复制邀请链接进行配对。"
             ) {
                 Button("粘贴配对邀请") { showManual = true }
                     .buttonStyle(.borderedProminent)
@@ -520,7 +520,7 @@ import SwiftUI
             return NavigationStack {
                 Form {
                     Section {
-                        SecureField("粘贴电脑端完整配对邀请", text: $manualInvite)
+                        SecureField("粘贴对方设备完整配对邀请", text: $manualInvite)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
 
@@ -537,10 +537,10 @@ import SwiftUI
                             Label("邀请格式有效，包含 \(parsed.endpoints.count) 个可用连接地址。", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                         } else if !trimmed.isEmpty {
-                            Label("格式不完整，请在电脑端「设备同步」重新复制完整邀请。", systemImage: "exclamationmark.triangle.fill")
+                            Label("格式不完整，请在对方设备「设备同步」重新复制完整邀请。", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                         } else {
-                            Text("在电脑端「设备同步」页面复制完整配对邀请并粘贴到此处。")
+                            Text("在对方设备「设备同步」页面复制完整配对邀请并粘贴到此处。")
                         }
                     }
                 }

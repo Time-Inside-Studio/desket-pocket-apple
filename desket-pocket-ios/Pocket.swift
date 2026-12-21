@@ -120,6 +120,29 @@ enum Page: String, Hashable, CaseIterable {
     let groups = GroupChats()
     let sync = SyncManager()
     let receiver = PocketListener()
+    var hasSyncGroup: Bool { sync.paired || !receiver.devices.isEmpty }
+    var uniqueIncomingDevices: [String] {
+        receiver.devices.filter { id in
+            let pin = PocketGroup.shared.link(id)
+            return pin.isEmpty || !sync.coordinator.store.contains(pin)
+        }
+    }
+    func isOutboundDeviceOnline(_ id: String) -> Bool {
+        if sync.memberOnline(id) { return true }
+        let fp = id == "peer" ? sync.coordinator.store.serverFingerprint : id
+        return !fp.isEmpty && receiver.connectedDevices.contains { PocketGroup.shared.link($0) == fp }
+    }
+    func isOutboundDeviceRealtime(_ id: String) -> Bool {
+        if sync.memberRealtime(id) { return true }
+        let fp = id == "peer" ? sync.coordinator.store.serverFingerprint : id
+        return !fp.isEmpty && receiver.connectedDevices.contains { PocketGroup.shared.link($0) == fp }
+    }
+    var syncTotalCount: Int { sync.devices.count + uniqueIncomingDevices.count }
+    var syncOnlineCount: Int {
+        sync.devices.filter { isOutboundDeviceOnline($0) }.count +
+        uniqueIncomingDevices.filter { receiver.connectedDevices.contains($0) }.count
+    }
+    var syncRealtime: Bool { sync.realtimeCount > 0 || !receiver.connectedDevices.isEmpty }
     let care = ProactiveCareScheduler()
     private let suggestionCache = SuggestionCache()
     private var suggestTask: Task<Void, Never>?
@@ -218,6 +241,7 @@ enum Page: String, Hashable, CaseIterable {
         #endif
         sync.startMonitoring(app: self)
         if !textOnly {
+            receiver.restart(app: self)
             NotificationCoordinator.shared.onOpenChat = { [weak self] in
                 guard let self else { return }
                 if self.current != nil { self.open(.stage, chat: true) } else { self.open(.home) }
@@ -313,6 +337,8 @@ enum Page: String, Hashable, CaseIterable {
             let reply = try tempCore.call("character.preferences", values)
             try save(reply, for: pack)
             inspectedView = reply.view
+            if receiver.active { receiver.changed() }
+            sync.scheduleMutationSync(immediate: true, app: self)
             return true
         } catch {
             failure = error.localizedDescription
@@ -356,6 +382,7 @@ enum Page: String, Hashable, CaseIterable {
         do {
             let pack = try packageLibrary.install(item)
             packages = try packageLibrary.installed()
+            if receiver.active { receiver.changed() }
             sync.scheduleMutationSync(immediate: true, app: self)
             if pack.isCollection {
                 reloadCollection()
@@ -505,6 +532,7 @@ enum Page: String, Hashable, CaseIterable {
             care.schedule(app: self)
             connected = true
             UserDefaults.standard.set(pack.id, forKey: "activePack")
+            if receiver.active { receiver.changed() }
             sync.scheduleMutationSync(immediate: true, app: self)
             if show { open(.stage) }
         } catch {
@@ -574,7 +602,7 @@ enum Page: String, Hashable, CaseIterable {
 
     @discardableResult func command(_ name: String, _ params: JSON = [:]) -> Bool {
         guard !busy, let core else { return false }
-        if name == "role.action", sync.automaticReady, sync.careActions, sync.scopes.contains("care"), let current,
+        if name == "role.action", sync.automaticReady, sync.careActions, sync.memberOnline(sync.selection), sync.scopes.contains("care"), let current,
            let local = syncRead(scope: SyncScopeRef(kind: .care, characterID: current.identity, version: current.version).json) {
             busy = true
             Task {
@@ -583,11 +611,14 @@ enum Page: String, Hashable, CaseIterable {
                     let result = try await sync.settleCare(pack: current, action: params.string("action"), local: local)
                     guard self.core === core else { return }
                     try publish(core.call(name, params.merging(result) { _, new in new }))
-                    if receiver.active { receiver.changed() }
+                    if receiver.active { receiver.changed(kind: "care") }
                     if result.string("settledRevision").isEmpty {
-                        sync.scheduleMutationSync(immediate: true, app: self)
+                        sync.scheduleMutationSync(immediate: true, kind: "care", app: self)
                     } else {
                         sync.rememberCare(pack: current, result: result)
+                        if sync.devices.count > 1 {
+                            sync.scheduleMutationSync(immediate: true, kind: "care", app: self)
+                        }
                     }
                 } catch { failure = error.localizedDescription }
             }
@@ -739,8 +770,13 @@ enum Page: String, Hashable, CaseIterable {
                     postChatHooks()
                 }
                 if Self.syncTriggeringCommands.contains(name) && (!textOnly || name == "chat.send") {
-                    if receiver.active { receiver.changed() }
-                    sync.scheduleMutationSync(immediate: name == "chat.send" || name == "role.action", app: self)
+                    let hintKind: String? = switch name {
+                    case "role.action": "care"
+                    case "wardrobe.confirm": "wardrobe"
+                    default: nil
+                    }
+                    if receiver.active { receiver.changed(kind: hintKind) }
+                    sync.scheduleMutationSync(immediate: name == "chat.send" || name == "role.action" || name == "wardrobe.confirm", kind: hintKind, app: self)
                 }
             }
             return true
@@ -998,6 +1034,7 @@ enum Page: String, Hashable, CaseIterable {
             #endif
         } else if !textOnly {
             care.schedule(app: self)
+            receiver.restart(app: self)
             sync.restartSchedulers(app: self)
             if sync.automaticReady {
                 Task { await sync.syncNow(manual: false, app: self) }

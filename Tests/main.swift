@@ -501,10 +501,18 @@ precondition(PocketNet.classify("fd7a:115c:a1e0::1") == .tailscale)
 precondition(PocketNet.classify("2408:8207::1") == .ipv6)
 precondition(PocketNet.sameIPv4Subnet("192.168.1.5", "192.168.1.99", prefixBits: 24))
 precondition(!PocketNet.sameIPv4Subnet("192.168.1.5", "192.168.2.5", prefixBits: 24))
+let cellularFirst = [("pdp_ip0", "10.83.105.7"), ("utun2", "10.8.0.1"), ("en0", "10.31.0.154")]
+precondition(PocketNet.listenerAddress(cellularFirst) == "10.31.0.154")
+precondition(PocketNet.listenerAddress(Array(cellularFirst.prefix(2))) == nil)
+precondition(PocketNet.listenerAddress([("en0", "fe80::1"), ("en4", "192.168.5.20")]) == "192.168.5.20")
+precondition(PocketNet.listenerAddress([("bridge100", "172.20.10.1")]) == "172.20.10.1")
+precondition(PocketNet.listenerAddresses(cellularFirst + [("en3", "192.168.2.1"), ("en0", "fd12::5")]) == ["10.31.0.154", "192.168.2.1", "fd12::5"])
 let orderedEps = PocketNet.orderPairingEndpoints(
     ["100.80.1.2:39761", "192.168.1.8:39761"],
     local: [("192.168.1.20", .lan, 24), ("100.80.1.9", .tailscale, 32)])
 precondition(orderedEps == ["192.168.1.8:39761", "100.80.1.2:39761"])
+let alternate = "192.168.1.8:\(PocketNet.alternatePort)"
+precondition(PocketNet.cachedRoutes(current: alternate, advertised: ["192.168.1.8:80"], previous: []) == [alternate])
 
 let h1 = SyncProtocol.canonicalHash(["b": 2, "a": 1])
 let h2 = SyncProtocol.canonicalHash(["a": 1, "b": 2])
@@ -518,12 +526,13 @@ precondition(SyncProtocol.retryDelay(failures: 1) == 5 && SyncProtocol.retryDela
 precondition(SyncProtocol.mergedMessageOrder(localIDs: ["a", "b"], remoteOrderedIDs: ["b", "c", "d"]) == ["a", "b", "c", "d"])
 
 // ZIP32 pack -> preview -> contentHash -> sha256File -> uninstall tombstone -> reinstall clear
-// Legacy credentials and a second device must keep independent preferences and checkpoints.
+// One group policy, with independent credentials and merge checkpoints for each member.
 do {
     let suite = "pocket.trust.test." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let peers = PeerStore(defaults: defaults, useKeychain: false)
+    precondition(peers.scopes == Set(SyncScopeKind.allCases.map(\.rawValue)) && peers.automatic && !peers.needsReview)
     peers.address = "192.168.1.1:39761"
     try peers.saveCredentials(fingerprint: "first", bearer: "one")
     peers.scopes = ["messages"]
@@ -531,16 +540,41 @@ do {
     let first = peers.selection
     try peers.add(fingerprint: "second", bearer: "two", endpoint: "192.168.1.2:39761")
     precondition(peers.devices.count == 2 && peers.credentials()?.bearer == "two")
-    precondition(peers.needsReview && peers.baseline(for: "chat") == nil)
+    precondition(!peers.needsReview && peers.scopes == ["messages"] && peers.baseline(for: "chat") == nil)
     peers.scopes = ["care"]
+    peers.automatic = false
     peers.setBaseline("second-revision", for: "chat")
     peers.select(first)
-    precondition(peers.credentials()?.bearer == "one" && peers.scopes == ["messages"])
+    precondition(peers.credentials()?.bearer == "one" && peers.scopes == ["care"] && !peers.automatic)
+    let second = peers.forMember("second")
+    precondition(second.credentials()?.bearer == "two" && second.baseline(for: "chat") == "second-revision")
+    precondition(peers.selection == first && second.scopes == peers.scopes)
     precondition(peers.baseline(for: "chat") == "first-revision")
     peers.clearAll()
     precondition(peers.devices == ["second"] && peers.scopes == ["care"])
     precondition(peers.baseline(for: "chat") == "second-revision" && peers.credentials()?.bearer == "two")
+    peers.clearAll()
+    let restored = PeerStore(defaults: defaults, useKeychain: false)
+    precondition(restored.devices.isEmpty && !restored.automatic && restored.scopes == ["care"])
+    restored.scopes = []
+    precondition(PeerStore(defaults: defaults, useKeychain: false).scopes.isEmpty)
 }
+do {
+    let suite = "pocket.migrate.test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(["a", "b"], forKey: "trusted.pocket.peer.")
+    defaults.set(["messages", "care"], forKey: "a.pocket.peer.scopes")
+    defaults.set(["care", "model"], forKey: "b.pocket.peer.scopes")
+    defaults.set(true, forKey: "a.pocket.peer.automatic")
+    let store = PeerStore(defaults: defaults, useKeychain: false)
+    precondition(store.needsReview && !store.automatic && store.scopes == ["care"])
+    store.needsReview = false
+    store.scopes = ["model"]
+    let restored = PeerStore(defaults: defaults, useKeychain: false)
+    precondition(!restored.needsReview && restored.scopes == ["model"])
+}
+print("PASS · shared device group options, legacy migration, isolated credentials and checkpoints")
 
 let packedURL = root.appendingPathComponent("repacked.petpkg")
 try PackageArchive.pack(folder: role.folder, to: packedURL)
@@ -630,3 +664,49 @@ do {
     precondition(manualPair.lightHex == "#0369A1" && manualPair.darkHex == "#FBBF24")
     print("PASS · ThemeAccentMath presets, counterpart derivation, and contrast")
 }
+
+let outfitBase = SyncProtocol.fieldHashes(["headwear": "", "pose": "sit"])
+let outfitA: JSON = ["headwear": "cap", "pose": "sit"]
+let outfitB: JSON = ["headwear": "", "pose": "stand"]
+let combined = SyncProtocol.merge(.wardrobe, outfitA, outfitB, previous: outfitBase, initial: false)!
+precondition(combined.string("headwear") == "cap" && combined.string("pose") == "stand")
+let autoCombined = SyncProtocol.merge(.wardrobe, outfitA, ["headwear": "hat", "pose": "stand"], previous: outfitBase, initial: false, localTime: 100, remoteTime: 200)!
+precondition(autoCombined.string("headwear") == "hat" && autoCombined.string("pose") == "stand")
+precondition(SyncProtocol.merge(.care, ["at": 10], ["at": 20], previous: nil, initial: true)?.number("at") == 20)
+let eventMerge = SyncProtocol.merge(.events, ["rows": [["id": "b"]]], ["rows": [["id": "a"], ["id": "c"]]],
+    previous: SyncProtocol.fieldHashes(["rows": [["id": "a"]]]), initial: false)
+precondition(eventMerge?.rows("rows").map { $0.string("id") } == ["b", "c"])
+print("PASS · merge concurrent fields and rows, preserve deletions and auto-resolve conflicts")
+
+let groupSuite = "desket.test." + UUID().uuidString
+let groupPrefs = UserDefaults(suiteName: groupSuite)!
+defer { groupPrefs.removePersistentDomain(forName: groupSuite) }
+let testGroup = PocketGroup(defaults: groupPrefs)
+let pins = [1, 2, 3].map { urlToken(Data(repeating: UInt8($0), count: 32)) }
+testGroup.pin = pins[0]
+let intro: JSON = ["self": pins[1], "id": "", "endpoints": ["192.168.1.12:39761"],
+                   "peers": [["pin": pins[2], "endpoints": ["192.168.1.13:39761"]]]]
+try testGroup.receive(intro, owner: "B", joining: true)
+precondition(testGroup.id == pins[0] && testGroup.known(pins[1]) && !testGroup.known(pins[2]))
+try testGroup.receive(intro, owner: "B")
+precondition(testGroup.known(pins[2]))
+let hint = PocketGroup.alias(pins[2], "12345678abcdabcd")
+precondition(testGroup.match(hint) == pins[2])
+testGroup.forget(pins[2])
+try testGroup.receive(intro, owner: "B")
+precondition(!testGroup.known(pins[2]) && testGroup.match(hint) == nil)
+print("PASS · member discovery respects enrollment and revocation")
+
+let proofData = try Data(contentsOf: URL(fileURLWithPath: "Tests/group-proof.json")).object()
+let proofTarget = proofData.string("target"), proofCaller = proofData.string("caller")
+let proofSuite = "desket.proof." + UUID().uuidString
+let proofPrefs = UserDefaults(suiteName: proofSuite)!
+defer { proofPrefs.removePersistentDomain(forName: proofSuite) }
+let proofGroup = PocketGroup(defaults: proofPrefs)
+proofGroup.pin = proofTarget
+try proofGroup.receive(["self": proofCaller, "endpoints": []], owner: "test", joining: true)
+precondition(proofGroup.verify(proofCaller, nonce: proofData.string("nonce"), body: proofData))
+precondition(!proofGroup.verify(proofCaller, nonce: "wrong", body: proofData))
+proofGroup.forget(proofCaller)
+precondition(!proofGroup.verify(proofCaller, nonce: proofData.string("nonce"), body: proofData))
+print("PASS · desktop group signature interoperability and revocation")

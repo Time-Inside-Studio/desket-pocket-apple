@@ -22,6 +22,8 @@ nonisolated struct DiscoveredPeer: Identifiable, Equatable, Sendable {
 
 nonisolated enum PocketNet {
     static let servicePort = 39761
+    static let alternatePort = 39763
+    static func isServicePort(_ port: Int) -> Bool { port == servicePort || port == alternatePort }
     static let discoveryPort: UInt16 = 39762
 
     static func parseEndpoint(_ raw: String) -> (host: String, port: Int)? {
@@ -98,9 +100,29 @@ nonisolated enum PocketNet {
         return (va & mask) == (vb & mask)
     }
 
+    // A cellular or VPN interface can have an RFC 1918 address too. Only publish
+    // Wi-Fi, Ethernet or a personal hotspot bridge as the local listener.
+    static func listenerAddresses(_ links: [(name: String, ip: String)]) -> [String] {
+        var seen = Set<String>()
+        func rank(_ name: String, _ ip: String) -> Int {
+            let physical = name == "en0" ? 0 : name.hasPrefix("en") ? 1 : 2
+            return (ipv4Bytes(ip) == nil ? 4 : 0) + (classify(ip) == .tailscale ? 3 : physical)
+        }
+        return links.filter { name, ip in
+            let lan = classify(ip) == .lan && (name.hasPrefix("en") || name.hasPrefix("bridge"))
+            return (lan || (name.hasPrefix("utun") && classify(ip) == .tailscale)) && seen.insert(ip).inserted
+        }.sorted { rank($0.name, $0.ip) < rank($1.name, $1.ip) }.map(\.ip)
+    }
+    static func listenerAddress(_ links: [(name: String, ip: String)]) -> String? { listenerAddresses(links).first }
+    static func listenerAddresses() -> [String] { listenerAddresses(localInterfaces().map { ($0.name, $0.ip) }) }
+
     /// Enumerates routable local IPv4/IPv6 addresses (LAN, Tailscale, Global IPv6).
     static func localAddresses() -> [(ip: String, network: SyncNetwork, prefix: Int)] {
-        var result: [(String, SyncNetwork, Int)] = []
+        localInterfaces().map { ($0.ip, $0.network, $0.prefix) }
+    }
+
+    private static func localInterfaces() -> [(name: String, ip: String, network: SyncNetwork, prefix: Int)] {
+        var result: [(String, String, SyncNetwork, Int)] = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
         defer { freeifaddrs(ifaddr) }
@@ -126,7 +148,7 @@ nonisolated enum PocketNet {
                 let sin = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
                 prefix = UInt32(bigEndian: sin.sin_addr.s_addr).nonzeroBitCount
             }
-            result.append((ip, net, prefix))
+            result.append((String(cString: cur.pointee.ifa_name), ip, net, prefix))
         }
         return result
     }
@@ -169,11 +191,11 @@ nonisolated enum PocketNet {
         current: String, advertised: [String], previous: [String], allowLoopback: Bool = false
     ) -> [String] {
         let fresh = ([current] + advertised).filter { ep in
-            guard let p = parseEndpoint(ep), p.port == servicePort || allowLoopback else { return false }
+            guard let p = parseEndpoint(ep), isServicePort(p.port) || allowLoopback else { return false }
             return classify(p.host, allowLoopback: allowLoopback) != nil
         }
         let all = fresh + previous.filter { ep in
-            guard let p = parseEndpoint(ep), p.port == servicePort || allowLoopback else { return false }
+            guard let p = parseEndpoint(ep), isServicePort(p.port) || allowLoopback else { return false }
             return classify(p.host, allowLoopback: allowLoopback) != nil
         }
         func firstMatching(_ predicate: (String, SyncNetwork) -> Bool) -> String? {
@@ -208,11 +230,12 @@ nonisolated final class PeerStore: @unchecked Sendable {
     private let root: String
     private var selectionKey: String { "selection." + root }
     private var devicesKey: String { "trusted." + root }
-    var selection: String { defaults.string(forKey: selectionKey) ?? "peer" }
+    private let member: String?
+    var selection: String { member ?? defaults.string(forKey: selectionKey) ?? "peer" }
     private func namespace(_ id: String) -> String { id == "peer" ? root : id + "." + root }
     private var prefix: String { namespace(selection) }
     var devices: [String] {
-        defaults.stringArray(forKey: devicesKey) ?? (address.isEmpty ? [] : ["peer"])
+        (defaults.stringArray(forKey: devicesKey) ?? (address.isEmpty ? [] : ["peer"])).filter { !PocketGroup.shared.removed($0) }
     }
     func contains(_ fingerprint: String) -> Bool {
         devices.contains(fingerprint) || (devices.contains("peer") && defaults.string(forKey: root + "fingerprint") == fingerprint)
@@ -223,20 +246,26 @@ nonisolated final class PeerStore: @unchecked Sendable {
         let fingerprint = defaults.string(forKey: key + "fingerprint") ?? id
         return endpoint + " · " + String(fingerprint.prefix(6))
     }
+    // Background exchanges must never change the device targeted by manual actions.
+    func forMember(_ id: String) -> PeerStore {
+        let store = PeerStore(defaults: defaults, prefix: root, keychainService: keychainService,
+                              useKeychain: useKeychain, member: id)
+        if !useKeychain { store.memoryCreds = memoryCreds }
+        return store
+    }
     func select(_ id: String) {
         guard devices.contains(id) else { return }
         defaults.set(id, forKey: selectionKey)
     }
-    func add(fingerprint: String, bearer: String, endpoint: String) throws {
+    func add(fingerprint: String, bearer: String, endpoint: String, selectNew: Bool = true) throws {
         let known = devices
-        guard !contains(fingerprint) else { throw PocketError("此设备已配对，请从列表选择") }
+        guard !contains(fingerprint) else { throw PocketError("此设备已在组内，请从列表选择") }
         try writeCredentials(fingerprint: fingerprint, bearer: bearer, account: fingerprint)
         let key = namespace(fingerprint)
         defaults.set(fingerprint, forKey: key + "fingerprint")
         defaults.set(endpoint, forKey: key + "address")
-        defaults.set(true, forKey: key + "needsReview")
         defaults.set(known + [fingerprint], forKey: devicesKey)
-        defaults.set(fingerprint, forKey: selectionKey)
+        if selectNew || known.isEmpty { defaults.set(fingerprint, forKey: selectionKey) }
     }
     private let keychainService: String
     private let useKeychain: Bool
@@ -244,12 +273,14 @@ nonisolated final class PeerStore: @unchecked Sendable {
 
     init(
         defaults: UserDefaults = .standard, prefix: String = "pocket.peer.",
-        keychainService: String = "desket.pocket.pairing", useKeychain: Bool = true
+        keychainService: String = "desket.pocket.pairing", useKeychain: Bool = true, member: String? = nil
     ) {
+        self.member = member
         self.defaults = defaults
         self.root = prefix
         self.keychainService = keychainService
         self.useKeychain = useKeychain
+        if member == nil { migrateOptions() }
     }
 
     private var secQuery: JSON {
@@ -265,22 +296,37 @@ nonisolated final class PeerStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: prefix + "address") }
     }
 
+    // Outside the legacy peer namespace so removing the last device keeps group preferences.
+    private var groupKey: String { "group." + root }
     var scopes: Set<String> {
         get {
-            if let arr = defaults.stringArray(forKey: prefix + "scopes") { return Set(arr) }
-            return ["preferences", "worldbook", "model"]
+            if let saved = defaults.stringArray(forKey: groupKey + "scopes") {
+                return SyncScopeKind.defaults.intersection(saved)
+            }
+            return SyncScopeKind.defaults
         }
-        set { defaults.set(Array(newValue).sorted(), forKey: prefix + "scopes") }
+        set { defaults.set(Array(newValue.intersection(SyncScopeKind.defaults)).sorted(), forKey: groupKey + "scopes") }
     }
 
     var automatic: Bool {
-        get { defaults.object(forKey: prefix + "automatic") as? Bool ?? false }
-        set { defaults.set(newValue, forKey: prefix + "automatic") }
+        get { defaults.object(forKey: groupKey + "automatic") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: groupKey + "automatic") }
     }
 
     var needsReview: Bool {
-        get { defaults.bool(forKey: prefix + "needsReview") }
-        set { defaults.set(newValue, forKey: prefix + "needsReview") }
+        get { defaults.bool(forKey: groupKey + "needsReview") }
+        set { defaults.set(newValue, forKey: groupKey + "needsReview") }
+    }
+
+    private func migrateOptions() {
+        guard defaults.object(forKey: groupKey + "scopes") == nil else { return }
+        let legacy = devices.map(namespace)
+        let received = !(defaults.dictionary(forKey: "pocket.listener.v1") ?? [:]).isEmpty
+        // Never silently extend an older device's authorization when combining preferences.
+        let ranges = legacy.map { Set(defaults.stringArray(forKey: $0 + "scopes") ?? ["preferences", "worldbook", "model"]) }
+        automatic = legacy.allSatisfy { defaults.bool(forKey: $0 + "automatic") }
+        needsReview = received || legacy.count > 1 || legacy.contains { defaults.bool(forKey: $0 + "needsReview") }
+        scopes = ranges.reduce(SyncScopeKind.defaults) { $0.intersection($1) }
     }
 
     var endpoints: [String] {
@@ -324,6 +370,7 @@ nonisolated final class PeerStore: @unchecked Sendable {
 
     func credentials() -> (fingerprint: String, bearer: String)? {
         if !useKeychain { return memoryCreds[selection] }
+        guard !PocketGroup.shared.removed(serverFingerprint) else { return nil }
         var lookup = secQuery
         lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
@@ -367,7 +414,10 @@ nonisolated final class PeerStore: @unchecked Sendable {
     var isPaired: Bool { !address.isEmpty && credentials() != nil }
 
     func baseline(for key: String) -> String? { defaults.string(forKey: prefix + "base." + key) }
-    func setBaseline(_ value: String?, for key: String) {
+    func fields(for key: String) -> [String: String]? { defaults.dictionary(forKey: prefix + "fields." + key) as? [String: String] }
+    func setBaseline(_ value: String?, for key: String, snapshot: JSON? = nil) {
+        setRemoteRevision(nil, for: key)
+        defaults.set(snapshot.flatMap(SyncProtocol.fieldHashes), forKey: prefix + "fields." + key)
         if let value { defaults.set(value, forKey: prefix + "base." + key) }
         else { defaults.removeObject(forKey: prefix + "base." + key) }
     }
@@ -388,6 +438,72 @@ nonisolated final class PeerStore: @unchecked Sendable {
         defaults.set(remaining, forKey: devicesKey)
         defaults.set(remaining.first ?? "peer", forKey: selectionKey)
     }
+}
+
+/// Verifies a leaf certificate whose 256-bit SHA-256 fingerprint has already matched the pin.
+/// Prefers SecTrustEvaluateWithError, with a DER validity-window fallback for AndroidKeyStore
+/// self-signed certs (which may carry long validity windows or non-standard KeyMint self-signatures).
+nonisolated private func verifyPinnedLeafTrust(_ trust: SecTrust, leaf: SecCertificate, der: Data) -> Bool {
+    SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
+    SecTrustSetAnchorCertificatesOnly(trust, true)
+    SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
+    var cfError: CFError?
+    if SecTrustEvaluateWithError(trust, &cfError) { return true }
+    return verifyDERValidityWindow(der)
+}
+
+nonisolated private func verifyDERValidityWindow(_ der: Data) -> Bool {
+    let bytes = Array(der)
+    func readTLV(_ idx: Int) -> (tag: UInt8, valueStart: Int, valueEnd: Int, next: Int)? {
+        guard idx < bytes.count else { return nil }
+        let tag = bytes[idx]
+        var pos = idx + 1
+        guard pos < bytes.count else { return nil }
+        let firstLen = bytes[pos]
+        pos += 1
+        let length: Int
+        if firstLen < 0x80 {
+            length = Int(firstLen)
+        } else {
+            let count = Int(firstLen & 0x7f)
+            guard count >= 1, count <= 4, pos + count <= bytes.count else { return nil }
+            var acc = 0
+            for _ in 0..<count { acc = (acc << 8) | Int(bytes[pos]); pos += 1 }
+            length = acc
+        }
+        guard pos + length <= bytes.count else { return nil }
+        return (tag, pos, pos + length, pos + length)
+    }
+    func parseASN1Time(_ tag: UInt8, _ start: Int, _ end: Int) -> Date? {
+        guard let str = String(bytes: bytes[start..<end], encoding: .ascii) else { return nil }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        if tag == 0x17 { // UTCTime YYMMDDHHMMSSZ
+            fmt.dateFormat = "yyMMddHHmmss'Z'"
+        } else if tag == 0x18 { // GeneralizedTime YYYYMMDDHHMMSSZ
+            fmt.dateFormat = "yyyyMMddHHmmss'Z'"
+        } else {
+            return nil
+        }
+        return fmt.date(from: str)
+    }
+    // Certificate ::= SEQUENCE { tbsCertificate SEQUENCE { [0] version?, serial, sigAlg, issuer, validity SEQUENCE { notBefore, notAfter }, ... } }
+    guard let certSeq = readTLV(0), certSeq.tag == 0x30,
+          let tbs = readTLV(certSeq.valueStart), tbs.tag == 0x30 else { return false }
+    var cursor = tbs.valueStart
+    if let first = readTLV(cursor), first.tag == 0xA0 { cursor = first.next } // optional version [0]
+    guard let serial = readTLV(cursor),
+          let sigAlg = readTLV(serial.next),
+          let issuer = readTLV(sigAlg.next),
+          let validity = readTLV(issuer.next), validity.tag == 0x30,
+          let notBeforeTLV = readTLV(validity.valueStart),
+          let notAfterTLV = readTLV(notBeforeTLV.next),
+          let notBefore = parseASN1Time(notBeforeTLV.tag, notBeforeTLV.valueStart, notBeforeTLV.valueEnd),
+          let notAfter = parseASN1Time(notAfterTLV.tag, notAfterTLV.valueStart, notAfterTLV.valueEnd)
+    else { return false }
+    let now = Date()
+    return now >= notBefore && now <= notAfter
 }
 
 /// Custom URLSessionDelegate enforcing leaf certificate validity + constant-time SHA-256 fingerprint pinning
@@ -420,14 +536,7 @@ nonisolated final class PinnedTLSDelegate: NSObject, URLSessionDelegate, URLSess
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        // Check leaf certificate validity window (notBefore <= now <= notAfter) via SecTrustSetAnchorCertificates
-        SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
-        SecTrustSetAnchorCertificatesOnly(trust, true)
-        var cfError: CFError?
-        // Note: self-signed desktop cert has CN="Desket Pocket" without SAN for arbitrary LAN IPs,
-        // so use basic X.509 policy (validates signature & validity dates) after pinning leaf SHA-256.
-        SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
-        guard SecTrustEvaluateWithError(trust, &cfError) else {
+        guard verifyPinnedLeafTrust(trust, leaf: leaf, der: der) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
@@ -528,6 +637,91 @@ nonisolated struct PocketPeerClient: Sendable {
             throw PeerError(kind: isAuthError ? .forbidden : .protocolError, message: bodyError)
         }
         return result
+    }
+
+    final class LiveSocket: @unchecked Sendable {
+        private let session: URLSession
+        private let task: URLSessionWebSocketTask
+        init(session: URLSession, task: URLSessionWebSocketTask) {
+            self.session = session
+            self.task = task
+        }
+        func send(_ payload: JSON) {
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let text = String(data: data, encoding: .utf8) else { return }
+            task.send(.string(text)) { _ in }
+        }
+        func close() {
+            task.cancel(with: .normalClosure, reason: nil)
+            session.invalidateAndCancel()
+        }
+    }
+
+    func watchSocket(
+        endpoint: String,
+        fingerprint: String,
+        bearer: String,
+        onOpen: @escaping @Sendable (LiveSocket) -> Void,
+        onEvent: @escaping @Sendable (JSON) -> Void,
+        onClose: @escaping @Sendable () -> Void
+    ) async throws {
+        guard let parsed = PocketNet.parseEndpoint(endpoint),
+            PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
+            let url = URL(string: "wss://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/ws")
+        else { throw PeerError(kind: .protocolError, message: "无效的实时连接地址") }
+
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+
+        let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let wsTask = session.webSocketTask(with: request)
+        let live = LiveSocket(session: session, task: wsTask)
+        wsTask.resume()
+
+        // Confirm upgrade via initial ping before declaring live
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            wsTask.sendPing { error in
+                if let error { cont.resume(throwing: error) } else { cont.resume() }
+            }
+        }
+        onOpen(live)
+
+        let pingTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(25))
+                guard !Task.isCancelled else { return }
+                wsTask.sendPing { error in
+                    if error != nil { live.close() }
+                }
+            }
+        }
+        defer {
+            pingTask.cancel()
+            live.close()
+            onClose()
+        }
+
+        while !Task.isCancelled {
+            let message = try await wsTask.receive()
+            let text: String?
+            switch message {
+            case .string(let s): text = s
+            case .data(let d): text = String(data: d, encoding: .utf8)
+            @unknown default: text = nil
+            }
+            if let text, let data = text.data(using: .utf8), let obj = try? data.object() {
+                let kind = obj.string("type")
+                if kind == "ping" {
+                    live.send(["type": "pong"])
+                } else if kind != "pong" {
+                    onEvent(obj)
+                }
+            }
+        }
     }
 
     static func sha256File(_ url: URL) throws -> String {
@@ -886,11 +1080,7 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
-        SecTrustSetAnchorCertificatesOnly(trust, true)
-        var cfError: CFError?
-        SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
-        guard SecTrustEvaluateWithError(trust, &cfError) else {
+        guard verifyPinnedLeafTrust(trust, leaf: leaf, der: der) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }

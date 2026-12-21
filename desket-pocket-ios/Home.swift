@@ -29,7 +29,7 @@ struct StartPrompt: View {
                         .font(.title2.bold())
                     Text(
                         first
-                            ? "导入 .petpkg 角色包，或扫码连接电脑同步已有角色，随时在手机上聊天、互动与换装。"
+                            ? "导入 .petpkg 角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装。"
                             : "从角色库选择伙伴，继续上次的陪伴与对话。"
                     )
                     .font(.subheadline)
@@ -66,7 +66,7 @@ struct StartPrompt: View {
                         Button {
                             app.open(.sync)
                         } label: {
-                            Label("扫码连接电脑同步角色", systemImage: "laptopcomputer.and.iphone")
+                            Label("连接设备同步角色", systemImage: "laptopcomputer.and.iphone")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -186,6 +186,10 @@ struct Home: View {
                     .padding(.vertical, 10)
                 }
 
+                if app.hasSyncGroup {
+                    syncStatusBanner
+                }
+
                 Section("快捷陪伴") {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                         quickCard(title: "衣柜试穿", subtitle: "搭配与表情", symbol: Page.wardrobe.symbol, tint: .pink) {
@@ -227,15 +231,7 @@ struct Home: View {
                         HStack {
                             Label(Page.sync.rawValue, systemImage: Page.sync.symbol)
                             Spacer()
-                            Text(
-                                !app.sync.paired
-                                    ? "未配对"
-                                    : (app.sync.conflicts.isEmpty ? "已配对" : "\(app.sync.conflicts.count) 项冲突")
-                            )
-                            .font(.caption)
-                            .foregroundStyle(
-                                !app.sync.paired
-                                    ? Color.secondary : (app.sync.conflicts.isEmpty ? Color.green : Color.orange))
+                            syncStatusBadge
                         }
                     }
                     links([.model, .resources, .usage])
@@ -248,6 +244,60 @@ struct Home: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             StartPrompt()
+        }
+    }
+
+    private var syncStatusBanner: some View {
+        Section {
+            NavigationLink(value: Page.sync) {
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(syncDotColor)
+                        .frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("设备组 · \(app.syncOnlineCount)/\(max(1, app.syncTotalCount)) 台在线")
+                            .font(.subheadline.weight(.semibold))
+                        Text(
+                            app.sync.running
+                                ? "正在同步设备组数据…"
+                                : (app.syncRealtime
+                                    ? "实时长连接已建立，修改自动合并"
+                                    : (app.sync.lastSync.isEmpty ? "点击查看设备组与同步设置" : app.sync.lastSync))
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    Spacer()
+                    syncStatusBadge
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private var syncDotColor: Color {
+        if app.sync.pendingID != nil || app.sync.needsReview { return .orange }
+        if app.sync.running { return .blue }
+        if app.syncRealtime || app.syncOnlineCount > 0 { return .green }
+        return .secondary.opacity(0.45)
+    }
+
+    @ViewBuilder private var syncStatusBadge: some View {
+        if !app.hasSyncGroup {
+            Text("未配置").font(.caption).foregroundStyle(.secondary)
+        } else if app.sync.pendingID != nil || app.sync.needsReview {
+            Text("待确认").font(.caption.weight(.medium)).foregroundStyle(.orange)
+        } else if app.sync.running {
+            Text("同步中…").font(.caption.weight(.medium)).foregroundStyle(.blue)
+        } else if app.syncRealtime {
+            Text("实时在线").font(.caption.weight(.medium)).foregroundStyle(.green)
+        } else if app.syncOnlineCount > 0 {
+            Text("\(app.syncOnlineCount) 台在线").font(.caption.weight(.medium)).foregroundStyle(.green)
+        } else if !app.sync.automatic {
+            Text("已暂停").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("等待上线").font(.caption).foregroundStyle(.secondary)
         }
     }
 

@@ -8,18 +8,30 @@ import SwiftUI
 #endif
 
 @Observable final class SyncManager {
-    let coordinator = SyncCoordinator()
+    let coordinator: SyncCoordinator
+    private var members: [String: SyncManager] = [:]
+    var running = false
+
     private let discovery = PocketDiscovery()
     private var pathMonitor: NWPathMonitor?
     private var watchTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var periodicTask: Task<Void, Never>?
+    private var meshTask: Task<Void, Never>?
     private var networkDebounce: Task<Void, Never>?
     private var activeCursor = ""
     private var changeHint: (cursor: String, kind: String)?
+    private var localDirtyKind: String?
+    private var dirtyAll = false
+    private var supportsWs = false
+    private var watchedEndpoint = ""
+    private var liveSocket: PocketPeerClient.LiveSocket?
+    var wsConnected = false
+    var remotePlatform = ""
     private var turnsEnabled = false
     private(set) var careActions = false
     private var watchFailures = 0
+    private var lastFailedAt: Date?
     @ObservationIgnored private var syncLiveShown = false
 
     var devices: [String] = []
@@ -30,22 +42,56 @@ import SwiftUI
     var automatic = false
     var scopes: Set<String> = SyncScopeKind.defaults
     var lastNetwork = ""
+
     var lastSync = ""
     var message = ""
-    var running = false
     var conflicts: Set<SyncScopeKind> = []
     var preview: SyncPreview?
     var pendingID: String?
     var pendingScope: SyncScopeRef?
     var pendingSentHash: String?
-    var discoveredPeers: [DiscoveredPeer] = []
     var syncAttempts = 0
     var syncFailures = 0
 
-    var receiving = false
-    var automaticReady: Bool { paired && automatic && !needsReview && !receiving }
+    var automaticReady: Bool { paired && automatic && !needsReview && !scopes.isEmpty }
 
-    init() {
+    func conflicts(for id: String) -> Set<SyncScopeKind> {
+        id == selection ? conflicts : members[id]?.conflicts ?? []
+    }
+
+    func memberDetail(_ id: String) -> String {
+        guard let member = id == selection ? self : members[id] else { return "" }
+        if member.wsConnected { return "实时在线" }
+        if !member.activeCursor.isEmpty { return "在线" }
+        return member.lastSync
+    }
+
+    func memberOnline(_ id: String) -> Bool {
+        guard let member = id == selection ? self : members[id] else { return false }
+        return member.wsConnected || !member.activeCursor.isEmpty
+    }
+
+    func memberRealtime(_ id: String) -> Bool {
+        guard let member = id == selection ? self : members[id] else { return false }
+        return member.wsConnected
+    }
+
+    func memberPlatform(_ id: String) -> String {
+        guard let member = id == selection ? self : members[id] else { return "" }
+        return member.remotePlatform
+    }
+
+    var onlineCount: Int { devices.filter { memberOnline($0) }.count }
+    var realtimeCount: Int { devices.filter { memberRealtime($0) }.count }
+
+    func notifyLiveChange(kind: String? = nil) {
+        let payload: JSON = kind.map { ["type": "change", "kind": $0] } ?? ["type": "change"]
+        liveSocket?.send(payload)
+        for member in members.values { member.liveSocket?.send(payload) }
+    }
+
+    init(coordinator: SyncCoordinator = SyncCoordinator()) {
+        self.coordinator = coordinator
         let store = coordinator.store
         devices = store.devices
         selection = store.selection
@@ -59,6 +105,7 @@ import SwiftUI
 
     func reloadFromStore() {
         let store = coordinator.store
+        if !store.devices.contains(store.selection), let next = store.devices.first { store.select(next) }
         paired = store.isPaired
         devices = store.devices
         selection = store.selection
@@ -86,26 +133,15 @@ import SwiftUI
         lastSync = store.lastSyncSummary
     }
 
-    func startDiscovery() {
-        discovery.start { [weak self] peers in
-            Task { @MainActor in
-                self?.discoveredPeers = peers
-            }
-        }
-    }
-
-    func stopDiscovery() {
-        discovery.stop()
-        discoveredPeers = []
-    }
-
     func startMonitoring(app: Pocket) {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self, weak app] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in
-                guard let self, let app, self.automaticReady else { return }
+                guard let self, let app, app.foreground else { return }
+                app.receiver.networkChanged(app: app)
+                guard self.automaticReady else { return }
                 self.networkDebounce?.cancel()
                 self.networkDebounce = Task {
                     try? await Task.sleep(for: .seconds(3))
@@ -120,16 +156,37 @@ import SwiftUI
     }
 
     func stopSchedulers() {
+        networkDebounce?.cancel()
+        networkDebounce = nil
+        for member in members.values { member.stopSchedulers() }
+        members.removeAll()
+        liveSocket?.close()
+        liveSocket = nil
+        wsConnected = false
+        watchedEndpoint = ""
         watchTask?.cancel()
         watchTask = nil
         debounceTask?.cancel()
         debounceTask = nil
         periodicTask?.cancel()
         periodicTask = nil
+        meshTask?.cancel()
+        meshTask = nil
     }
 
     func restartSchedulers(app: Pocket) {
         stopSchedulers()
+        if automatic && !needsReview && app.hasSyncGroup {
+            meshTask = Task { [weak self, weak app] in
+                while !Task.isCancelled {
+                    guard let self, let app, app.foreground, self.automatic, !self.needsReview else { return }
+                    if PocketGroup.shared.hasUnlinkedPeers(self.coordinator.store) {
+                        await self.connectMeshIfNeeded(app: app)
+                    }
+                    try? await Task.sleep(for: .seconds(8))
+                }
+            }
+        }
         guard automaticReady else { return }
         periodicTask = Task { [weak self, weak app] in
             while !Task.isCancelled {
@@ -141,29 +198,117 @@ import SwiftUI
         startChangeWatcher(app: app)
     }
 
-    func scheduleMutationSync(immediate: Bool = false, app: Pocket) {
+    func connectMeshIfNeeded(app: Pocket) async {
+        guard app.foreground, automatic, !needsReview, !app.busy else { return }
+        guard PocketGroup.shared.hasUnlinkedPeers(coordinator.store) else { return }
+        let connected = await PocketGroup.shared.connect(coordinator) { [weak app] err in
+            Task { @MainActor [weak app] in app?.recordIssue("mesh.connect", error: err) }
+        }
+        if connected {
+            reloadFromStore()
+            restartSchedulers(app: app)
+            scheduleMutationSync(immediate: true, app: app)
+        }
+    }
+
+    func scheduleMutationSync(immediate: Bool = false, kind: String? = nil, app: Pocket) {
+        if let kind, !dirtyAll {
+            if localDirtyKind == nil || localDirtyKind == kind {
+                localDirtyKind = kind
+            } else {
+                dirtyAll = true
+                localDirtyKind = nil
+            }
+        } else {
+            dirtyAll = true
+            localDirtyKind = nil
+        }
+        notifyLiveChange(kind: kind)
         guard automaticReady, preview == nil, pendingID == nil else { return }
         debounceTask?.cancel()
         debounceTask = Task { [weak self, weak app] in
             if !immediate {
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .milliseconds(150))
             }
             guard let self, let app else { return }
             while !Task.isCancelled && (self.running || app.busy) {
-                try? await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled else { return }
+            self.debounceTask = nil
             await self.syncNow(manual: false, app: app)
         }
     }
 
     private func startChangeWatcher(app: Pocket) {
+        let useWs = supportsWs
+        let currentEndpoint = coordinator.store.address
+        // Keep an already healthy live WebSocket open across syncs instead of tearing it down every exchange.
+        if useWs && wsConnected && liveSocket != nil && watchTask != nil && !(watchTask?.isCancelled ?? true) && watchedEndpoint == currentEndpoint {
+            return
+        }
         watchTask?.cancel()
-        guard automaticReady, !activeCursor.isEmpty else { return }
+        liveSocket?.close()
+        liveSocket = nil
+        wsConnected = false
+        watchedEndpoint = ""
+        guard app.foreground, automaticReady, !activeCursor.isEmpty else { return }
         let cursor = activeCursor
+        watchedEndpoint = currentEndpoint
         watchTask = Task { [weak self, weak app] in
             while !Task.isCancelled {
-                guard let self, let app, self.automaticReady else { return }
+                guard let self, let app, app.foreground, self.automaticReady else { return }
+                if useWs, let creds = self.coordinator.store.credentials(), !self.coordinator.store.address.isEmpty {
+                    let endpoint = self.coordinator.store.address
+                    self.watchedEndpoint = endpoint
+                    do {
+                        try await self.coordinator.client.watchSocket(
+                            endpoint: endpoint,
+                            fingerprint: creds.fingerprint,
+                            bearer: creds.bearer,
+                            onOpen: { [weak self] sock in
+                                Task { @MainActor [weak self] in
+                                    self?.liveSocket = sock
+                                    self?.wsConnected = true
+                                    self?.watchFailures = 0
+                                }
+                            },
+                            onEvent: { [weak self, weak app] event in
+                                Task { @MainActor [weak self, weak app] in
+                                    guard let self, let app else { return }
+                                    if event.string("type") == "change" {
+                                        let next = event.string("cursor")
+                                        let kind = event.string("kind")
+                                        if !next.isEmpty {
+                                            self.changeHint = self.changeHint == nil && !self.running ? (next, kind) : (next, "")
+                                            self.activeCursor = next
+                                        }
+                                        app.sync.scheduleMutationSync(immediate: true, kind: kind.isEmpty ? nil : kind, app: app)
+                                    }
+                                }
+                            },
+                            onClose: { [weak self] in
+                                Task { @MainActor [weak self] in
+                                    self?.liveSocket = nil
+                                    self?.wsConnected = false
+                                    self?.activeCursor = ""
+                                }
+                            }
+                        )
+                        if Task.isCancelled { return }
+                        try? await Task.sleep(for: .seconds(2))
+                        continue
+                    } catch {
+                        if Task.isCancelled { return }
+                        self.wsConnected = false
+                        self.liveSocket = nil
+                        self.activeCursor = ""
+                        self.watchFailures = min(10, self.watchFailures + 1)
+                        let delay = SyncProtocol.retryDelay(failures: self.watchFailures)
+                        try? await Task.sleep(for: .seconds(max(3, delay)))
+                        continue
+                    }
+                }
                 let startedAt = ContinuousClock.now
                 do {
                     let resp = try await self.coordinator.request(
@@ -172,7 +317,6 @@ import SwiftUI
                     guard !Task.isCancelled else { return }
                     let next = resp.string("cursor")
                     if next.isEmpty {
-                        // Guard against tight polling if desktop returns an empty/unexpected cursor
                         self.watchFailures = min(10, self.watchFailures + 1)
                         let delay = SyncProtocol.retryDelay(failures: self.watchFailures)
                         try? await Task.sleep(for: .seconds(max(5, delay)))
@@ -182,11 +326,10 @@ import SwiftUI
                     if next != self.activeCursor {
                         self.changeHint = self.changeHint == nil && !self.running ? (next, resp.string("kind")) : (next, "")
                         self.activeCursor = next
-                        try? await Task.sleep(for: .milliseconds(150))
+                        try? await Task.sleep(for: .milliseconds(50))
                         guard !Task.isCancelled else { return }
-                        self.scheduleMutationSync(immediate: true, app: app)
+                        app.sync.scheduleMutationSync(immediate: true, app: app)
                     } else if ContinuousClock.now - startedAt < .seconds(2) {
-                        // Prevent hot spin if server returns unchanged cursor immediately
                         try? await Task.sleep(for: .seconds(5))
                     }
                 } catch let err as PeerError where err.kind == .forbidden {
@@ -228,8 +371,15 @@ import SwiftUI
     }
 
     private func resetDevice() {
+        liveSocket?.close()
+        liveSocket = nil
+        wsConnected = false
+        watchedEndpoint = ""
+        supportsWs = false
         activeCursor = ""
         changeHint = nil
+        localDirtyKind = nil
+        dirtyAll = false
         turnsEnabled = false
         careActions = false
         conflicts.removeAll()
@@ -247,8 +397,10 @@ import SwiftUI
         do {
             _ = try await coordinator.pair(invite: invite)
             reloadFromStore()
-            stopDiscovery()
-            message = "已连接对方设备，请核对同步范围后点「完成配对」。"
+            app.receiver.restart(app: app)
+            message = "已加入设备组"
+            restartSchedulers(app: app)
+            scheduleMutationSync(immediate: true, app: app)
             app.recordSyncSuccess()
         } catch {
             message = error.localizedDescription
@@ -257,38 +409,20 @@ import SwiftUI
         }
     }
 
-    func pair(address: String, fingerprint: String, pin: String, app: Pocket) async {
-        guard !running, !app.busy, pendingID == nil, preview == nil else { return }
-        stopSchedulers()
-        resetDevice()
-        running = true
-        message = "正在验证 8 位配对码…"
-        defer { running = false }
-        do {
-            _ = try await coordinator.pair(address: address, fingerprint: fingerprint, pin: pin)
-            reloadFromStore()
-            stopDiscovery()
-            message = "已连接对方设备，请核对同步范围后点「完成配对」。"
-            app.recordSyncSuccess()
-        } catch {
-            message = error.localizedDescription
-            restartSchedulers(app: app)
-            app.recordIssue("sync.pin", error: error)
-        }
-    }
-
-    func saveOptions(scopes newScopes: Set<String>, automatic newAuto: Bool, app: Pocket) {
+    func saveOptions(scopes newScopes: Set<String>, automatic newAuto: Bool, confirm: Bool = false, app: Pocket) {
         coordinator.store.scopes = newScopes
         coordinator.store.automatic = newAuto
-        coordinator.store.needsReview = false
+        if confirm { coordinator.store.needsReview = false }
         reloadFromStore()
-        message = "同步设置已保存。"
+        conflicts = conflicts.filter { newScopes.contains($0.rawValue) }
+        app.receiver.restart(app: app)
+        message = ""
         #if os(iOS)
             scheduleBackgroundRefresh()
         #endif
         restartSchedulers(app: app)
         if automaticReady {
-            Task { await syncNow(manual: false, app: app) }
+            scheduleMutationSync(app: app)
         }
     }
 
@@ -310,18 +444,24 @@ import SwiftUI
         }
     }
 
-    func forget(app: Pocket) {
-        guard !running, !app.busy else { return }
+    func forget(id: String? = nil, app: Pocket) {
+        guard !app.busy else { return }
+        if let id, id != selection {
+            coordinator.store.select(id)
+        }
         resetDevice()
         stopSchedulers()
+        PocketGroup.shared.forget(coordinator.store.serverFingerprint)
         coordinator.store.clearAll()
+        PocketGroup.shared.resetIfEmpty()
+        if app.receiver.active { app.receiver.changed() }
         activeCursor = ""
         conflicts.removeAll()
         preview = nil
         pendingID = nil
         pendingScope = nil
         pendingSentHash = nil
-        message = "已解除所选设备配对。"
+        message = "已将设备移出设备组。"
         #if os(iOS)
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgSyncIdentifier)
         #endif
@@ -333,11 +473,61 @@ import SwiftUI
     // MARK: - Full Bidirectional Sync
 
     func syncNow(manual: Bool, app: Pocket) async {
-        guard paired, !receiving, !running else { return }
+        guard !running, !needsReview, !scopes.isEmpty, pendingID == nil, preview == nil, !app.busy, manual || automatic else { return }
+        running = true
+        defer { running = false }
+        // Use separate credentials, cursors and merge baselines. Serialize writes to the local library.
+        let reportMeshError: @Sendable (Error) -> Void = { [weak app] err in
+            Task { @MainActor [weak app] in app?.recordIssue("mesh.connect", error: err) }
+        }
+        if automatic && devices.isEmpty { _ = await PocketGroup.shared.connect(coordinator, onError: reportMeshError) }
+        reloadFromStore()
+        // Sync currently online peers first so an offline peer (e.g. an exited PC) never delays live mobile sync.
+        let targets = devices.sorted { a, b in
+            let ao = memberOnline(a), bo = memberOnline(b)
+            if ao != bo { return ao }
+            return a == selection && b != selection
+        }
+        for id in Array(members.keys) where !targets.contains(id) { members.removeValue(forKey: id)?.stopSchedulers() }
+        let now = Date()
+        let hasOnlinePeer = targets.contains { memberOnline($0) }
+        let scopedKind = manual || dirtyAll ? nil : localDirtyKind
+        localDirtyKind = nil
+        dirtyAll = false
+        for id in targets {
+            guard app.foreground, !Task.isCancelled else { return }
+            let targetMember: SyncManager
+            if id == selection {
+                targetMember = self
+            } else {
+                let member = members[id] ?? SyncManager(coordinator: SyncCoordinator(store: coordinator.store.forMember(id)))
+                members[id] = member
+                member.reloadFromStore()
+                targetMember = member
+            }
+            if !manual && hasOnlinePeer && !memberOnline(id),
+               let failed = targetMember.lastFailedAt, now.timeIntervalSince(failed) < 15 {
+                continue
+            }
+            await targetMember.exchange(manual: manual, scopedKind: scopedKind, app: app)
+        }
+        if PocketGroup.shared.removed(coordinator.store.serverFingerprint) {
+            watchTask?.cancel()
+            resetDevice()
+            reloadFromStore()
+        }
+        if automatic, await PocketGroup.shared.connect(coordinator, onError: reportMeshError) {
+            reloadFromStore()
+            restartSchedulers(app: app)
+            scheduleMutationSync(immediate: true, app: app)
+        }
+    }
+
+    private func exchange(manual: Bool, scopedKind: String? = nil, app: Pocket) async {
+        guard paired else { return }
         if !manual && (needsReview || !automatic || preview != nil || pendingID != nil || app.busy) {
             return
         }
-        running = true
         syncAttempts += 1
         syncLiveShown = false
         let accentHex = app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex
@@ -364,7 +554,6 @@ import SwiftUI
             if manual { publishSyncLive(subtitle: "正在连接对方设备…", progress: nil) }
         #endif
         defer {
-            running = false
             coordinator.store.checkedAt = Date().timeIntervalSince1970
             #if os(iOS)
                 if manual { UIApplication.shared.isIdleTimerDisabled = prevIdleDisabled }
@@ -375,8 +564,9 @@ import SwiftUI
         do {
             var hello: SyncCoordinator.HelloResult
             do {
-                hello = try await coordinator.connect(discovered: discoveredPeers)
+                hello = try await coordinator.connect()
             } catch let err as PeerError where err.kind == .network {
+                if !PocketGroup.shared.id.isEmpty { throw err }
                 // Retry once after brief LAN discovery scan
                 discovery.start { _ in }
                 try? await Task.sleep(for: .milliseconds(2500))
@@ -387,7 +577,10 @@ import SwiftUI
             }
 
             reloadFromStore()
+            lastFailedAt = nil
             activeCursor = hello.cursor
+            supportsWs = hello.supportsWs
+            if !hello.platform.isEmpty { remotePlatform = hello.platform }
 
             if hello.desktopNeedsReview {
                 message = "请在对方设备确认同步范围后完成配对。"
@@ -401,8 +594,18 @@ import SwiftUI
             careActions = shared.contains("care") && hello.careActions && hello.desktopAutomatic
             turnsEnabled = shared.contains("messages") && hello.turns && hello.desktopAutomatic
             var effective = shared
-            if !manual, let hint = changeHint, hint.cursor == hello.cursor, ["messages", "care"].contains(hint.kind),
-               shared.contains(hint.kind), app.current != nil {
+            // A mobile member can share its library even before opening a matching character.
+            if hello.mobile && (app.current == nil || hello.characterID != app.current?.identity || hello.characterVersion != app.current?.version) {
+                effective.subtract(SyncScopeKind.characterThreeWayScopes.map(\.rawValue))
+                effective.remove("messages")
+                turnsEnabled = false
+                careActions = false
+            }
+            if !manual, let scopedKind, ["care", "wardrobe", "messages"].contains(scopedKind),
+               effective.contains(scopedKind), app.current != nil {
+                effective = [scopedKind]
+            } else if !manual, let hint = changeHint, hint.cursor == hello.cursor, ["messages", "care", "wardrobe"].contains(hint.kind),
+               effective.contains(hint.kind), app.current != nil {
                 effective = [hint.kind]
             }
             changeHint = nil
@@ -442,7 +645,7 @@ import SwiftUI
                 let dir = SyncProtocol.direction(kind: kind, localValue: localVal, remoteValue: remoteVal, baseline: baseline)
                 switch dir {
                 case .same:
-                    coordinator.store.setBaseline(localHash, for: key)
+                    coordinator.store.setBaseline(localHash, for: key, snapshot: localVal)
                     if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
                     newConflicts.remove(kind)
                 case .pull:
@@ -451,7 +654,7 @@ import SwiftUI
                     else { continue }
                     try applyLocalScope(ref, value: remoteVal, app: app)
                     let appliedHash = SyncProtocol.canonicalHash(readLocalScope(ref, app: app) ?? remoteVal)
-                    coordinator.store.setBaseline(appliedHash, for: key)
+                    coordinator.store.setBaseline(appliedHash, for: key, snapshot: readLocalScope(ref, app: app))
                     if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
                     newConflicts.remove(kind)
                     updatedCount += 1
@@ -467,12 +670,30 @@ import SwiftUI
                         "scope": ref.json, "revision": remoteRev, "value": localVal,
                     ])
                     if applyResp.string("state") == "applied" {
-                        coordinator.store.setBaseline(localHash, for: key)
+                        coordinator.store.setBaseline(localHash, for: key, snapshot: localVal)
                         newConflicts.remove(kind)
                         updatedCount += 1
                     }
                 case .conflict:
-                    newConflicts.insert(kind)
+                    guard hello.desktopAutomatic, let merged = SyncProtocol.merge(kind, localVal, remoteVal,
+                        previous: coordinator.store.fields(for: key), initial: baseline == nil,
+                        remoteTime: remoteResp.number("updatedAt")) else {
+                        continue
+                    }
+                    let hash = SyncProtocol.canonicalHash(merged)
+                    let unchanged = hash == SyncProtocol.canonicalHash(remoteVal)
+                    if !unchanged {
+                        let receipt = try await coordinator.request(route: "apply", body: [
+                            "scope": ref.json, "revision": remoteRev, "value": merged,
+                        ])
+                        guard receipt.string("state") == "applied" else { continue }
+                    }
+                    guard let current = readLocalScope(ref, app: app), SyncProtocol.canonicalHash(current) == localHash else { continue }
+                    if hash != localHash { try applyLocalScope(ref, value: merged, app: app) }
+                    coordinator.store.setBaseline(hash, for: key, snapshot: merged)
+                    if unchanged { coordinator.store.setRemoteRevision(remoteRev, for: key) }
+                    newConflicts.remove(kind)
+                    updatedCount += 1
                 }
             }
             conflicts = newConflicts
@@ -503,7 +724,7 @@ import SwiftUI
                     categories: pkgCats, library: app.packageLibrary, manual: manual
                 ) { [weak self] detail, ratio in
                     #if os(iOS)
-                        Task { @MainActor in
+                        Task { @MainActor [weak self] in
                             guard let self else { return }
                             self.syncLiveShown = true
                             app.external.startOrUpdateProgress(
@@ -529,6 +750,10 @@ import SwiftUI
                 if up > 0 { updatedCount += up }
             }
 
+            if updatedCount > 0 {
+                if app.receiver.active { app.receiver.changed() }
+                if devices.count > 1 { app.sync.scheduleMutationSync(app: app) }
+            }
             coordinator.store.failures = 0
             let timeStr = Date().formatted(date: .omitted, time: .shortened)
             let statusText: String
@@ -541,7 +766,7 @@ import SwiftUI
             }
             coordinator.store.lastSyncSummary = statusText
             lastSync = statusText
-            if manual { message = statusText }
+            message = manual ? statusText : ""
             #if os(iOS)
                 if syncLiveShown {
                     app.external.completeProgress(
@@ -564,6 +789,11 @@ import SwiftUI
             #if os(iOS)
                 if syncLiveShown { app.external.endProgress(kind: .sync) }
             #endif
+            liveSocket?.close()
+            liveSocket = nil
+            wsConnected = false
+            activeCursor = ""
+            lastFailedAt = Date()
             syncFailures += 1
             message = "对方设备已取消配对或授权失效，请重新配对。"
             app.recordIssue("sync.forbidden", error: err)
@@ -571,6 +801,11 @@ import SwiftUI
             #if os(iOS)
                 if syncLiveShown { app.external.endProgress(kind: .sync) }
             #endif
+            liveSocket?.close()
+            liveSocket = nil
+            wsConnected = false
+            activeCursor = ""
+            lastFailedAt = Date()
             syncFailures += 1
             coordinator.store.failures += 1
             if manual { message = error.localizedDescription }
@@ -581,7 +816,7 @@ import SwiftUI
     // MARK: - Manual Pull Preview / Apply / Push / Credentials
 
     func pullPreview(kind: SyncScopeKind, app: Pocket) async {
-        guard paired, !running else { return }
+        guard paired, !running, scopes.contains(kind.rawValue) else { return }
         guard let ref = makeScopeRef(kind: kind, app: app) else {
             message = "请先启动角色后再同步角色数据。"
             return
@@ -590,7 +825,7 @@ import SwiftUI
         running = true
         defer { running = false }
         do {
-            _ = try await coordinator.connect(discovered: discoveredPeers)
+            _ = try await coordinator.connect()
             let resp = try await coordinator.request(route: "read", body: ["scope": ref.json])
             let remoteVal = resp.object("value")
             let remoteRev = resp.string("revision")
@@ -642,7 +877,7 @@ import SwiftUI
     }
 
     func pushManual(kind: SyncScopeKind, app: Pocket) async {
-        guard paired, !running else { return }
+        guard paired, !running, scopes.contains(kind.rawValue) else { return }
         guard let ref = makeScopeRef(kind: kind, app: app) else {
             message = "请先启动角色后再发送到对方设备。"
             return
@@ -651,7 +886,7 @@ import SwiftUI
         running = true
         defer { running = false }
         do {
-            _ = try await coordinator.connect(discovered: discoveredPeers)
+            _ = try await coordinator.connect()
             let revResp = try await coordinator.request(route: "revision", body: ["scope": ref.json])
             let remoteRev = revResp.string("revision")
             let pushResp = try await coordinator.request(route: "push", body: [
@@ -670,7 +905,7 @@ import SwiftUI
     }
 
     func shareCredentials(apiKey: String, app: Pocket) async {
-        guard paired, !running else { return }
+        guard paired, !running, scopes.contains("credentials") else { return }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 4000, !trimmed.contains(where: { $0.isNewline }) else {
             message = "请输入有效的模型 API Key。"
@@ -686,7 +921,7 @@ import SwiftUI
             let saved = try app.service.saving(key: trimmed, clear: false)
             app.service = saved
             if app.current != nil { app.command("model.settings", saved.settings) }
-            _ = try await coordinator.connect(discovered: discoveredPeers)
+            _ = try await coordinator.connect()
             let resp = try await coordinator.request(route: "credentials", body: [
                 "baseUrl": saved.base, "apiKey": trimmed,
             ])

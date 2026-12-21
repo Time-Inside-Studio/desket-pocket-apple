@@ -295,8 +295,8 @@ struct FeedbackPage: View {
         case "耗电与动作":
             suggestion = "可在「设置 → 陪伴」将动画帧率调整为 15 帧以降低前台绘制功耗。"
         case "设备同步":
-            if !app.sync.paired {
-                suggestion = "在电脑打开「设备同步」，使用手机扫码或输入 8 位配对码连接。"
+            if !app.hasSyncGroup {
+                suggestion = "在组内设备打开「设备同步」并展码，使用这台手机扫码入组。"
             } else if !app.sync.conflicts.isEmpty {
                 suggestion = "在「设备同步」查看冲突项并选择保留手机或电脑的版本。"
             } else {
@@ -313,7 +313,7 @@ struct FeedbackPage: View {
             "角色：\(app.current == nil ? "待启动" : "运行中") · 已安装 \(app.characters.count) 个角色 / \(app.packages.filter(\.isCollection).count) 个集合",
             "在线对话：\(app.service.enabled ? "开启" : "关闭") · 流式：\(app.service.streaming ? "开启" : "关闭")",
             "迷你陪伴：\(miniEnabled ? (miniHidden ? "已隐藏" : "开启") : "关闭") · 小组件共享：\(widgetSharing ? "开启" : "关闭")",
-            "设备同步：\(app.sync.paired ? "已配对" : "待配对") · 冲突 \(app.sync.conflicts.count) 项 · 核对 \(app.sync.syncAttempts) 次（失败 \(app.sync.syncFailures) 次）",
+            "设备同步：\(app.hasSyncGroup ? "已加入设备组" : "未加入设备组") · 冲突 \(app.sync.conflicts.count) 项 · 核对 \(app.sync.syncAttempts) 次（失败 \(app.sync.syncFailures) 次）",
             "动画帧率：\(fps) FPS",
             "建议：\(suggestion)",
         ]
