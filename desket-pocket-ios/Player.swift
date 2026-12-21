@@ -1,7 +1,7 @@
 import ImageIO
 import SwiftUI
 
-final class Textures {
+nonisolated final class Textures: @unchecked Sendable {
     private let pack: ResourcePack
     private let assets: JSON
     private let cache = NSCache<NSString, CGImage>()
@@ -53,6 +53,8 @@ struct Portrait: View {
     let frame: JSON
     let textures: Textures
     var started: Date? = nil
+    var tracks: [TrackRuntimeEntry] = []
+    var rotationAngle: Double = 0
     var touch: ((CGPoint) -> Void)? = nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -68,7 +70,8 @@ struct Portrait: View {
                 let elapsed = started.map { max(0, tick.date.timeIntervalSince($0) * 1000) } ?? 0
                 let size = CGSize(width: max(1, frame.number("width")), height: max(1, frame.number("height")))
                 let layers = sample(elapsed)
-                let transform = layout(geo.size, size, elapsed, layers)
+                let trackSample = sampleTrackValues(at: tick.date)
+                let transform = layout(geo.size, size, elapsed, layers, track: trackSample)
                 Canvas { context, _ in
                     context.concatenate(transform)
                     for layer in layers {
@@ -81,34 +84,66 @@ struct Portrait: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { location in
+                    guard let touch else { return }
                     let p = location.applying(transform.inverted())
                     guard CGRect(origin: .zero, size: size).contains(p) else { return }
                     var alpha = 0.0
                     for layer in layers.reversed() {
                         alpha += (1 - alpha) * layer.alpha(at: p)
                         if alpha * 255 > 20 {
-                            touch?(CGPoint(x: p.x / size.width, y: p.y / size.height))
+                            touch(CGPoint(x: p.x / size.width, y: p.y / size.height))
                             break
                         }
                     }
                 }
             }
-        }.clipped()
+        }
+        .clipped()
     }
 
-    private func layout(_ canvas: CGSize, _ size: CGSize, _ ms: Double, _ layers: [PaintedLayer]) -> CGAffineTransform {
-        var scale = min(canvas.width / size.width, canvas.height / size.height) * 0.96
+    private func sampleTrackValues(at date: Date) -> TrackTransformSample {
+        guard !tracks.isEmpty else { return TrackTransformSample() }
+        var result = TrackTransformSample()
+        for entry in tracks {
+            let elapsed = max(0, date.timeIntervalSince(entry.startedAt) * 1000)
+            guard let val = entry.track.sample(elapsedMs: elapsed) else { continue }
+            switch entry.track.property {
+            case .x: result.x = val
+            case .y: result.y = val
+            case .scale: result.scale = max(0.1, val)
+            case .breath: result.breath = val
+            case .squashX: result.squashX = 1.0 - min(0.9, max(0.0, val))
+            case .squashY: result.squashY = 1.0 - min(0.9, max(0.0, val))
+            }
+        }
+        return result
+    }
+
+    private func layout(
+        _ canvas: CGSize, _ size: CGSize, _ ms: Double, _ layers: [PaintedLayer], track: TrackTransformSample
+    ) -> CGAffineTransform {
+        let radians = rotationAngle * .pi / 180
+        let cosA = abs(cos(radians))
+        let sinA = abs(sin(radians))
+        let effW = size.width * cosA + size.height * sinA
+        let effH = size.height * cosA + size.width * sinA
+        var scale = min(canvas.width / max(1, effW), canvas.height / max(1, effH)) * 0.96
         if limitScale && started != nil, let main = layers.max(by: { $0.image.height < $1.image.height }) {
             scale = min(scale, Double(main.image.height) / pixelScale / size.height)
         }
         let motion = frame.object("nativeAnimation")
         let bounce = motion.string("speechAnimation") == "bounce" && ms < 6000 ? -5 * abs(sin(ms / 150)) : 0
-        let breath = 1 + 0.0025 * sin(ms / (motion.flag("sleeping") ? 900 : 1300))
-        return CGAffineTransform(
-            translationX: canvas.width / 2, y: (canvas.height + size.height * scale) / 2 + bounce * scale
-        )
-        .scaledBy(x: frame.flag("mirror") ? -scale : scale, y: scale * breath)
-        .translatedBy(x: -size.width / 2, y: -size.height)
+        let baseBreath = 1 + 0.0025 * sin(ms / (motion.flag("sleeping") ? 900 : 1300))
+        let breath = track.breath ?? baseBreath
+        let sx = (frame.flag("mirror") ? -scale : scale) * track.scale * track.squashX
+        let sy = scale * track.scale * breath * track.squashY
+
+        var tx = CGAffineTransform(translationX: canvas.width / 2, y: canvas.height / 2)
+        if radians != 0 { tx = tx.rotated(by: radians) }
+        tx = tx.translatedBy(x: track.x * scale, y: (size.height * scale) / 2 + (bounce + track.y) * scale)
+        tx = tx.scaledBy(x: sx, y: sy)
+        tx = tx.translatedBy(x: -size.width / 2, y: -size.height)
+        return tx
     }
 
     private func indices(_ ms: Double) -> [Int] {

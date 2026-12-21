@@ -1,6 +1,7 @@
 #if os(iOS)
     import ActivityKit
     import SwiftUI
+    import UIKit
     import WidgetKit
 
     @Observable final class ExternalCompanion {
@@ -10,18 +11,77 @@
         @ObservationIgnored private var expiry: Task<Void, Never>?
         @ObservationIgnored private var cached: CompanionSnapshot?
         @ObservationIgnored private var cachedID: String?
+        @ObservationIgnored private var progressActivities: [CompanionProgressKind: Activity<CompanionProgress>] = [:]
+        @ObservationIgnored private var progressLastUpdate: [CompanionProgressKind: Date] = [:]
+        @ObservationIgnored private var progressDismissTasks: [CompanionProgressKind: Task<Void, Never>] = [:]
 
-        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool) throws {
+        @ObservationIgnored private var publishToken = 0
+
+        static func snippet(_ raw: String, limit: Int = 56) -> String {
+            let clean = raw.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard clean.count > limit else { return clean }
+            return String(clean.prefix(max(1, limit - 1))) + "…"
+        }
+
+        func prepareAvatarFile(for pack: ResourcePack?) -> String? {
+            guard let pack, let avatarURL = pack.avatar,
+                let dir = CompanionSnapshot.groupDirectory?.appendingPathComponent("live-avatars", isDirectory: true)
+            else { return nil }
+            let safeID = pack.id.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
+            let name = String(String.UnicodeScalarView(safeID).prefix(48)) + ".png"
+            let dest = dir.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: dest.path) { return name }
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if let cg = Textures.decode(avatarURL, maxSize: 192),
+                    let png = UIImage(cgImage: cg).pngData()
+                {
+                    try png.write(to: dest, options: .atomic)
+                    return name
+                }
+            } catch {
+                return nil
+            }
+            return nil
+        }
+
+        func beginBackgroundWork(_ name: String) -> UIBackgroundTaskIdentifier {
+            var id: UIBackgroundTaskIdentifier = .invalid
+            id = UIApplication.shared.beginBackgroundTask(withName: name) {
+                if id != .invalid {
+                    UIApplication.shared.endBackgroundTask(id)
+                    id = .invalid
+                }
+            }
+            return id
+        }
+
+        func endBackgroundWork(_ id: UIBackgroundTaskIdentifier) {
+            if id != .invalid {
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+
+        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool, onError: ((Error) -> Void)? = nil) {
+            publishToken += 1
+            let token = publishToken
             guard let file = CompanionSnapshot.file else {
-                if enabled { throw PocketError("无法访问小组件共享空间，请检查 App Group 签名。") }
+                if enabled { onError?(PocketError("无法访问小组件共享空间，请检查 App Group 签名。")) }
                 return
             }
             guard enabled, let pack else {
                 cached = nil
                 cachedID = nil
-                if FileManager.default.fileExists(atPath: file.path) {
-                    try FileManager.default.removeItem(at: file)
-                    WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
+                Task.detached(priority: .utility) {
+                    if FileManager.default.fileExists(atPath: file.path) {
+                        do {
+                            try FileManager.default.removeItem(at: file)
+                            WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
+                        } catch {
+                            await MainActor.run { onError?(error) }
+                        }
+                    }
                 }
                 return
             }
@@ -34,30 +94,126 @@
             {
                 return
             }
-            let avatar =
-                samePack
-                ? cached?.avatar
-                : pack.avatar.flatMap { url in
-                    Textures.decode(url, maxSize: 192).flatMap { UIImage(cgImage: $0).pngData() }
+            let existingAvatar = samePack ? cached?.avatar : nil
+            let packID = pack.id
+            let packName = String(pack.name.prefix(40))
+            let avatarURL = pack.avatar
+            Task.detached(priority: .utility) { [weak self] in
+                do {
+                    let avatar =
+                        existingAvatar
+                        ?? avatarURL.flatMap { url in
+                            Textures.decode(url, maxSize: 512).flatMap { UIImage(cgImage: $0).pngData() }
+                        }
+                    let snapshot = CompanionSnapshot(
+                        name: packName, hunger: hunger, energy: energy,
+                        cleanliness: clean, avatar: avatar, updated: .now)
+                    try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                    WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
+                    await MainActor.run { [weak self] in
+                        guard let self, self.publishToken == token else { return }
+                        self.cachedID = packID
+                        self.cached = snapshot
+                    }
+                } catch {
+                    await MainActor.run { onError?(error) }
                 }
-            let snapshot = CompanionSnapshot(
-                name: String(pack.name.prefix(40)), hunger: hunger, energy: energy,
-                cleanliness: clean, avatar: avatar, updated: .now)
-            try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
-            cachedID = pack.id
-            cached = snapshot
-            WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
+            }
         }
 
-        func start(_ pack: ResourcePack, minutes: Int) throws {
+        func start(_ pack: ResourcePack, minutes: Int, accentHex: String? = nil) throws {
             guard deadline == nil else { return }
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw PocketError("请在系统设置中允许实时活动。") }
             let start = Date.now
             let end = start.addingTimeInterval(Double(minutes * 60))
-            let info = CompanionTimer(name: String(pack.name.prefix(40)), packID: pack.id, started: start)
+            let avatarFile = prepareAvatarFile(for: pack)
+            let info = CompanionTimer(
+                name: String(pack.name.prefix(40)),
+                packID: pack.id,
+                started: start,
+                avatarFile: avatarFile,
+                accentHex: accentHex)
             let timer = try Activity.request(
                 attributes: info, content: ActivityContent(state: .init(deadline: end), staleDate: end))
             track(timer)
+        }
+
+        func startOrUpdateProgress(
+            kind: CompanionProgressKind,
+            accentHex: String?,
+            state: CompanionProgress.ContentState,
+            throttle: TimeInterval = 0
+        ) {
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+            progressDismissTasks[kind]?.cancel()
+            progressDismissTasks[kind] = nil
+            let now = Date.now
+            if let existing = progressActivities[kind], existing.activityState == .active {
+                if throttle > 0, !state.completed,
+                    let prev = progressLastUpdate[kind], now.timeIntervalSince(prev) < throttle
+                {
+                    return
+                }
+                progressLastUpdate[kind] = now
+                let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(600))
+                Task { await existing.update(content) }
+                return
+            }
+            progressLastUpdate[kind] = now
+            let attributes = CompanionProgress(kind: kind, accentHex: accentHex)
+            let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(600))
+            if let activity = try? Activity.request(attributes: attributes, content: content) {
+                progressActivities[kind] = activity
+            }
+        }
+
+        func completeProgress(
+            kind: CompanionProgressKind,
+            accentHex: String?,
+            state: CompanionProgress.ContentState,
+            dismissAfter: TimeInterval
+        ) {
+            progressDismissTasks[kind]?.cancel()
+            progressDismissTasks[kind] = nil
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+            let target: Activity<CompanionProgress>?
+            if let existing = progressActivities[kind], existing.activityState == .active {
+                target = existing
+            } else {
+                let attrs = CompanionProgress(kind: kind, accentHex: accentHex)
+                let content = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(dismissAfter))
+                target = try? Activity.request(attributes: attrs, content: content)
+                if let target { progressActivities[kind] = target }
+            }
+            guard let activity = target else { return }
+            let finalContent = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(dismissAfter))
+            Task { await activity.update(finalContent) }
+            progressDismissTasks[kind] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(dismissAfter))
+                guard !Task.isCancelled else { return }
+                await self?.endProgressNow(kind: kind)
+            }
+        }
+
+        func endProgress(kind: CompanionProgressKind) {
+            progressDismissTasks[kind]?.cancel()
+            progressDismissTasks[kind] = nil
+            Task { await endProgressNow(kind: kind) }
+        }
+
+        func isProgressActive(kind: CompanionProgressKind) -> Bool {
+            progressActivities[kind]?.activityState == .active
+        }
+
+        private func endProgressNow(kind: CompanionProgressKind) async {
+            let activity = progressActivities.removeValue(forKey: kind)
+            progressLastUpdate.removeValue(forKey: kind)
+            if let activity {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            for orphan in Activity<CompanionProgress>.activities where orphan.attributes.kind == kind && orphan.id != activity?.id {
+                await orphan.end(nil, dismissalPolicy: .immediate)
+            }
         }
 
         func restore(for pack: ResourcePack?) {
@@ -67,6 +223,12 @@
             }
             for old in all where old.id != active?.id { Task { await old.end(nil, dismissalPolicy: .immediate) } }
             if active?.id != observed?.id { track(active) }
+            for orphan in Activity<CompanionProgress>.activities {
+                let kind = orphan.attributes.kind
+                if progressActivities[kind]?.id != orphan.id {
+                    Task { await orphan.end(nil, dismissalPolicy: .immediate) }
+                }
+            }
         }
 
         func end() {
@@ -130,7 +292,10 @@
                         .confirmationDialog("选择陪伴时长", isPresented: $choosing, titleVisibility: .visible) {
                             ForEach([30, 60], id: \.self) { minutes in
                                 Button("\(minutes) 分钟") {
-                                    do { try app.external.start(pack, minutes: minutes) } catch {
+                                    do {
+                                        try app.external.start(
+                                            pack, minutes: minutes, accentHex: app.activePalette?.accent?.hexString)
+                                    } catch {
                                         app.failure = error.localizedDescription
                                     }
                                 }

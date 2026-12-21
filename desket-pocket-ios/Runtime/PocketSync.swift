@@ -1,0 +1,650 @@
+import CryptoKit
+import Foundation
+
+nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
+    case preferences
+    case worldbook
+    case memories
+    case events
+    case summaries
+    case care
+    case wardrobe
+    case messages
+    case groups
+    case model
+    case characters
+    case collections
+    case credentials
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .preferences: "相处方式"
+        case .worldbook: "个人世界书"
+        case .memories: "长期记忆"
+        case .events: "重要事件"
+        case .summaries: "会话摘要"
+        case .care: "养成状态"
+        case .wardrobe: "衣柜搭配"
+        case .messages: "对话记录"
+        case .groups: "多人文字记录"
+        case .model: "模型配置"
+        case .characters: "角色包"
+        case .collections: "集合包"
+        case .credentials: "共享模型密钥"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .preferences: "当前角色称呼、关系、口头禅与备注"
+        case .worldbook: "当前角色的个人世界书条目与预算"
+        case .memories: "当前角色的长期记忆条目"
+        case .events: "当前角色的重要事件与提醒"
+        case .summaries: "已同步会话的摘要内容"
+        case .care: "当前角色的饱腹、精力与洁净度"
+        case .wardrobe: "当前角色的衣服、配件、姿态与表情"
+        case .messages: "同版本单人文字会话（手机保留最近 500 条）"
+        case .groups: "已结束的 2–4 人共同文字聊天"
+        case .model: "HTTPS 接口地址与模型名称（不含密钥）"
+        case .characters: "双向补齐双方缺失的 v4 角色包"
+        case .collections: "双向补齐双方缺失的 v4 集合包"
+        case .credentials: "手动输入新密钥后经电脑确认保存到两台设备"
+        }
+    }
+
+    static let threeWayScopes: [Self] = [
+        .preferences, .worldbook, .model, .memories, .events, .summaries, .care, .wardrobe,
+    ]
+    static let characterThreeWayScopes: [Self] = [
+        .preferences, .worldbook, .memories, .events, .summaries, .care, .wardrobe,
+    ]
+    static let defaults: Set<String> = ["preferences", "worldbook", "model"]
+}
+
+nonisolated enum SyncDirection: Equatable, Sendable {
+    case same, pull, push, conflict
+}
+
+nonisolated struct SyncScopeRef: Equatable, Hashable, Sendable {
+    let kind: SyncScopeKind
+    let characterID: String?
+    let version: String?
+
+    init(kind: SyncScopeKind, characterID: String? = nil, version: String? = nil) {
+        self.kind = kind
+        self.characterID = characterID
+        self.version = version
+    }
+
+    var json: JSON {
+        var obj: JSON = ["kind": kind.rawValue]
+        if let characterID, !characterID.isEmpty { obj["characterId"] = characterID }
+        if let version, !version.isEmpty { obj["version"] = version }
+        return obj
+    }
+
+    var baselineKey: String {
+        SyncProtocol.canonicalHash(json)
+    }
+}
+
+nonisolated struct SyncPreview: Equatable {
+    let scope: SyncScopeRef
+    let localRevision: String
+    let remoteRevision: String
+    let summary: String
+    let valueJSON: Data
+
+    func value() throws -> JSON {
+        try valueJSON.object()
+    }
+}
+
+nonisolated enum SyncProtocol {
+    static let chunkSize = 512 * 1024
+    static let maxArchiveBytes = 512 * 1024 * 1024
+    static let maxBatchItems = 64
+    static let transcriptWindow = 500
+    static let uploadMessageBatch = 20
+
+    /// Deterministic canonical JSON (recursively sorted object keys) -> lowercase hex SHA-256.
+    static func canonicalData(_ value: Any) throws -> Data {
+        func normalize(_ v: Any) -> Any {
+            if let dict = v as? JSON {
+                var out: JSON = [:]
+                for (k, val) in dict { out[k] = normalize(val) }
+                return out
+            }
+            if let arr = v as? [Any] {
+                return arr.map(normalize)
+            }
+            return v
+        }
+        return try JSONSerialization.data(withJSONObject: normalize(value), options: [.sortedKeys])
+    }
+
+    static func canonicalHash(_ value: Any) -> String {
+        guard let data = try? canonicalData(value) else { return "" }
+        return data.digest
+    }
+
+    /// Mirrors Android `blank()` semantics for 3-way sync initial bootstrap.
+    static func isBlank(kind: SyncScopeKind, value: JSON) -> Bool {
+        switch kind {
+        case .preferences:
+            return ["address", "relationship", "catchphrase", "notes"].allSatisfy {
+                value.string($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        case .memories, .events, .summaries:
+            return value.rows("rows").isEmpty
+        case .worldbook:
+            let entries = value.rows("entries")
+            let enabled = value["enabled"] as? Bool ?? true
+            let budget = Int(value.number("budget", 2400))
+            return entries.isEmpty && enabled && budget == 2400
+        case .model:
+            return value.string("baseUrl").isEmpty && value.string("model").isEmpty
+                && value.string("memoryModel").isEmpty && !value.flag("enabled")
+        case .care, .wardrobe:
+            return false
+        default:
+            return false
+        }
+    }
+
+    static func direction(
+        kind: SyncScopeKind,
+        localValue: JSON,
+        remoteValue: JSON,
+        baseline: String?
+    ) -> SyncDirection {
+        let localHash = canonicalHash(localValue)
+        let remoteHash = canonicalHash(remoteValue)
+        if localHash == remoteHash { return .same }
+        if localHash == baseline || (baseline == nil && isBlank(kind: kind, value: localValue)) {
+            return .pull
+        }
+        if remoteHash == baseline || (baseline == nil && isBlank(kind: kind, value: remoteValue)) {
+            return .push
+        }
+        return .conflict
+    }
+
+    /// Human-readable preview summary shown before replacing local data with desktop data.
+    static func summary(kind: SyncScopeKind, value: JSON) -> String {
+        switch kind {
+        case .preferences:
+            let items = [
+                ("称呼", value.string("address")),
+                ("关系", value.string("relationship")),
+                ("口头禅", value.string("catchphrase")),
+                ("备注", value.string("notes")),
+            ].filter { !$0.1.isEmpty }.map { "\($0.0)：\($0.1)" }
+            return items.isEmpty ? "电脑上的相处方式为空" : items.joined(separator: "\n")
+        case .worldbook:
+            let entries = value.rows("entries")
+            let enabled = value["enabled"] as? Bool ?? true
+            let budget = Int(value.number("budget", 2400))
+            let titles = entries.prefix(5).map { $0.string("title") }.filter { !$0.isEmpty }
+            let preview = titles.isEmpty ? "" : "\n条目：" + titles.joined(separator: "、")
+            return "状态：\(enabled ? "启用" : "停用") · 预算 \(budget) 字 · 共 \(entries.count) 条\(preview)"
+        case .model:
+            let base = value.string("baseUrl")
+            let model = value.string("model")
+            let mem = value.string("memoryModel")
+            let on = value.flag("enabled")
+            return "在线对话：\(on ? "开启" : "关闭")\n地址：\(base.isEmpty ? "未填写" : base)\n聊天模型：\(model.isEmpty ? "未填写" : model)\n记忆模型：\(mem.isEmpty ? "未填写" : mem)"
+        case .memories:
+            let rows = value.rows("rows")
+            let preview = rows.prefix(4).map { String($0.string("text").prefix(40)) }
+            return "共 \(rows.count) 条长期记忆" + (preview.isEmpty ? "" : "\n" + preview.joined(separator: "\n"))
+        case .events:
+            let rows = value.rows("rows")
+            let preview = rows.prefix(4).map { "\($0.string("title")) (\($0.string("when")))" }
+            return "共 \(rows.count) 个重要事件" + (preview.isEmpty ? "" : "\n" + preview.joined(separator: "\n"))
+        case .summaries:
+            let rows = value.rows("rows")
+            return "共 \(rows.count) 条会话摘要"
+        case .care:
+            return "饱腹 \(Int(value.number("hunger"))) · 精力 \(Int(value.number("energy"))) · 洁净 \(Int(value.number("cleanliness")))"
+        case .wardrobe:
+            let outfit = value.string("outfit")
+            let pose = value.string("pose")
+            let expr = value.string("expression")
+            return "服饰：\(outfit) · 姿态：\(pose)" + (expr.isEmpty ? "" : " · 表情：\(expr)")
+        default:
+            return kind.label
+        }
+    }
+
+    /// Backoff intervals matching Android `retryDelay(failures)`: 5s, 15s, 30s, 60s, 300s.
+    static func retryDelay(failures: Int) -> TimeInterval {
+        switch failures {
+        case ...0: 0
+        case 1: 5
+        case 2: 15
+        case 3: 30
+        case 4: 60
+        default: 300
+        }
+    }
+
+    /// Computes remaining wait before next scheduled sync attempt.
+    static func syncWait(lastCheckedAt: Double, failures: Int, quietMinutes: Int, now: Double) -> TimeInterval {
+        let interval: TimeInterval
+        if quietMinutes <= 0 {
+            interval = failures > 0 ? retryDelay(failures: failures) : 300
+        } else {
+            if failures >= 3 {
+                interval = 3600
+            } else if failures > 0 {
+                interval = 1800
+            } else {
+                interval = TimeInterval(quietMinutes * 60)
+            }
+        }
+        return max(0, (lastCheckedAt + interval) - now)
+    }
+
+    /// Computes retained message IDs after merging remote ordered window (max 500).
+    static func mergedMessageOrder(localIDs: [String], remoteOrderedIDs: [String]) -> [String] {
+        let remoteSet = Set(remoteOrderedIDs)
+        let localOnly = localIDs.filter { !remoteSet.contains($0) }
+        let combined = localOnly + remoteOrderedIDs
+        return Array(combined.suffix(transcriptWindow))
+    }
+
+    /// Validates whether a group chat record is eligible for cross-device sync.
+    static func isSyncableGroupRecord(_ record: JSON) -> Bool {
+        let status = record.string("status")
+        guard ["completed", "cancelled", "interrupted", "failed"].contains(status) else { return false }
+        let participants = record.rows("participants")
+        let ids = Set(participants.map { $0.string("characterId") }.filter { !$0.isEmpty })
+        guard (2...4).contains(participants.count), ids.count == participants.count else { return false }
+        let lines = record.rows("lines")
+        guard (1...80).contains(lines.count) else { return false }
+        return lines.allSatisfy { $0.string("text").count <= 2000 }
+    }
+
+    /// Strips local-only memory candidate/confirmation fields before uploading a group record.
+    static func sanitizedGroupForUpload(_ record: JSON) -> JSON {
+        var copy = record
+        copy.removeValue(forKey: "candidate")
+        copy.removeValue(forKey: "confirmed")
+        return copy
+    }
+}
+
+/// Coordinates network route probing, pairing, 3-way sync, conversation merge, group sync, and chunked package transfer.
+nonisolated final class SyncCoordinator: Sendable {
+    let client: PocketPeerClient
+    let store: PeerStore
+
+    init(store: PeerStore = PeerStore(), allowLoopback: Bool = false) {
+        self.store = store
+        self.client = PocketPeerClient(allowLoopback: allowLoopback)
+    }
+
+    var isPaired: Bool { store.isPaired }
+    var automaticReady: Bool { isPaired && store.automatic && !store.needsReview }
+
+    func localAdvertisedEndpoints() -> [String] {
+        PocketNet.localAddresses().map { PocketNet.formatEndpoint(host: $0.ip, port: PocketNet.servicePort) }
+    }
+
+    func pair(invite raw: String) async throws -> (address: String, scopes: Set<String>) {
+        guard let invite = BoundCode.parseInvite(raw) else {
+            throw PocketError("配对邀请格式无效")
+        }
+        let ordered = PocketNet.orderPairingEndpoints(invite.endpoints, allowLoopback: client.allowLoopback)
+        let fast = ordered.count > 1
+        var lastError: Error = PocketError("无法连接电脑，请检查同一网络或防火墙")
+        for endpoint in ordered {
+            do {
+                let resp = try await client.post(
+                    endpoint: endpoint, fingerprint: invite.fingerprint, bearer: invite.token,
+                    route: "pair", body: ["addresses": localAdvertisedEndpoints()], fastConnect: fast)
+                let token = resp.string("token")
+                guard BoundCode.decodeBase64URL(token)?.count == 32 else {
+                    throw PocketError("电脑返回的配对凭据无效")
+                }
+                let desktopAddrs = resp["addresses"] as? [String] ?? []
+                try savePairing(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token, advertised: desktopAddrs)
+                // Send hello so desktop pairing ring closes to green checkmark
+                _ = try? await hello(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token)
+                return (endpoint, store.scopes)
+            } catch let err as PeerError where err.kind == .forbidden {
+                throw err
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    func pair(address: String, fingerprint: String, pin: String) async throws -> (address: String, scopes: Set<String>) {
+        guard pin.range(of: "^\\d{8}$", options: .regularExpression) != nil else {
+            throw PocketError("请输入 8 位数字配对码")
+        }
+        let resp = try await client.post(
+            endpoint: address, fingerprint: fingerprint, bearer: pin,
+            route: "pin", body: ["addresses": localAdvertisedEndpoints()], fastConnect: false)
+        let token = resp.string("token")
+        guard BoundCode.decodeBase64URL(token)?.count == 32 else {
+            throw PocketError("电脑返回的配对凭据无效")
+        }
+        let desktopAddrs = resp["addresses"] as? [String] ?? []
+        try savePairing(endpoint: address, fingerprint: fingerprint, bearer: token, advertised: desktopAddrs)
+        _ = try? await hello(endpoint: address, fingerprint: fingerprint, bearer: token)
+        return (address, store.scopes)
+    }
+
+    private func savePairing(endpoint: String, fingerprint: String, bearer: String, advertised: [String]) throws {
+        try store.saveCredentials(fingerprint: fingerprint, bearer: bearer)
+        store.address = endpoint
+        store.endpoints = PocketNet.cachedRoutes(
+            current: endpoint, advertised: advertised, previous: store.endpoints, allowLoopback: client.allowLoopback)
+        store.needsReview = true
+        store.failures = 0
+        if let p = PocketNet.parseEndpoint(endpoint), let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback) {
+            store.lastNetwork = net.rawValue
+        }
+    }
+
+    struct HelloResult: Sendable {
+        let endpoint: String
+        let desktopScopes: Set<String>
+        let desktopAutomatic: Bool
+        let desktopNeedsReview: Bool
+        let cursor: String
+        let addresses: [String]
+    }
+
+    func hello(endpoint: String, fingerprint: String, bearer: String) async throws -> HelloResult {
+        let resp = try await client.post(
+            endpoint: endpoint, fingerprint: fingerprint, bearer: bearer,
+            route: "hello", body: ["addresses": localAdvertisedEndpoints()], fastConnect: true)
+        let desktopAddrs = resp["addresses"] as? [String] ?? []
+        let scopes = Set(resp["scopes"] as? [String] ?? [])
+        return HelloResult(
+            endpoint: endpoint,
+            desktopScopes: scopes,
+            desktopAutomatic: resp.flag("automatic"),
+            desktopNeedsReview: resp.flag("needsReview"),
+            cursor: resp.string("cursor"),
+            addresses: desktopAddrs)
+    }
+
+    /// Probes candidate endpoints (same-subnet LAN first in parallel, then remote in parallel) and picks lowest latency.
+    func connect(discovered: [DiscoveredPeer] = []) async throws -> HelloResult {
+        guard let creds = store.credentials(), !store.address.isEmpty else {
+            throw PocketError("尚未配对电脑")
+        }
+        var pool: [String] = []
+        var seen = Set<String>()
+        let extra = discovered.filter { $0.fingerprint == creds.fingerprint }.map(\.address)
+        for ep in ([store.address] + store.endpoints + extra) {
+            guard let p = PocketNet.parseEndpoint(ep),
+                p.port == PocketNet.servicePort || client.allowLoopback,
+                PocketNet.classify(p.host, allowLoopback: client.allowLoopback) != nil
+            else { continue }
+            if seen.insert(ep).inserted {
+                pool.append(ep)
+                if pool.count >= 32 { break }
+            }
+        }
+        let localLAN = PocketNet.localAddresses().filter { $0.network == .lan && PocketNet.ipv4Bytes($0.ip) != nil }
+        let direct = pool.filter { ep in
+            guard let p = PocketNet.parseEndpoint(ep) else { return false }
+            return localLAN.contains { PocketNet.sameIPv4Subnet($0.ip, p.host, prefixBits: $0.prefix) }
+        }
+        let remote = pool.filter { !direct.contains($0) }
+
+        func probeBatch(_ endpoints: [String]) async throws -> HelloResult? {
+            guard !endpoints.isEmpty else { return nil }
+            return try await withThrowingTaskGroup(of: (HelloResult, Duration)?.self) { group in
+                for ep in endpoints {
+                    group.addTask {
+                        let start = ContinuousClock.now
+                        do {
+                            let res = try await self.hello(endpoint: ep, fingerprint: creds.fingerprint, bearer: creds.bearer)
+                            return (res, ContinuousClock.now - start)
+                        } catch let err as PeerError where err.kind == .forbidden {
+                            throw err
+                        } catch {
+                            return nil
+                        }
+                    }
+                }
+                var best: (HelloResult, Duration)?
+                for try await item in group {
+                    guard let item else { continue }
+                    if best == nil || item.1 < best!.1 { best = item }
+                }
+                return best?.0
+            }
+        }
+
+        var resolved = try await probeBatch(direct)
+        if resolved == nil { resolved = try await probeBatch(remote) }
+        if let hit = resolved {
+            store.address = hit.endpoint
+            store.endpoints = PocketNet.cachedRoutes(
+                current: hit.endpoint, advertised: hit.addresses, previous: store.endpoints,
+                allowLoopback: client.allowLoopback)
+            if let p = PocketNet.parseEndpoint(hit.endpoint),
+                let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback)
+            {
+                store.lastNetwork = net.rawValue
+            }
+            return hit
+        }
+        throw PeerError(kind: .network, message: "无法连接到已配对电脑，请确认电脑端已开启同步且在同一网络。")
+    }
+
+    func verifyAndSaveEndpoint(_ endpoint: String) async throws -> HelloResult {
+        guard let creds = store.credentials() else { throw PocketError("尚未配对电脑") }
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PocketNet.parseEndpoint(trimmed) != nil else { throw PocketError("请输入有效的 IP:端口 地址") }
+        let res = try await hello(endpoint: trimmed, fingerprint: creds.fingerprint, bearer: creds.bearer)
+        store.address = trimmed
+        store.endpoints = PocketNet.cachedRoutes(
+            current: trimmed, advertised: res.addresses, previous: store.endpoints,
+            allowLoopback: client.allowLoopback)
+        if let p = PocketNet.parseEndpoint(trimmed),
+            let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback)
+        {
+            store.lastNetwork = net.rawValue
+        }
+        return res
+    }
+
+    func request(route: String, body: JSON = [:], endpoint: String? = nil, fastConnect: Bool = false) async throws -> JSON {
+        guard let creds = store.credentials() else { throw PocketError("尚未配对电脑") }
+        let target = endpoint ?? store.address
+        guard !target.isEmpty else { throw PocketError("尚未配对电脑") }
+        return try await client.post(
+            endpoint: target, fingerprint: creds.fingerprint, bearer: creds.bearer,
+            route: route, body: body, fastConnect: fastConnect)
+    }
+
+    func desktopHandlesCare(characterID: String, version: String) async -> Bool {
+        guard automaticReady, store.scopes.contains("messages") else { return false }
+        let scope: JSON = ["kind": "messages", "characterId": characterID, "version": version]
+        let resp = try? await request(route: "messages", body: ["op": "care", "scope": scope], fastConnect: true)
+        return resp?.flag("handled") == true
+    }
+
+    /// Chunked bidirectional package sync (`characters` / `collections`), respecting uninstall tombstones.
+    func syncResources(
+        categories: [String],
+        library: PackageLibrary,
+        manual: Bool,
+        onProgress: (@Sendable (String, Double) -> Void)? = nil
+    ) async throws -> (downloaded: Int, uploaded: Int) {
+        let sortedCats = categories.sorted()
+        guard !sortedCats.isEmpty else { return (0, 0) }
+        let baselineKey = "packages." + sortedCats.joined(separator: ".")
+        let installed = try library.installed()
+        let matchingInstalled = installed.filter {
+            ($0.isCollection && sortedCats.contains("collections"))
+                || (!$0.isCollection && sortedCats.contains("characters"))
+        }
+        let localHash = Data(matchingInstalled.map(\.id).sorted().joined(separator: ", ").utf8).digest
+        let knownRev = (!manual && store.baseline(for: baselineKey) == localHash)
+            ? store.remoteRevision(for: baselineKey) : nil
+
+        var listBody: JSON = ["categories": sortedCats, "op": "list", "offset": 0]
+        if let knownRev { listBody["knownRevision"] = knownRev }
+        let first = try await request(route: "resources", body: listBody)
+        let remoteRevision = first.string("revision")
+        if first.flag("unchanged") { return (0, 0) }
+
+        _ = try? await request(route: "resources", body: ["categories": sortedCats, "op": "abort"])
+
+        struct RemoteItem {
+            let type: String
+            let id: String
+            let version: String
+            let hash: String
+            var key: String { "\(type):\(id):\(version)" }
+        }
+        var remoteItems: [RemoteItem] = []
+        var page = first
+        while true {
+            if let item = page["item"] as? JSON, !item.string("hash").isEmpty {
+                remoteItems.append(
+                    RemoteItem(
+                        type: item.string("type"), id: item.string("id"),
+                        version: item.string("version"), hash: item.string("hash")))
+            }
+            guard let next = page["next"] as? Int, next <= 2048 else { break }
+            page = try await request(route: "resources", body: ["categories": sortedCats, "op": "list", "offset": next])
+        }
+
+        let localKeys = Set(matchingInstalled.map(\.installation))
+        let remoteKeys = Set(remoteItems.map(\.key))
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("desket-sync-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // 1. Download missing packages from desktop (skip tombstoned ones)
+        var staged: [PackageLibrary.Preview] = []
+        do {
+            for item in remoteItems {
+                if localKeys.contains(item.key) { continue }
+                if library.isRemoved(type: item.type, packageID: item.id, version: item.version) { continue }
+                if staged.count >= SyncProtocol.maxBatchItems { break }
+
+                let dl = try await request(route: "resources", body: [
+                    "categories": sortedCats, "op": "download", "hash": item.hash,
+                ])
+                let dlID = dl.string("id")
+                let totalSize = Int(dl.number("size"))
+                guard !dlID.isEmpty, (22...SyncProtocol.maxArchiveBytes).contains(totalSize) else {
+                    throw PocketError("电脑资源包大小无效")
+                }
+                let archiveURL = tempDir.appendingPathComponent("\(dlID).petpkg")
+                FileManager.default.createFile(atPath: archiveURL.path, contents: nil)
+                do {
+                    let fh = try FileHandle(forWritingTo: archiveURL)
+                    defer { try? fh.close() }
+                    var offset = 0
+                    onProgress?("下载资源包 · \(item.id)", 0)
+                    while offset < totalSize {
+                        let chunkResp = try await request(route: "resources", body: [
+                            "categories": sortedCats, "op": "read", "id": dlID, "offset": offset,
+                        ])
+                        guard let chunk = Data(base64Encoded: chunkResp.string("data")), !chunk.isEmpty else {
+                            throw PocketError("资源包分块数据无效")
+                        }
+                        try fh.write(contentsOf: chunk)
+                        offset += chunk.count
+                        onProgress?("下载资源包 · \(item.id)", Double(offset) / Double(max(1, totalSize)))
+                    }
+                    _ = try? await request(route: "resources", body: [
+                        "categories": sortedCats, "op": "release", "id": dlID,
+                    ])
+                } catch {
+                    _ = try? await request(route: "resources", body: [
+                        "categories": sortedCats, "op": "release", "id": dlID,
+                    ])
+                    throw error
+                }
+
+                let preview = try library.preview(archiveURL)
+                guard try preview.pack.contentHash() == item.hash else {
+                    preview.discard()
+                    throw PocketError("同步资源包摘要不匹配")
+                }
+                staged.append(preview)
+            }
+            if !staged.isEmpty {
+                try library.validateDependencies(staged: staged.map(\.pack))
+                for item in staged { _ = try library.install(item) }
+            }
+        } catch {
+            for item in staged { item.discard() }
+            _ = try? await request(route: "resources", body: ["categories": sortedCats, "op": "abort"])
+            throw error
+        }
+
+        // 2. Upload local packages missing on desktop
+        var uploadedCount = 0
+        let toUpload = matchingInstalled.filter { !remoteKeys.contains($0.installation) }.prefix(SyncProtocol.maxBatchItems)
+        if !toUpload.isEmpty {
+            do {
+                for pack in toUpload {
+                    let zipURL = tempDir.appendingPathComponent("up-\(pack.id).petpkg")
+                    try PackageArchive.pack(folder: pack.folder, to: zipURL)
+                    let size = try zipURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard (22...SyncProtocol.maxArchiveBytes).contains(size) else { continue }
+                    let begin = try await request(route: "resources", body: [
+                        "categories": sortedCats, "op": "begin", "type": pack.packageType, "size": size,
+                    ])
+                    let upID = begin.string("id")
+                    guard !upID.isEmpty else { throw PocketError("电脑拒绝资源包上传") }
+                    let fh = try FileHandle(forReadingFrom: zipURL)
+                    defer { try? fh.close() }
+                    var offset = 0
+                    onProgress?("上传资源包 · \(pack.identity)", 0)
+                    while offset < size {
+                        let chunk = try fh.read(upToCount: SyncProtocol.chunkSize) ?? Data()
+                        if chunk.isEmpty { break }
+                        _ = try await request(route: "resources", body: [
+                            "categories": sortedCats, "op": "write", "id": upID, "offset": offset,
+                            "data": chunk.base64EncodedString(),
+                        ])
+                        offset += chunk.count
+                        onProgress?("上传资源包 · \(pack.identity)", Double(offset) / Double(max(1, size)))
+                    }
+                    _ = try await request(route: "resources", body: [
+                        "categories": sortedCats, "op": "finish", "id": upID,
+                    ])
+                }
+                let committed = try await request(route: "resources", body: [
+                    "categories": sortedCats, "op": "commit",
+                ])
+                uploadedCount = Int(committed.number("added"))
+            } catch {
+                _ = try? await request(route: "resources", body: ["categories": sortedCats, "op": "abort"])
+                throw error
+            }
+        }
+
+        if uploadedCount == 0 && !remoteRevision.isEmpty {
+            let refreshed = try library.installed().filter {
+                ($0.isCollection && sortedCats.contains("collections"))
+                    || (!$0.isCollection && sortedCats.contains("characters"))
+            }
+            let newHash = Data(refreshed.map(\.id).sorted().joined(separator: ", ").utf8).digest
+            store.setBaseline(newHash, for: baselineKey)
+            store.setRemoteRevision(remoteRevision, for: baselineKey)
+        }
+        return (staged.count, uploadedCount)
+    }
+}

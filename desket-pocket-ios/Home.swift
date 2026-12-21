@@ -2,28 +2,94 @@ import SwiftUI
 
 struct StartPrompt: View {
     @Environment(Pocket.self) private var app
+
     var body: some View {
         let first = app.characters.isEmpty
-        ContentUnavailableView {
-            VStack(spacing: 20) {
+        ScrollView {
+            VStack(spacing: 24) {
                 ZStack {
-                    Circle().fill(.indigo.opacity(0.1).gradient)
-                    Image("desket_icon").resizable().scaledToFit().padding(14)
-                }.frame(width: 116, height: 116).accessibilityHidden(true)
-                Text(first ? "添加第一个伙伴" : "选择一位伙伴").font(.title2.bold())
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [.indigo.opacity(0.24), .teal.opacity(0.08), .clear],
+                                center: .center, startRadius: 8, endRadius: 72))
+                        .frame(width: 140, height: 140)
+                    Image("desket_icon")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 92, height: 92)
+                        .clipShape(RoundedRectangle(cornerRadius: 22))
+                        .shadow(color: .indigo.opacity(0.18), radius: 14, y: 6)
+                }
+                .accessibilityHidden(true)
+
+                VStack(spacing: 8) {
+                    Text(first ? "欢迎来到 Desket Pocket" : "选择一位伙伴")
+                        .font(.title2.bold())
+                    Text(
+                        first
+                            ? "导入 .petpkg 角色包，或扫码连接电脑同步已有角色，随时在手机上聊天、互动与换装。"
+                            : "从角色库选择伙伴，继续上次的陪伴与对话。"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+                }
+
+                if first {
+                    VStack(alignment: .leading, spacing: 12) {
+                        stepRow(number: "1", title: "导入或同步角色包", detail: "支持从“文件”选取 v4 .petpkg，或连接电脑端自动补齐。")
+                        Divider()
+                        stepRow(number: "2", title: "启动角色开始陪伴", detail: "轻触立绘互动、换装试穿，离线也能使用包内本地台词。")
+                        Divider()
+                        stepRow(number: "3", title: "按需接入模型与同步", detail: "配置 HTTPS 模型解锁流式长聊、主动关心与记忆总结。")
+                    }
+                    .padding(16)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                    .frame(maxWidth: 420)
+                }
+
+                VStack(spacing: 10) {
+                    Button {
+                        if first { app.importing = true } else { app.open(.characters) }
+                    } label: {
+                        Label(first ? "从“文件”导入角色包" : "打开角色库", systemImage: first ? "folder.badge.plus" : "person.2")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(app.busy)
+
+                    if first {
+                        Button {
+                            app.open(.sync)
+                        } label: {
+                            Label("扫码连接电脑同步角色", systemImage: "laptopcomputer.and.iphone")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                }
+                .frame(maxWidth: 360)
             }
-        } description: {
-            Text(first ? "从“文件”导入 .petpkg 角色包，\n就能和伙伴聊天、互动和换装。" : "从角色库选择角色，继续上次的陪伴。")
-        } actions: {
-            Button {
-                if first { app.importing = true } else { app.open(.characters) }
-            } label: {
-                Label(first ? "导入角色包" : "打开角色库", systemImage: first ? "folder.badge.plus" : "person.2")
-                    .padding(.horizontal, 16)
-            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(app.busy)
-            if first {
-                Button("资源包管理", systemImage: "shippingbox") { app.open(.resources) }
-                    .buttonStyle(.borderless).padding(.top, 4)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func stepRow(number: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(number)
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(.indigo, in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -32,63 +98,175 @@ struct StartPrompt: View {
 struct Home: View {
     @Environment(Pocket.self) private var app
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         if let pack = app.current, let textures = app.textures {
+            let asleep = app.view.flag("sleeping")
+            let palette = app.activePalette
+            let accent = palette?.accent?.color ?? (asleep ? .indigo : .pink)
+
             List {
                 Section {
                     VStack(spacing: 18) {
                         let layout =
                             type.isAccessibilitySize
-                            ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 20))
+                            ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 18))
                         layout {
-                            Portrait(frame: app.player.frame, textures: textures, started: app.player.started)
-                                .frame(width: 100, height: 116)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                                .onScrollVisibilityChange(threshold: 0.15) { app.homePortraitVisible = $0 }
-                            VStack(alignment: .leading, spacing: 7) {
+                            ZStack {
+                                RadialGradient(
+                                    colors: [accent.opacity(scheme == .dark ? 0.24 : 0.16), .clear],
+                                    center: .center, startRadius: 6, endRadius: 64)
+                                Portrait(
+                                    frame: app.player.frame,
+                                    textures: textures,
+                                    started: app.player.started,
+                                    tracks: app.player.tracks
+                                )
+                            }
+                            .frame(width: 104, height: 122)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .onScrollVisibilityChange(threshold: 0.15) { app.homePortraitVisible = $0 }
+
+                            VStack(alignment: .leading, spacing: 8) {
                                 Text(pack.name).font(.title2.bold())
-                                let asleep = app.view.flag("sleeping")
-                                Label(asleep ? "休息中" : "正在陪伴", systemImage: asleep ? "moon.zzz.fill" : "heart.fill")
-                                    .font(.subheadline.weight(.medium)).foregroundStyle(asleep ? Color.indigo : .pink)
-                                if let work = app.collectionPack(for: pack) {
-                                    Text(work.name).font(.subheadline).foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Label(asleep ? "休息中" : "正在陪伴", systemImage: asleep ? "moon.zzz.fill" : "heart.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(asleep ? Color.indigo : .pink)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background((asleep ? Color.indigo : .pink).opacity(0.13), in: Capsule())
+
+                                    if app.service.enabled {
+                                        Label("在线", systemImage: "sparkles")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.teal)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(.teal.opacity(0.12), in: Capsule())
+                                    }
                                 }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
+                                if let work = app.collectionPack(for: pack) {
+                                    Label(work.name, systemImage: "square.stack.3d.up")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !app.bubble.isEmpty {
+                                    Text(app.bubble)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Meters()
                         layout {
                             Button {
                                 app.open(.stage)
                             } label: {
-                                Label("进入陪伴", systemImage: "heart").frame(maxWidth: .infinity)
-                            }.buttonStyle(.borderedProminent)
+                                Label("进入陪伴", systemImage: "heart.fill").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
                             Button {
                                 app.open(.stage, chat: true)
                             } label: {
-                                Label("对话", systemImage: "bubble.left").frame(maxWidth: .infinity)
-                            }.buttonStyle(.bordered)
-                        }.controlSize(.large)
-                    }.padding(.vertical, 12)
+                                Label("对话", systemImage: "bubble.left.fill").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .controlSize(.large)
+                    }
+                    .padding(.vertical, 10)
                 }
-                Section("与伙伴相处") {
-                    Button {
-                        app.open(.wardrobe)
-                    } label: {
-                        Label("衣柜", systemImage: Page.wardrobe.symbol)
-                    }.disabled(app.busy)
-                    links([.memory, .events, .book])
+
+                Section("快捷陪伴") {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        quickCard(title: "衣柜试穿", subtitle: "搭配与表情", symbol: Page.wardrobe.symbol, tint: .pink) {
+                            app.open(.wardrobe)
+                        }
+                        quickCard(
+                            title: "记忆总结",
+                            subtitle: "\(app.view.rows("memories").count) 条记忆",
+                            symbol: Page.memory.symbol, tint: .purple
+                        ) {
+                            app.open(.memory)
+                        }
+                        quickCard(
+                            title: "重要事件",
+                            subtitle: "\(app.view.rows("events").count) 项日程",
+                            symbol: Page.events.symbol, tint: .orange
+                        ) {
+                            app.open(.events)
+                        }
+                        quickCard(
+                            title: "个人世界书",
+                            subtitle: "\(app.view.object("book").rows("entries").count) 条设定",
+                            symbol: Page.book.symbol, tint: .teal
+                        ) {
+                            app.open(.book)
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
+                    .listRowBackground(Color.clear)
                 }
+
                 Section("空间管理") {
                     Button {
                         app.open(.characters)
                     } label: {
                         Label("切换角色", systemImage: Page.characters.symbol)
                     }
-                    links([.resources, .model])
+                    NavigationLink(value: Page.sync) {
+                        HStack {
+                            Label(Page.sync.rawValue, systemImage: Page.sync.symbol)
+                            Spacer()
+                            Text(
+                                !app.sync.paired
+                                    ? "未配对"
+                                    : (app.sync.conflicts.isEmpty ? "已配对" : "\(app.sync.conflicts.count) 项冲突")
+                            )
+                            .font(.caption)
+                            .foregroundStyle(
+                                !app.sync.paired
+                                    ? Color.secondary : (app.sync.conflicts.isEmpty ? Color.green : Color.orange))
+                        }
+                    }
+                    links([.model, .resources, .usage])
                 }
-            }.grouped()
+            }
+            .grouped()
+            .scrollContentBackground(.hidden)
+        } else if app.initializing {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             StartPrompt()
         }
+    }
+
+    private func quickCard(
+        title: String, subtitle: String, symbol: String, tint: Color, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.headline)
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .disabled(app.busy)
     }
 }

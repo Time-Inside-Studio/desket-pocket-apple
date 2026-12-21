@@ -18,7 +18,17 @@ nonisolated extension Dictionary where Key == String, Value == Any {
 }
 
 nonisolated extension Data {
-    var digest: String { SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined() }
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+    var digest: String {
+        let hash = SHA256.hash(data: self)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in hash {
+            bytes.append(Self.hexDigits[Int(byte >> 4)])
+            bytes.append(Self.hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
     func object() throws -> JSON {
         guard let obj = try JSONSerialization.jsonObject(with: self) as? JSON else { throw PocketError("资料格式无效") }
         return obj
@@ -27,7 +37,7 @@ nonisolated extension Data {
 
 /// One context per running character. Only the two bundled scripts are evaluated.
 /// JSON crosses the boundary as data, including all imported pack content.
-nonisolated final class PocketCore {
+nonisolated final class PocketCore: @unchecked Sendable {
     private let context: JSContext
     private let invoke: JSValue
     private var serial = 0

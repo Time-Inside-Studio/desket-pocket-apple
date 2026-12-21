@@ -17,5 +17,16 @@
 	<string>group.$(DESKET_BUNDLE_ID)</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描电脑端的 Desket Bound Code 圆环码或配对二维码以建立安全连接。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在局域网或 Tailscale 中发现并与同一网络下的 Desket 电脑端同步数据。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于选择自定义图片作为应用的沉浸式背景。</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.desket.pocket.sync</string>
+		<string>com.desket.pocket.care</string>
+	</array>
 </dict>
 </plist>

@@ -9,6 +9,11 @@ enum Page: String, Hashable, CaseIterable {
     case resources = "资源包"
     case settings = "设置"
     case model = "链接与模型"
+    case assist = "对话辅助"
+    case care = "主动关心"
+    case sync = "设备同步"
+    case usage = "用量明细"
+    case feedback = "问题反馈与诊断"
     case menu = "陪伴菜单"
     case wardrobe = "衣柜"
     case memory = "记忆总结"
@@ -20,6 +25,7 @@ enum Page: String, Hashable, CaseIterable {
     case profile = "角色档案"
     case preferences = "角色设置"
     case sessions = "会话管理"
+
     var symbol: String {
         switch self {
         case .home: "house"
@@ -30,6 +36,11 @@ enum Page: String, Hashable, CaseIterable {
         case .resources: "shippingbox"
         case .settings: "gearshape"
         case .model: "link"
+        case .assist: "sparkles"
+        case .care: "heart.text.square"
+        case .sync: "laptopcomputer.and.iphone"
+        case .usage: "chart.bar.xaxis"
+        case .feedback: "stethoscope"
         case .menu: "ellipsis.circle"
         case .relations: "person.2.wave.2"
         case .wardrobe: "tshirt"
@@ -46,6 +57,7 @@ enum Page: String, Hashable, CaseIterable {
 
 @Observable final class Pocket {
     var tab: Page = .home
+    var previousTab: Page = .home
     var paths: [Page: [Page]] = [:]
     var path: [Page] {
         get { paths[tab] ?? [] }
@@ -63,22 +75,37 @@ enum Page: String, Hashable, CaseIterable {
     var player = Player()
     var view: JSON = [:]
     var busy = false
+    var initializing = UserDefaults.standard.string(forKey: "activePack") != nil
     var draft = ""
     var action = ""
     var sending = ""
     var streaming = ""
     var service = ModelService.load()
+    var assistSettings = AssistSettings.load()
+    var suggestedReplies: [String] = []
+    var draftCompletion = ""
+    var inspectedPack: ResourcePack?
+    var inspectedView: JSON = [:]
+    private(set) var recentIssues: [String] = []
+    var replayBrandIntro = false
+
     #if os(iOS)
         let external = ExternalCompanion()
         func updateWidget() {
             let enabled = UserDefaults.standard.bool(forKey: "widgetSharing")
-            do { try external.publish(current, view: view, enabled: enabled) } catch {
-                failure = error.localizedDescription
+            external.publish(current, view: view, enabled: enabled) { [weak self] error in
+                self?.failure = error.localizedDescription
             }
         }
     #endif
+
     let effects = CompanionEffects()
     let groups = GroupChats()
+    let sync = SyncManager()
+    let care = ProactiveCareScheduler()
+    private let suggestionCache = SuggestionCache()
+    private var suggestTask: Task<Void, Never>?
+    private var completeTask: Task<Void, Never>?
     private var textOnly = false
     private var drafts: [String: (String, String)] = [:]
     private var draftKey: String { view.object("character").string("id") + "/" + view.object("session").string("id") }
@@ -90,7 +117,6 @@ enum Page: String, Hashable, CaseIterable {
         return preview.isEmpty ? nil : preview
     }
 
-    // Only one independent conversation sheet can own the inactive character's drafts.
     func transferDrafts(for character: String, to recipient: Pocket) {
         let prefix = character + "/"
         for key in drafts.keys.filter({ $0.hasPrefix(prefix) }) {
@@ -98,28 +124,99 @@ enum Page: String, Hashable, CaseIterable {
         }
         if draftKey.hasPrefix(prefix) { recipient.drafts[draftKey] = (draft, action) }
     }
+
     private var core: PocketCore?
     private var foreground = true
     private var previousMessageID = ""
     private var connected = true
     private let root = URL.applicationSupportDirectory.appendingPathComponent("Pocket")
-    private var library: PackageLibrary { PackageLibrary(root: root.appendingPathComponent("Packages")) }
+    var packageLibrary: PackageLibrary { PackageLibrary(root: root.appendingPathComponent("Packages")) }
     var characters: [ResourcePack] { packages.filter { !$0.isCollection } }
     var page: Page { path.last ?? tab }
     var bubble: String { streaming.isEmpty ? view.string("status") : streaming }
+    var activePalette: ConversationPalette? {
+        guard let current, let group = collectionPack(for: current) else { return nil }
+        return ConversationPalette.from(collection: group)
+    }
+
+    func recordIssue(_ method: String, error: Error) {
+        let raw = error.localizedDescription
+        let status: String
+        if let range = raw.range(of: "HTTP [1-5][0-9]{2}", options: .regularExpression) {
+            status = String(raw[range])
+        } else {
+            status = String(describing: type(of: error))
+        }
+        let stamp = Date().formatted(date: .omitted, time: .standard)
+        recentIssues.append("\(stamp) · \(method) · \(status)")
+        if recentIssues.count > 5 { recentIssues.removeFirst(recentIssues.count - 5) }
+    }
+
+    func recordSyncSuccess() {
+        sync.reloadFromStore()
+    }
+
+    private struct LoadedStartup: @unchecked Sendable {
+        let packages: [ResourcePack]
+        let active: ResourcePack?
+    }
+
+    private struct PreparedStart: @unchecked Sendable {
+        let core: PocketCore
+        let reply: PocketCore.Reply
+        let textures: Textures
+        let player: Player
+    }
 
     func load() {
+        Task { await loadAsync() }
+    }
+
+    func loadAsync() async {
+        defer { initializing = false }
+        let library = packageLibrary
+        let activeID = UserDefaults.standard.string(forKey: "activePack")
+        async let syncRefresh: Void = sync.reloadFromStoreAsync()
         do {
-            packages = try library.installed()
-            let active = UserDefaults.standard.string(forKey: "activePack")
-            if let pack = characters.first(where: { $0.id == active }) { start(pack, show: false) }
-        } catch { failure = error.localizedDescription }
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                let installed = try library.installed()
+                let active = activeID.flatMap { id in installed.first { !$0.isCollection && $0.id == id } }
+                return LoadedStartup(packages: installed, active: active)
+            }.value
+            packages = loaded.packages
+            if let pack = loaded.active {
+                await startAsync(pack, show: false)
+            }
+        } catch {
+            failure = error.localizedDescription
+            recordIssue("app.load", error: error)
+        }
+        await syncRefresh
         #if os(iOS)
             if current == nil {
                 external.restore(for: nil)
                 updateWidget()
             }
         #endif
+        sync.startMonitoring(app: self)
+        if !textOnly {
+            NotificationCoordinator.shared.onOpenChat = { [weak self] in
+                guard let self else { return }
+                if self.current != nil { self.open(.stage, chat: true) } else { self.open(.home) }
+            }
+            NotificationCoordinator.shared.onQuickReply = { [weak self] text in
+                self?.sendQuickReply(text)
+            }
+        }
+    }
+
+    func reloadPackagesFromDisk() {
+        do {
+            packages = try packageLibrary.installed()
+            reloadCollection()
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     func open(_ page: Page, chat: Bool = false) {
@@ -128,6 +225,8 @@ enum Page: String, Hashable, CaseIterable {
             return
         }
         if [.home, .stage, .chats, .characters, .manage].contains(page) {
+            clearInspection()
+            if page == .stage && tab != .stage { previousTab = tab }
             paths[page] = []
             tab = page
             showingConversation = page == .stage && chat
@@ -136,10 +235,83 @@ enum Page: String, Hashable, CaseIterable {
         }
     }
 
+    func leaveStage() {
+        showingConversation = false
+        clearAssistSuggestions()
+        let target = previousTab == .stage ? .home : previousTab
+        tab = target
+    }
+
+    func inspect(_ pack: ResourcePack, open target: Page) {
+        guard !busy else { return }
+        if current?.id == pack.id {
+            clearInspection()
+            open(target)
+            return
+        }
+        do {
+            guard let resources = Bundle.main.resourceURL else { throw PocketError("未找到 Core 资源") }
+            let tempCore = try PocketCore(resources: resources)
+            var documents = try pack.documents()
+            documents["collection"] = try collection(for: pack)
+            var params: JSON = [
+                "instanceId": "inspect-" + UUID().uuidString,
+                "assetRevision": pack.id,
+                "pack": documents,
+                "modelSettings": service.settings,
+                "textOnly": true,
+            ]
+            if FileManager.default.fileExists(atPath: profile(pack).path) {
+                params["saved"] = try Data(contentsOf: profile(pack)).object()
+            }
+            let reply = try tempCore.call("runtime.start", params)
+            inspectedPack = pack
+            inspectedView = reply.view
+            open(target)
+        } catch {
+            failure = error.localizedDescription
+            recordIssue("character.inspect", error: error)
+        }
+    }
+
+    func saveInspectedPreferences(_ values: [String: String]) -> Bool {
+        guard let pack = inspectedPack else { return command("character.preferences", values) }
+        do {
+            guard let resources = Bundle.main.resourceURL else { throw PocketError("未找到 Core 资源") }
+            let tempCore = try PocketCore(resources: resources)
+            var documents = try pack.documents()
+            documents["collection"] = try collection(for: pack)
+            var params: JSON = [
+                "instanceId": "pref-" + UUID().uuidString,
+                "assetRevision": pack.id,
+                "pack": documents,
+                "modelSettings": service.settings,
+                "textOnly": true,
+            ]
+            if FileManager.default.fileExists(atPath: profile(pack).path) {
+                params["saved"] = try Data(contentsOf: profile(pack)).object()
+            }
+            _ = try tempCore.call("runtime.start", params)
+            let reply = try tempCore.call("character.preferences", values)
+            try save(reply, for: pack)
+            inspectedView = reply.view
+            return true
+        } catch {
+            failure = error.localizedDescription
+            recordIssue("inspect.preferences", error: error)
+            return false
+        }
+    }
+
+    func clearInspection() {
+        inspectedPack = nil
+        inspectedView = [:]
+    }
+
     func importPackage(_ url: URL) {
         guard !busy else { return }
         busy = true
-        let library = library
+        let library = packageLibrary
         Task {
             defer {
                 busy = false
@@ -151,7 +323,10 @@ enum Page: String, Hashable, CaseIterable {
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
                     return try library.preview(url)
                 }.value
-            } catch { failure = error.localizedDescription }
+            } catch {
+                failure = error.localizedDescription
+                recordIssue("package.preview", error: error)
+            }
         }
     }
 
@@ -161,8 +336,9 @@ enum Page: String, Hashable, CaseIterable {
             preview = nil
         }
         do {
-            let pack = try library.install(item)
-            packages = try library.installed()
+            let pack = try packageLibrary.install(item)
+            packages = try packageLibrary.installed()
+            sync.scheduleMutationSync(immediate: true, app: self)
             if pack.isCollection {
                 reloadCollection()
                 open(.manage)
@@ -170,17 +346,24 @@ enum Page: String, Hashable, CaseIterable {
             } else {
                 open(.characters)
             }
-        } catch { failure = error.localizedDescription }
+        } catch {
+            failure = error.localizedDescription
+            recordIssue("package.install", error: error)
+        }
     }
 
     func uninstall(_ item: ResourcePack) {
         guard !busy else { return }
+        if inspectedPack?.id == item.id { clearInspection() }
         if current?.id == item.id && !stop() { return }
         do {
-            try FileManager.default.removeItem(at: item.folder)
+            try packageLibrary.uninstall(item)
             packages.removeAll { $0.id == item.id }
             if item.isCollection { reloadCollection() }
-        } catch { failure = error.localizedDescription }
+        } catch {
+            failure = error.localizedDescription
+            recordIssue("package.uninstall", error: error)
+        }
     }
 
     private(set) var collectionRevision = 0
@@ -217,6 +400,7 @@ enum Page: String, Hashable, CaseIterable {
     func profile(_ pack: ResourcePack) -> URL {
         root.appendingPathComponent("pocket-profile-" + pack.identity + ".json")
     }
+
     func save(_ reply: PocketCore.Reply, for pack: ResourcePack) throws {
         if let data = reply.save {
             try JSONSerialization.data(withJSONObject: data).write(to: profile(pack), options: .atomic)
@@ -229,43 +413,70 @@ enum Page: String, Hashable, CaseIterable {
         guard a != b else { return }
         if a != "/" { drafts[a] = (draft, action) }
         (draft, action) = drafts.removeValue(forKey: b) ?? ("", "")
+        clearAssistSuggestions()
     }
 
     func start(_ pack: ResourcePack, show: Bool = true, textOnly: Bool = false) {
+        Task { await startAsync(pack, show: show, textOnly: textOnly) }
+    }
+
+    func startAsync(_ pack: ResourcePack, show: Bool = true, textOnly: Bool = false) async {
         guard !busy else { return }
         if current?.id == pack.id {
             if show { open(.stage) }
             return
         }
         if current != nil && !command("runtime.save") { return }
+        guard let resources = Bundle.main.resourceURL else {
+            failure = "未找到 Core 资源"
+            return
+        }
+        let groupPack = collectionPack(for: pack)
+        let groupEnabled = groupPack.map { !UserDefaults.standard.bool(forKey: "disabled." + $0.identity) } ?? false
+        let groupSpoilers = groupPack.map { UserDefaults.standard.bool(forKey: "spoilers." + $0.identity) } ?? false
+        let profileURL = profile(pack)
+        let modelSettings = service.settings
+        let instanceID = UUID().uuidString
+
+        busy = true
+        defer { busy = false }
         do {
-            guard let resources = Bundle.main.resourceURL else { throw PocketError("未找到 Core 资源") }
-            let candidate = try PocketCore(resources: resources)
-            var documents = try pack.documents()
-            documents["collection"] = try collection(for: pack)
-            var params: JSON = [
-                "instanceId": UUID().uuidString, "assetRevision": pack.id, "pack": documents,
-                "modelSettings": service.settings,
-            ]
-            if FileManager.default.fileExists(atPath: profile(pack).path) {
-                params["saved"] = try Data(contentsOf: profile(pack)).object()
-            }
-            params["textOnly"] = textOnly
-            let reply = try candidate.call("runtime.start", params)
-            var next = Player()
-            let images = Textures(pack, documents)
-            try next.apply(reply.events) { images.image($0) != nil }
-            guard textOnly || !next.frame.isEmpty else { throw PocketError("角色没有首帧") }
-            try save(reply, for: pack)
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                let candidate = try PocketCore(resources: resources)
+                var documents = try pack.documents()
+                if let groupPack {
+                    documents["collection"] = try groupPack.collection(enabled: groupEnabled, spoilers: groupSpoilers)
+                } else {
+                    documents["collection"] = nil
+                }
+                var params: JSON = [
+                    "instanceId": instanceID, "assetRevision": pack.id, "pack": documents,
+                    "modelSettings": modelSettings, "textOnly": textOnly,
+                ]
+                if FileManager.default.fileExists(atPath: profileURL.path) {
+                    params["saved"] = try Data(contentsOf: profileURL).object()
+                }
+                let reply = try candidate.call("runtime.start", params)
+                var next = Player()
+                let images = Textures(pack, documents)
+                try next.apply(reply.events) { images.image($0) != nil }
+                guard textOnly || !next.frame.isEmpty else { throw PocketError("角色没有首帧") }
+                if let data = reply.save {
+                    try JSONSerialization.data(withJSONObject: data).write(to: profileURL, options: .atomic)
+                }
+                return PreparedStart(core: candidate, reply: reply, textures: images, player: next)
+            }.value
+
             self.textOnly = textOnly
-            switchDraft(from: view, to: reply.view)
+            clearInspection()
+            switchDraft(from: view, to: prepared.reply.view)
             paths.removeAll()
             showingConversation = false
             current = pack
-            textures = images
-            player = next
-            view = reply.view
-            core = candidate
+            textures = prepared.textures
+            player = prepared.player
+            view = prepared.reply.view
+            core = prepared.core
             if textOnly { return }
             #if os(iOS)
                 external.restore(for: pack)
@@ -273,15 +484,22 @@ enum Page: String, Hashable, CaseIterable {
             #endif
             effects.prepare(pack)
             refreshReminders()
+            care.schedule(app: self)
             connected = true
             UserDefaults.standard.set(pack.id, forKey: "activePack")
+            sync.scheduleMutationSync(immediate: true, app: self)
             if show { open(.stage) }
-        } catch { failure = error.localizedDescription }
+        } catch {
+            failure = error.localizedDescription
+            recordIssue("runtime.start", error: error)
+        }
     }
 
     @discardableResult func stop() -> Bool {
         guard !busy, command("runtime.save") else { return false }
         core = nil
+        care.stop()
+        clearAssistSuggestions()
         effects.prepare(nil)
         effects.schedule([:], force: true) { [weak self] in self?.failure = $0 }
         switchDraft(from: view, to: [:])
@@ -313,6 +531,7 @@ enum Page: String, Hashable, CaseIterable {
         view = reply.view
         if !textOnly {
             refreshReminders()
+            care.schedule(app: self)
             #if os(iOS)
                 updateWidget()
             #endif
@@ -324,55 +543,226 @@ enum Page: String, Hashable, CaseIterable {
         if !view.string("notice").isEmpty { failure = view.string("notice") }
     }
 
+    private static let syncTriggeringCommands: Set<String> = [
+        "memory.add", "memory.update", "memory.delete", "memory.extract", "memory.remember",
+        "session.update", "event.save", "event.delete", "wardrobe.confirm", "role.action",
+        "model.settings", "character.preferences", "book.save", "book.delete", "book.settings",
+        "chat.send",
+    ]
+
+    @ObservationIgnored private var chatLiveTimer: Task<Void, Never>?
+    @ObservationIgnored private var chatLivePack: ResourcePack?
+    @ObservationIgnored private var chatLivePosted = false
+
     @discardableResult func command(_ name: String, _ params: JSON = [:]) -> Bool {
         guard !busy, let core else { return false }
         do {
             let reply = try core.call(name, params)
             if let body = reply.transport {
                 busy = true
+                let charID = current?.identity ?? ""
+                let isChatSend = name == "chat.send"
+                let livePack = isChatSend ? current : nil
+                let accentHex = activePalette?.accent?.hexString
+                #if os(iOS)
+                    let bgTask = external.beginBackgroundWork("desket.\(name)")
+                    let avatarFile = isChatSend ? external.prepareAvatarFile(for: livePack) : nil
+                    if let livePack {
+                        chatLivePack = livePack
+                        chatLivePosted = false
+                        chatLiveTimer?.cancel()
+                        chatLiveTimer = Task { [weak self] in
+                            guard let self else { return }
+                            if self.foreground {
+                                try? await Task.sleep(for: .milliseconds(1200))
+                            }
+                            guard !Task.isCancelled, self.chatLivePack?.id == livePack.id, !self.chatLivePosted else { return }
+                            self.chatLivePosted = true
+                            self.external.startOrUpdateProgress(
+                                kind: .chat,
+                                accentHex: accentHex,
+                                state: .init(
+                                    title: String(livePack.name.prefix(40)),
+                                    subtitle: "",
+                                    detail: ExternalCompanion.snippet(self.streaming),
+                                    avatarFile: avatarFile,
+                                    step: nil,
+                                    totalSteps: nil,
+                                    progress: nil,
+                                    completed: false))
+                        }
+                    }
+                #endif
                 Task {
                     defer {
                         busy = false
                         streaming = ""
                         sending = ""
+                        #if os(iOS)
+                            external.endBackgroundWork(bgTask)
+                        #endif
                         syncActivity()
                     }
                     let result: JSON
                     do {
-                        let response = try await service.request(body) { text in self.streaming = try core.delta(text) }
+                        let response = try await service.request(body, character: charID, feature: name) { text in
+                            let partial = try core.delta(text)
+                            self.streaming = partial
+                            #if os(iOS)
+                                if let livePack, self.chatLivePosted || !self.foreground {
+                                    self.chatLivePosted = true
+                                    self.external.startOrUpdateProgress(
+                                        kind: .chat,
+                                        accentHex: accentHex,
+                                        state: .init(
+                                            title: String(livePack.name.prefix(40)),
+                                            subtitle: "",
+                                            detail: ExternalCompanion.snippet(partial),
+                                            avatarFile: avatarFile,
+                                            step: nil,
+                                            totalSteps: nil,
+                                            progress: nil,
+                                            completed: false),
+                                        throttle: 0.9)
+                                }
+                            #endif
+                        }
                         result = ["body": response]
-                    } catch { result = ["error": error.localizedDescription] }
+                    } catch {
+                        recordIssue(name, error: error)
+                        result = ["error": error.localizedDescription]
+                    }
                     do {
                         let final = try core.finish(result)
                         try publish(final)
-                        if name == "chat.send" { clearSentMessage(final) }
-                    } catch { failure = error.localizedDescription }
+                        if isChatSend {
+                            clearSentMessage(final)
+                            postChatHooks()
+                        }
+                        #if os(iOS)
+                            if let livePack {
+                                chatLiveTimer?.cancel()
+                                chatLiveTimer = nil
+                                let shouldFinish = chatLivePosted || !foreground
+                                chatLivePack = nil
+                                chatLivePosted = false
+                                let last = final.view.rows("messages").last
+                                let replied = last?.string("role") == "assistant" && last?.string("id") != previousMessageID
+                                if replied && shouldFinish {
+                                    external.completeProgress(
+                                        kind: .chat,
+                                        accentHex: accentHex,
+                                        state: .init(
+                                            title: String(livePack.name.prefix(40)),
+                                            subtitle: "",
+                                            detail: ExternalCompanion.snippet(last?.string("text") ?? ""),
+                                            avatarFile: avatarFile,
+                                            step: nil,
+                                            totalSteps: nil,
+                                            progress: nil,
+                                            completed: true),
+                                        dismissAfter: 14)
+                                } else if shouldFinish {
+                                    external.endProgress(kind: .chat)
+                                }
+                            }
+                        #endif
+                        if Self.syncTriggeringCommands.contains(name) && !textOnly {
+                            sync.scheduleMutationSync(app: self)
+                        }
+                    } catch {
+                        #if os(iOS)
+                            if livePack != nil {
+                                chatLiveTimer?.cancel()
+                                chatLiveTimer = nil
+                                chatLivePack = nil
+                                if chatLivePosted { external.endProgress(kind: .chat) }
+                                chatLivePosted = false
+                            }
+                        #endif
+                        failure = error.localizedDescription
+                        recordIssue(name + ".finish", error: error)
+                    }
                 }
             } else {
                 try publish(reply)
-                if name == "chat.send" { clearSentMessage(reply) }
+                if name == "chat.send" {
+                    clearSentMessage(reply)
+                    postChatHooks()
+                }
+                if Self.syncTriggeringCommands.contains(name) && !textOnly {
+                    sync.scheduleMutationSync(app: self)
+                }
             }
             return true
         } catch {
             failure = error.localizedDescription
+            recordIssue(name, error: error)
             return false
         }
     }
 
-    func assist(_ kind: Assistance) async throws -> [String] {
-        guard !busy, foreground, let core, service.enabled else { throw PocketError("当前无法使用对话辅助") }
-        let prefix = kind == .complete ? draft : ""
-        var params: JSON = [
-            "kind": kind.rawValue, "sessionId": view.object("session").string("id"), "prefix": prefix,
-            "settings": [kind.rawValue: ["enabled": true, "model": ""] as JSON],
-        ]
-        let prepared = try core.call("assist.prepare", params).view
-        busy = true
-        defer {
-            busy = false
-            syncActivity()
+    // MARK: - Core Helpers for Sync & Proactive Care
+
+    func callCoreReadOnly(_ method: String, _ params: JSON = [:]) -> JSON? {
+        guard !busy, let core else { return nil }
+        return try? core.call(method, params).view
+    }
+
+    func callCore(_ method: String, _ params: JSON = [:]) -> JSON? {
+        guard !busy, let core else { return nil }
+        do {
+            let reply = try core.call(method, params)
+            if let current { try save(reply, for: current) }
+            if reply.view["messages"] != nil {
+                try publish(reply)
+            }
+            return reply.view
+        } catch {
+            recordIssue(method, error: error)
+            return nil
         }
-        let response = try await service.request(prepared.object("body")) { _ in }
+    }
+
+    func syncRead(scope: JSON) -> JSON? {
+        guard !busy, let core else { return nil }
+        return try? core.call("sync.read", ["scope": scope]).view.object("value")
+    }
+
+    func syncApply(scope: JSON, value: JSON) throws {
+        guard !busy, let core else { throw PocketError("角色正忙，稍后再试") }
+        let reply = try core.call("sync.apply", ["scope": scope, "value": value])
+        try publish(reply)
+    }
+
+    // MARK: - Chat Assistance (Manual + Automatic Triggers)
+
+    func clearAssistSuggestions() {
+        suggestTask?.cancel()
+        suggestTask = nil
+        completeTask?.cancel()
+        completeTask = nil
+        suggestedReplies = []
+        draftCompletion = ""
+    }
+
+    func assist(_ kind: Assistance, sessionID: String? = nil, forceEnable: Bool = false) async throws -> [String] {
+        guard !busy, foreground, let core, service.enabled else { throw PocketError("当前无法使用对话辅助") }
+        let sid = sessionID ?? view.object("session").string("id")
+        let charID = current?.identity ?? ""
+        let prefix = kind == .complete ? draft : ""
+        let prompts = AssistSettings.promptsPayload(for: kind, characterID: charID)
+        var params: JSON = [
+            "kind": kind.rawValue,
+            "sessionId": sid,
+            "prefix": prefix,
+            "settings": assistSettings.hostPayload(for: kind, forceEnable: forceEnable),
+        ]
+        if !prompts.isEmpty { params["prompts"] = prompts }
+        let prepared = try core.call("assist.prepare", params).view
+        let expectedBase = service.base
+        let response = try await service.requestAssist(
+            prepared.object("body"), expectedBase: expectedBase, character: charID, kind: kind.rawValue)
         try Task.checkCancellation()
         guard foreground, self.core === core else { throw PocketError("会话已切换") }
         params["revision"] = prepared.string("revision")
@@ -382,7 +772,8 @@ enum Page: String, Hashable, CaseIterable {
         case .title:
             try publish(answer)
             return []
-        case .suggest: return answer.view["suggestions"] as? [String] ?? []
+        case .suggest:
+            return answer.view["suggestions"] as? [String] ?? []
         case .complete:
             let suffix = answer.view.string("suffix")
             guard !suffix.isEmpty else { throw PocketError("当前草稿没有可补充的内容") }
@@ -390,13 +781,116 @@ enum Page: String, Hashable, CaseIterable {
         }
     }
 
+    private func postChatHooks() {
+        // 1. Auto-title on first turn of auto-titled sessions
+        if service.enabled && assistSettings.title.enabled {
+            let sess = view.object("session")
+            let isAuto = sess["automaticTitle"] != nil && !(sess["automaticTitle"] is NSNull)
+            if isAuto && Int(sess.number("messageCount")) >= 2 {
+                let sid = sess.string("id")
+                Task { [weak self] in
+                    _ = try? await self?.assist(.title, sessionID: sid)
+                }
+            }
+        }
+        // 2. Auto memory extraction when pending queue reaches batch threshold
+        if !textOnly && !service.memory.isEmpty && view.object("memorySettings").flag("due") {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self, !self.busy, self.view.object("memorySettings").flag("due") else { return }
+                self.command("memory.extract")
+            }
+        }
+        // 3. Auto reply suggestions if chat is open
+        refreshAutoSuggestionsIfNeeded()
+    }
+
+    func refreshAutoSuggestionsIfNeeded() {
+        suggestTask?.cancel()
+        guard service.enabled, assistSettings.suggest.enabled,
+            foreground, !busy, draft.isEmpty, action.isEmpty,
+            showingConversation || page == .direct
+        else {
+            suggestedReplies = []
+            return
+        }
+        let rows = view.rows("messages")
+        if let last = rows.last, last.string("role") == "user" {
+            suggestedReplies = []
+            return
+        }
+        let sid = view.object("session").string("id")
+        let lastID = rows.last?.string("id") ?? "empty"
+        let key = "\(current?.id ?? ""):\(sid):\(lastID)"
+        suggestTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let items = try await self.suggestionCache.get(key: key) {
+                    try await self.assist(.suggest)
+                }
+                guard !Task.isCancelled, self.draft.isEmpty, self.view.object("session").string("id") == sid else {
+                    return
+                }
+                withAnimation(.snappy) { self.suggestedReplies = items }
+            } catch {
+                // Keep quiet on background auto-suggestion errors
+            }
+        }
+    }
+
+    func scheduleDraftCompletion() {
+        completeTask?.cancel()
+        draftCompletion = ""
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard service.enabled, assistSettings.complete.enabled,
+            foreground, !busy, !trimmed.isEmpty, draft.utf16.count < 2000
+        else { return }
+        let snapshot = draft
+        let sid = view.object("session").string("id")
+        completeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            guard let self, !Task.isCancelled, self.draft == snapshot,
+                self.view.object("session").string("id") == sid, !self.busy
+            else { return }
+            do {
+                let answers = try await self.assist(.complete)
+                guard !Task.isCancelled, self.draft == snapshot, let suffix = answers.first, !suffix.isEmpty else {
+                    return
+                }
+                withAnimation(.snappy) { self.draftCompletion = suffix }
+            } catch {
+                // Silent fail for predictive completion
+            }
+        }
+    }
+
+    func acceptCompletion() {
+        guard !draftCompletion.isEmpty else { return }
+        let combined = draft + draftCompletion
+        draft = String(combined.prefix(2000))
+        draftCompletion = ""
+    }
+
     func send() {
         guard !busy else { return }
+        clearAssistSuggestions()
         previousMessageID = view.rows("messages").last?.string("id") ?? ""
         sending = draft
         command("chat.send", ["text": draft, "action": action, "textOnly": textOnly || page == .direct])
         if !busy { sending = "" }
     }
+
+    func sendQuickReply(_ text: String) {
+        guard !busy, current != nil else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        clearAssistSuggestions()
+        previousMessageID = view.rows("messages").last?.string("id") ?? ""
+        sending = trimmed
+        command("chat.send", ["text": trimmed, "action": "", "textOnly": true])
+        if !busy { sending = "" }
+    }
+
     private func clearSentMessage(_ reply: PocketCore.Reply) {
         if let last = reply.view.rows("messages").last, last.string("role") == "assistant",
             last.string("id") != previousMessageID, reply.save != nil
@@ -405,18 +899,52 @@ enum Page: String, Hashable, CaseIterable {
             action = ""
         }
     }
+
     func touch(_ point: CGPoint) { command("role.touch", ["x": point.x, "y": point.y]) }
     func refreshReminders(force: Bool = false) {
         effects.schedule(view, force: force) { [weak self] in self?.failure = $0 }
     }
+
     func activity(_ active: Bool) {
         #if os(iOS)
             if active && !textOnly { external.restore(for: current) }
+            if active && chatLivePack == nil {
+                external.endProgress(kind: .chat)
+            } else if !active, let livePack = chatLivePack {
+                chatLivePosted = true
+                let avatarFile = external.prepareAvatarFile(for: livePack)
+                external.startOrUpdateProgress(
+                    kind: .chat,
+                    accentHex: activePalette?.accent?.hexString,
+                    state: .init(
+                        title: String(livePack.name.prefix(40)),
+                        subtitle: "",
+                        detail: ExternalCompanion.snippet(streaming),
+                        avatarFile: avatarFile,
+                        step: nil,
+                        totalSteps: nil,
+                        progress: nil,
+                        completed: false))
+            }
         #endif
         foreground = active
-        if !active { effects.stopVoice() }
+        if !active {
+            effects.stopVoice()
+            care.stop()
+            sync.stopSchedulers()
+            #if os(iOS)
+                sync.scheduleBackgroundRefresh()
+            #endif
+        } else if !textOnly {
+            care.schedule(app: self)
+            sync.restartSchedulers(app: self)
+            if sync.automaticReady {
+                Task { await sync.syncNow(manual: false, app: self) }
+            }
+        }
         syncActivity()
     }
+
     private func syncActivity() {
         guard !busy, core != nil, foreground != connected else { return }
         if command("runtime.activity", ["active": foreground]) { connected = foreground }

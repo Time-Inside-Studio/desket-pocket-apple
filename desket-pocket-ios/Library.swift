@@ -6,6 +6,7 @@ struct Library: View {
     @State private var removing: ResourcePack?
     @State private var query = ""
     @State private var kind = 0
+
     private var matches: [ResourcePack] {
         (resources ? app.packages : app.characters).filter { item in
             (kind == 0 || item.isCollection == (kind == 2))
@@ -13,76 +14,208 @@ struct Library: View {
                     || [item.name, item.version, item.identity].contains { $0.localizedCaseInsensitiveContains(query) })
         }
     }
+
+    private var groupedCharacters: [(group: ResourcePack?, members: [ResourcePack])] {
+        let chars = matches.filter { !$0.isCollection }
+        var byGroup: [String: (group: ResourcePack, members: [ResourcePack])] = [:]
+        var ungrouped: [ResourcePack] = []
+        for pack in chars {
+            if let group = app.collectionPack(for: pack) {
+                var bucket = byGroup[group.id] ?? (group, [])
+                bucket.members.append(pack)
+                byGroup[group.id] = bucket
+            } else {
+                ungrouped.append(pack)
+            }
+        }
+        var sections: [(ResourcePack?, [ResourcePack])] = byGroup.values
+            .sorted { $0.group.name < $1.group.name }
+            .map { ($0.group, $0.members) }
+        if !ungrouped.isEmpty {
+            sections.append((nil, ungrouped))
+        }
+        return sections
+    }
+
     var body: some View {
         List {
             if resources && !app.packages.isEmpty {
-                Picker("资源类型", selection: $kind) {
-                    Text("全部").tag(0)
-                    Text("角色").tag(1)
-                    Text("集合").tag(2)
-                }.pickerStyle(.segmented)
+                Section {
+                    Picker("资源类型", selection: $kind) {
+                        Text("全部").tag(0)
+                        Text("角色").tag(1)
+                        Text("集合").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
             }
+
             if matches.isEmpty {
                 if query.isEmpty {
                     ContentUnavailableView {
                         Label(resources ? "暂无匹配的资源包" : "还没有角色", systemImage: resources ? "shippingbox" : "person.2")
                     } description: {
-                        Text("从“文件”选择 .petpkg 资源包，确认信息后安装。")
+                        Text("从“文件”选择 .petpkg 资源包，或连接电脑同步资源包。")
                     } actions: {
                         Button("选择资源包") { app.importing = true }.buttonStyle(.borderedProminent)
-                    }.listRowBackground(Color.clear)
+                        Button("设备同步") { app.open(.sync) }.buttonStyle(.bordered)
+                    }
+                    .listRowBackground(Color.clear)
                 } else {
                     ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
                 }
-            }
-            ForEach(matches) { pack in
-                Section {
-                    HStack(spacing: 14) {
-                        if let avatar = pack.avatar, let image = Textures.decode(avatar, maxSize: 200) {
-                            Image(decorative: image, scale: 1).resizable().scaledToFit().frame(width: 50, height: 60)
+            } else if !resources {
+                ForEach(groupedCharacters.indices, id: \.self) { idx in
+                    let bucket = groupedCharacters[idx]
+                    Section {
+                        if let group = bucket.group {
+                            CollectionHeroBanner(group: group, members: bucket.members)
+                                .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                            if let representative = bucket.members.first {
+                                Button {
+                                    app.inspect(representative, open: .relations)
+                                } label: {
+                                    Label("查看 \(group.name) 人物关系网", systemImage: Page.relations.symbol)
+                                        .font(.subheadline)
+                                }
+                            }
+                        }
+                        ForEach(bucket.members) { pack in
+                            characterRow(pack)
+                        }
+                    } header: {
+                        Text(bucket.group?.name ?? "独立角色")
+                    }
+                }
+            } else {
+                ForEach(matches) { pack in
+                    Section {
+                        resourceRow(pack)
+                        if pack.isCollection {
+                            CollectionOptions(pack: pack)
                         } else {
-                            Image(systemName: pack.isCollection ? "square.stack.3d.up" : "person.crop.circle").font(
-                                .title
-                            ).foregroundStyle(.tint)
+                            characterActionBar(pack)
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(pack.name).font(.headline)
-                            Text((pack.isCollection ? "集合包 · " : "角色包 · ") + pack.version).font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Menu {
-                            Button("卸载", systemImage: "trash", role: .destructive) { removing = pack }
-                        } label: {
-                            Label("管理" + pack.name, systemImage: "ellipsis.circle").labelStyle(.iconOnly).frame(
-                                width: 44, height: 44)
-                        }
-                        .buttonStyle(.borderless)
-                    }.swipeActions(allowsFullSwipe: false) {
-                        Button("卸载", systemImage: "trash", role: .destructive) { removing = pack }
-                    }
-                    if pack.isCollection {
-                        CollectionOptions(pack: pack)
-                    } else {
-                        if app.current?.id == pack.id { links([.profile, .preferences]) }
-                        Button(app.current?.id == pack.id ? "返回陪伴" : "启动角色") { app.start(pack) }
                     }
                 }
             }
-        }.grouped().searchable(text: $query, prompt: "名称、版本或标识符")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("选择资源包", systemImage: "plus") { app.importing = true }.disabled(app.busy)
-                }
-            }.disabled(app.busy)
-            .confirmationDialog(
-                "卸载资源包？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                presenting: removing
-            ) { item in
-                Button("卸载 " + item.name + " " + item.version, role: .destructive) { app.uninstall(item) }
-            } message: { _ in
-                Text("将保留本机存档、聊天记录和其他版本。")
+        }
+        .grouped()
+        .scrollContentBackground(.hidden)
+        .searchable(text: $query, prompt: "名称、版本或标识符")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("导入资源包", systemImage: "plus") { app.importing = true }.disabled(app.busy)
             }
+        }
+        .disabled(app.busy)
+        .confirmationDialog(
+            "卸载资源包？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { item in
+            Button("卸载 \(item.name) \(item.version)", role: .destructive) { app.uninstall(item) }
+        } message: { _ in
+            Text("将保留本机存档、聊天记录和其他版本，且同步不会自动回装此已卸载版本。")
+        }
+    }
+
+    private func characterRow(_ pack: ResourcePack) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            resourceRow(pack)
+            characterActionBar(pack)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func resourceRow(_ pack: ResourcePack) -> some View {
+        let isActive = app.current?.id == pack.id
+        return HStack(spacing: 14) {
+            if let avatar = pack.avatar, let image = Textures.decode(avatar, maxSize: 200) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 52, height: 60)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                Image(systemName: pack.isCollection ? "square.stack.3d.up.fill" : "person.crop.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(.indigo)
+                    .frame(width: 52, height: 60)
+                    .background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(pack.name).font(.headline)
+                    if isActive {
+                        Text("陪伴中")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.pink)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.pink.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text((pack.isCollection ? "集合包 · " : "角色包 · ") + pack.version)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if resources {
+                    Text(pack.identity)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            Menu {
+                if !pack.isCollection {
+                    Button("角色档案", systemImage: Page.profile.symbol) { app.inspect(pack, open: .profile) }
+                    Button("相处设置", systemImage: Page.preferences.symbol) { app.inspect(pack, open: .preferences) }
+                    Button("人物关系", systemImage: Page.relations.symbol) { app.inspect(pack, open: .relations) }
+                    Divider()
+                }
+                Button("卸载此版本", systemImage: "trash", role: .destructive) { removing = pack }
+            } label: {
+                Label("管理" + pack.name, systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+        }
+        .swipeActions(allowsFullSwipe: false) {
+            Button("卸载", systemImage: "trash", role: .destructive) { removing = pack }
+        }
+    }
+
+    private func characterActionBar(_ pack: ResourcePack) -> some View {
+        let isActive = app.current?.id == pack.id
+        return HStack(spacing: 8) {
+            Button {
+                app.start(pack)
+            } label: {
+                Label(isActive ? "返回陪伴" : "启动角色", systemImage: isActive ? "heart.fill" : "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                app.inspect(pack, open: .profile)
+            } label: {
+                Label("档案", systemImage: Page.profile.symbol)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button {
+                app.inspect(pack, open: .preferences)
+            } label: {
+                Label("设置", systemImage: Page.preferences.symbol)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
     }
 }
 
@@ -101,7 +234,15 @@ private struct CollectionOptions: View {
     var body: some View {
         let versions = app.packages.filter { $0.isCollection && $0.identity == pack.identity }
         let active = versions.first { $0.id == selected } ?? versions.first
-        if !pack.manifest.string("description").isEmpty { Text(pack.manifest.string("description")) }
+        let members = pack.manifest.rows("members")
+        if !pack.manifest.string("description").isEmpty {
+            Text(pack.manifest.string("description"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        if !members.isEmpty {
+            LabeledContent("成员数量", value: "\(members.count) 位角色")
+        }
         if active?.id == pack.id {
             Toggle(
                 "集合世界书",

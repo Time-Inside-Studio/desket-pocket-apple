@@ -49,45 +49,298 @@ struct SceneBackground: View {
     }
 }
 
+// MARK: - Collection Hero Banner (Theme Background + Layered Members)
+
+struct CollectionHeroBanner: View {
+    let group: ResourcePack
+    let members: [ResourcePack]
+    @State private var background: CGImage?
+    @State private var overlays: [CGImage] = []
+
+    var body: some View {
+        let palette = ConversationPalette.from(collection: group)
+        ZStack(alignment: .bottomLeading) {
+            if let background {
+                Image(decorative: background, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                LinearGradient(
+                    colors: [
+                        (palette?.accent?.color ?? .indigo).opacity(0.28),
+                        (palette?.background?.color ?? .teal).opacity(0.18),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+
+            ForEach(overlays.indices, id: \.self) { idx in
+                Image(decorative: overlays[idx], scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.55)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(group.name)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                let desc = group.manifest.string("description")
+                if !desc.isEmpty {
+                    Text(desc)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.86))
+                        .lineLimit(2)
+                }
+            }
+            .padding(14)
+        }
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .task(id: group.id + String(members.count)) {
+            let groupCopy = group
+            let membersCopy = members
+            let loaded = await Task.detached(priority: .utility) { () -> (CGImage?, [CGImage]) in
+                let bgURL = (try? groupCopy.backgrounds())?.first?.url
+                let bgImg = bgURL.flatMap { Textures.decode($0, maxSize: 1024) }
+
+                let theme = try? groupCopy.collectionDocument("theme")
+                let order = theme?.object("scene")["layerOrder"] as? [String] ?? []
+                let sorted = membersCopy.sorted { a, b in
+                    let ia = order.firstIndex(of: a.identity) ?? Int.max
+                    let ib = order.firstIndex(of: b.identity) ?? Int.max
+                    return ia == ib ? a.name < b.name : ia < ib
+                }
+                var imgs: [CGImage] = []
+                for m in sorted.prefix(12) {
+                    if let layerURL = m.collectionLayerURL(for: groupCopy),
+                        let img = Textures.decode(layerURL, maxSize: 720)
+                    {
+                        imgs.append(img)
+                    }
+                }
+                return (bgImg, imgs)
+            }.value
+            if !Task.isCancelled {
+                background = loaded.0
+                overlays = loaded.1
+            }
+        }
+    }
+}
+
+// MARK: - Interactive Radial Relationship Graph
+
+struct RelationshipOrbitCanvas: View {
+    let centerName: String
+    let peers: [RelationshipMap.Person]
+    let selectedPeerID: String?
+    let onSelect: (RelationshipMap.Person) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let displayed = Array(peers.prefix(14))
+        GeometryReader { geo in
+            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            let radius = min(center.x, center.y) * 0.68
+            let accentColor = Color.indigo
+
+            Canvas { ctx, size in
+                // Guide orbit circle
+                let orbitRect = CGRect(
+                    x: center.x - radius, y: center.y - radius,
+                    width: radius * 2, height: radius * 2)
+                ctx.stroke(
+                    Path(ellipseIn: orbitRect),
+                    with: .color(.secondary.opacity(0.24)),
+                    style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+
+                // Edges & Peer nodes
+                for (idx, peer) in displayed.enumerated() {
+                    let angle = Double(idx) * 2.0 * .pi / Double(max(1, displayed.count)) - .pi / 2.0
+                    let pos = CGPoint(
+                        x: center.x + radius * cos(angle),
+                        y: center.y + radius * sin(angle))
+                    let isSelected = peer.id == selectedPeerID
+
+                    var edge = Path()
+                    edge.move(to: center)
+                    edge.addLine(to: pos)
+                    ctx.stroke(
+                        edge,
+                        with: .color(isSelected ? accentColor : .secondary.opacity(0.32)),
+                        lineWidth: isSelected ? 2.5 : 1.2)
+
+                    if isSelected {
+                        let halo = CGRect(x: pos.x - 18, y: pos.y - 18, width: 36, height: 36)
+                        ctx.fill(Path(ellipseIn: halo), with: .color(accentColor.opacity(0.18)))
+                    }
+                    let nodeR: CGFloat = isSelected ? 12 : 9
+                    let nodeRect = CGRect(x: pos.x - nodeR, y: pos.y - nodeR, width: nodeR * 2, height: nodeR * 2)
+                    ctx.fill(
+                        Path(ellipseIn: nodeRect),
+                        with: .color(isSelected ? accentColor : .secondary.opacity(0.75)))
+                    let core = CGRect(x: pos.x - 3, y: pos.y - 3, width: 6, height: 6)
+                    ctx.fill(Path(ellipseIn: core), with: .color(.white))
+
+                    let shortName = String(peer.name.prefix(5))
+                    let labelText = Text(shortName)
+                        .font(.caption2.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? accentColor : .primary)
+                    let labelY = pos.y < center.y ? max(12, pos.y - 22) : min(size.height - 12, pos.y + 22)
+                    let labelX = min(size.width - 28, max(28, pos.x))
+                    ctx.draw(ctx.resolve(labelText), at: CGPoint(x: labelX, y: labelY))
+                }
+
+                // Center node
+                let haloR: CGFloat = 25
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: center.x - haloR, y: center.y - haloR, width: haloR * 2, height: haloR * 2)),
+                    with: .color(accentColor.opacity(0.16)))
+                let centerR: CGFloat = 18
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: center.x - centerR, y: center.y - centerR, width: centerR * 2, height: centerR * 2)),
+                    with: .color(accentColor))
+                let initial = String(centerName.prefix(1))
+                let centerLabel = Text(initial).font(.subheadline.bold()).foregroundStyle(.white)
+                ctx.draw(ctx.resolve(centerLabel), at: center)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture().onEnded { value in
+                    let pt = value.location
+                    var best: (RelationshipMap.Person, CGFloat)?
+                    for (idx, peer) in displayed.enumerated() {
+                        let angle = Double(idx) * 2.0 * .pi / Double(max(1, displayed.count)) - .pi / 2.0
+                        let pos = CGPoint(
+                            x: center.x + radius * cos(angle),
+                            y: center.y + radius * sin(angle))
+                        let dist = hypot(pt.x - pos.x, pt.y - pos.y)
+                        if dist <= 34, best == nil || dist < best!.1 {
+                            best = (peer, dist)
+                        }
+                    }
+                    if let hit = best?.0 {
+                        #if os(iOS)
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        #endif
+                        onSelect(hit)
+                    }
+                }
+            )
+        }
+        .frame(height: 244)
+    }
+}
+
 struct Relationships: View {
     @Environment(Pocket.self) private var app
+    var initialPack: ResourcePack? = nil
     @State private var graph: RelationshipMap?
     @State private var focus = ""
+    @State private var selectedPeer = ""
     @State private var problem: String?
+
+    private var targetPack: ResourcePack? { initialPack ?? app.inspectedPack ?? app.current }
+
     var body: some View {
         Group {
             if let graph {
                 let nearby = graph.links.filter { $0.from == focus || $0.to == focus }
+                let peerIDs = Array(NSOrderedSet(array: nearby.map { $0.from == focus ? $0.to : $0.from })) as? [String] ?? []
+                let peers = peerIDs.compactMap { pid in graph.people.first { $0.id == pid } }
+                let focusedPerson = graph.people.first { $0.id == focus }
+
                 List {
                     Section {
+                        if !peers.isEmpty {
+                            RelationshipOrbitCanvas(
+                                centerName: focusedPerson?.name ?? "角色",
+                                peers: peers,
+                                selectedPeerID: selectedPeer.isEmpty ? peers.first?.id : selectedPeer
+                            ) { tapped in
+                                withAnimation(.snappy) {
+                                    if selectedPeer == tapped.id {
+                                        focus = tapped.id
+                                        selectedPeer = ""
+                                    } else {
+                                        selectedPeer = tapped.id
+                                    }
+                                }
+                            }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
+                        }
                         Picker("中心人物", selection: $focus) {
                             ForEach(graph.people) { person in Text(person.name).tag(person.id) }
                         }
-                        if let selected = graph.people.first(where: { $0.id == focus }),
-                            let pack = app.characters.first(where: { $0.identity == selected.characterID })
+                        .onChange(of: focus) { selectedPeer = "" }
+
+                        if let selected = focusedPerson,
+                            let pack = app.characters.first(where: { $0.identity == selected.characterID }),
+                            pack.id != app.current?.id
                         {
-                            Button("与" + pack.name + "一起陪伴", systemImage: "heart") { app.start(pack) }.disabled(
-                                app.busy)
+                            Button("与 \(pack.name) 一起陪伴", systemImage: "heart.fill") {
+                                app.start(pack)
+                            }
+                            .disabled(app.busy)
+                        }
+                    } footer: {
+                        if !peers.isEmpty {
+                            Text("轻点图上节点查看详情，再次轻点可将其设为中心人物。")
                         }
                     }
-                    Section("相关人物") {
-                        if nearby.isEmpty { Text("暂无可见关系").foregroundStyle(.secondary) }
+
+                    Section("相关人物（\(nearby.count)）") {
+                        if nearby.isEmpty {
+                            Text("暂无可见关系").foregroundStyle(.secondary)
+                        }
                         ForEach(nearby.indices, id: \.self) { i in
                             let edge = nearby[i]
-                            let peer = edge.from == focus ? edge.to : edge.from
-                            if let person = graph.people.first(where: { $0.id == peer }) {
+                            let peerID = edge.from == focus ? edge.to : edge.from
+                            if let person = graph.people.first(where: { $0.id == peerID }) {
+                                let isHighlighted = peerID == selectedPeer
                                 Button {
-                                    focus = peer
+                                    withAnimation(.snappy) {
+                                        focus = peerID
+                                        selectedPeer = ""
+                                    }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Label(
-                                            person.name,
-                                            systemImage: edge.from == focus ? "arrow.up.right" : "arrow.down.left"
-                                        ).font(.headline)
-                                        Text(edge.title).foregroundStyle(.secondary)
-                                        if !edge.details.isEmpty { Text(edge.details).font(.subheadline) }
-                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityHint("切换中心人物")
+                                        HStack {
+                                            Label(
+                                                person.name,
+                                                systemImage: edge.from == focus ? "arrow.up.right" : "arrow.down.left"
+                                            )
+                                            .font(.headline)
+                                            .foregroundStyle(isHighlighted ? Color.indigo : .primary)
+                                            Spacer()
+                                            Text(edge.title)
+                                                .font(.caption.weight(.medium))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    (isHighlighted ? Color.indigo : .secondary).opacity(0.14),
+                                                    in: Capsule())
+                                        }
+                                        if !edge.details.isEmpty {
+                                            Text(edge.details)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("切换中心人物")
                             }
                         }
                     }
@@ -97,11 +350,12 @@ struct Relationships: View {
             } else {
                 ProgressView()
             }
-        }.task(id: app.collectionRevision) {
+        }
+        .task(id: "\(app.collectionRevision)-\(targetPack?.id ?? "")") {
             problem = nil
             graph = nil
-            guard let pack = app.current else {
-                problem = "请先启动角色"
+            guard let pack = targetPack else {
+                problem = "请先启动或选择一位角色"
                 return
             }
             let group = app.collectionPack(for: pack)
@@ -117,10 +371,12 @@ struct Relationships: View {
                     try RelationshipMap(group: group, members: members, spoilers: spoilers)
                 }.value
                 if !Task.isCancelled {
-                    focus = result.people.first { $0.characterID == pack.identity }?.id ?? ""
+                    focus = result.people.first { $0.characterID == pack.identity }?.id ?? result.people.first?.id ?? ""
                     graph = result
                 }
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
         }
     }
 }

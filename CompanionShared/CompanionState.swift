@@ -6,10 +6,21 @@
     nonisolated struct CompanionSnapshot: Codable, Equatable {
         static let kind = "DesketCompanion"
         static let link = URL(string: "desket-pocket://companion")!
-        static var file: URL? {
+        static let groupsLink = URL(string: "desket-pocket://groups")!
+        static let syncLink = URL(string: "desket-pocket://sync")!
+        static var groupDirectory: URL? {
             guard let group = Bundle.main.object(forInfoDictionaryKey: "DesketGroup") as? String else { return nil }
-            return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
-                .appendingPathComponent("Companion.json")
+            return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        }
+        static var file: URL? {
+            groupDirectory?.appendingPathComponent("Companion.json")
+        }
+        static func liveAvatarURL(_ fileName: String?) -> URL? {
+            guard let fileName, !fileName.isEmpty,
+                !fileName.contains("/"), !fileName.contains("..")
+            else { return nil }
+            return groupDirectory?.appendingPathComponent("live-avatars", isDirectory: true)
+                .appendingPathComponent(fileName)
         }
         let name: String
         let hunger: Int
@@ -26,5 +37,36 @@
         let name: String
         let packID: String
         let started: Date
+        let avatarFile: String?
+        let accentHex: String?
+    }
+
+    nonisolated enum CompanionProgressKind: String, Codable, Hashable {
+        case chat
+        case group
+        case sync
+
+        var link: URL {
+            switch self {
+            case .chat: CompanionSnapshot.link
+            case .group: CompanionSnapshot.groupsLink
+            case .sync: CompanionSnapshot.syncLink
+            }
+        }
+    }
+
+    nonisolated struct CompanionProgress: ActivityAttributes {
+        struct ContentState: Codable, Hashable {
+            let title: String
+            let subtitle: String
+            let detail: String
+            let avatarFile: String?
+            let step: Int?
+            let totalSteps: Int?
+            let progress: Double?
+            let completed: Bool
+        }
+        let kind: CompanionProgressKind
+        let accentHex: String?
     }
 #endif

@@ -2,20 +2,85 @@ import AVFAudio
 import Foundation
 import UserNotifications
 
+final class NotificationCoordinator: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = NotificationCoordinator()
+    nonisolated static let careCategory = "desket.category.care"
+    nonisolated static let eventCategory = "desket.category.event"
+    nonisolated static let replyAction = "desket.action.reply"
+
+    @MainActor var onOpenChat: (() -> Void)?
+    @MainActor var onQuickReply: ((String) -> Void)?
+
+    func registerCategories() {
+        let reply = UNTextInputNotificationAction(
+            identifier: Self.replyAction,
+            title: "直接回复",
+            options: [],
+            textInputButtonTitle: "发送",
+            textInputPlaceholder: "回复伙伴…"
+        )
+        let careCat = UNNotificationCategory(
+            identifier: Self.careCategory, actions: [reply], intentIdentifiers: [], options: [])
+        let eventCat = UNNotificationCategory(
+            identifier: Self.eventCategory, actions: [reply], intentIdentifiers: [], options: [])
+        let center = UNUserNotificationCenter.current()
+        center.setNotificationCategories([careCat, eventCat])
+        center.delegate = self
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        if response.actionIdentifier == Self.replyAction,
+            let textResponse = response as? UNTextInputNotificationResponse
+        {
+            let text = textResponse.userText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                await MainActor.run { self.onQuickReply?(text) }
+            }
+            return
+        }
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            await MainActor.run { self.onOpenChat?() }
+        }
+    }
+}
+
 final class CompanionEffects {
     private var audio: AVAudioPlayer?
     private var playback: Task<Void, Never>?
     private var scheduling: Task<Void, Never>?
+    private var prepareToken = 0
     private var lastReminders: Data?
     private let notificationPrefix = "desket.event."
 
+    private struct AudioBox: @unchecked Sendable {
+        let player: AVAudioPlayer?
+    }
+
     func prepare(_ pack: ResourcePack?) {
+        prepareToken += 1
+        let token = prepareToken
         stopVoice()
         audio = nil
-        if let pack, let file = try? pack.resource(pack.manifest.object("presentation").string("voice")) {
-            audio = try? AVAudioPlayer(contentsOf: file)
-            audio?.enableRate = true
-            audio?.prepareToPlay()
+        guard let pack, let file = try? pack.resource(pack.manifest.object("presentation").string("voice")) else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let prepared = try? AVAudioPlayer(contentsOf: file)
+            prepared?.enableRate = true
+            prepared?.prepareToPlay()
+            let box = AudioBox(player: prepared)
+            await MainActor.run { [weak self] in
+                guard let self, self.prepareToken == token else { return }
+                self.audio = box.player
+            }
         }
     }
 
@@ -68,6 +133,20 @@ final class CompanionEffects {
         }
     }
 
+    func postCareNotification(characterName: String, characterID: String, text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = characterName
+        content.body = text
+        content.sound = .default
+        content.categoryIdentifier = NotificationCoordinator.careCategory
+        content.userInfo = ["characterId": characterID, "kind": "care"]
+        let request = UNNotificationRequest(
+            identifier: "desket.care." + characterID,
+            content: content,
+            trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     // Keep only the current character's next occurrences. Core already applied
     // the event's time zone, annual recurrence, and lead time.
     func schedule(_ view: JSON, force: Bool = false, report: @escaping (String) -> Void) {
@@ -92,6 +171,7 @@ final class CompanionEffects {
                 content.title = view.string("name") + " · 重要事件"
                 content.body = entry.string("title")
                 content.sound = .default
+                content.categoryIdentifier = NotificationCoordinator.eventCategory
                 let date = Date(timeIntervalSince1970: entry.number("time") / 1000)
                 let components = Calendar(identifier: .gregorian).dateComponents(
                     in: TimeZone(secondsFromGMT: 0)!, from: date)

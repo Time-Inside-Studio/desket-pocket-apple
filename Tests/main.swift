@@ -216,3 +216,170 @@ let lore: JSON = ["collectionId": group.identity, "entries": [entry, entry]]
 try JSONSerialization.data(withJSONObject: lore).write(to: loreFile)
 precondition((try? withScenes.collection(enabled: true, spoilers: false)) == nil)
 print("PASS · optional theme backgrounds and duplicate worldbook rejection")
+
+// MARK: - Reed-Solomon GF(256) & Desket Bound Code v1/v2 + Optical Decode
+let sampleData: [UInt8] = (0..<79).map { UInt8(($0 * 37 + 11) & 0xFF) }
+let encoded26 = ReedSolomonGF256.encode(sampleData, eccCount: 26)
+precondition(encoded26.count == 105)
+precondition(ReedSolomonGF256.decode(encoded26, eccCount: 26) == encoded26)
+var corrupted13 = encoded26
+for idx in stride(from: 0, to: 104, by: 8).prefix(13) { corrupted13[idx] ^= 0xA5 }
+precondition(ReedSolomonGF256.decode(corrupted13, eccCount: 26) == encoded26)
+var corrupted14 = corrupted13
+corrupted14[104] ^= 0x5A
+precondition(ReedSolomonGF256.decode(corrupted14, eccCount: 26) == nil)
+
+let fp32 = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
+let tok32 = Data((0..<32).map { UInt8(($0 * 13 + 9) & 0xFF) })
+let fpStr = BoundCode.base64URLNoPad(fp32)
+let tokStr = BoundCode.base64URLNoPad(tok32)
+let v2Bytes = BoundCode.packV2(
+    primaryIP: [192, 168, 1, 42], secondaryIP: [100, 72, 8, 9], port: 39761,
+    fingerprint: fpStr, token: tokStr)!
+let unpackedV2 = BoundCode.unpack(v2Bytes)!
+precondition(unpackedV2.endpoints == ["192.168.1.42:39761", "100.72.8.9:39761"])
+precondition(unpackedV2.fingerprint == fpStr && unpackedV2.token == tokStr)
+let parsedInvite = BoundCode.parseInvite(unpackedV2.raw)!
+precondition(parsedInvite == unpackedV2)
+
+let v1Bytes = BoundCode.packV1(primaryIP: [10, 0, 0, 5], port: 39761, fingerprint: fpStr, token: tokStr)!
+var v1Damaged = v1Bytes
+for idx in 0..<15 { v1Damaged[idx * 6] ^= 0xFF }
+let unpackedV1 = BoundCode.unpack(v1Damaged)!
+precondition(unpackedV1.endpoints == ["10.0.0.5:39761"] && unpackedV1.fingerprint == fpStr)
+
+// Synthetic 392x392 Bound Code optical rasterization + full optical decode round-trip
+do {
+    let dim = 392
+    let cx = 196.0
+    let cy = 196.0
+    var img = [UInt8](repeating: 248, count: dim * dim)
+    func drawDot(_ x0: Double, _ y0: Double, radius: Double) {
+        let r2 = radius * radius
+        let xMin = max(0, Int(floor(x0 - radius - 1)))
+        let xMax = min(dim - 1, Int(ceil(x0 + radius + 1)))
+        let yMin = max(0, Int(floor(y0 - radius - 1)))
+        let yMax = min(dim - 1, Int(ceil(y0 + radius + 1)))
+        for y in yMin...yMax {
+            for x in xMin...xMax {
+                let dx = Double(x) - x0
+                let dy = Double(y) - y0
+                if dx * dx + dy * dy <= r2 { img[y * dim + x] = 24 }
+            }
+        }
+    }
+    // Outer ring r=158 with 16-deg north gap around -pi/2 (-90 deg)
+    for step in 0..<1440 {
+        let deg = Double(step) * 0.25
+        // -90 deg == 270 deg
+        let diff = abs(deg - 270.0)
+        if min(diff, 360.0 - diff) < 8.0 { continue }
+        let rad = deg * .pi / 180.0
+        drawDot(cx + 158.0 * cos(rad), cy + 158.0 * sin(rad), radius: 3.2)
+    }
+    // North calibration dot at (0, -158)
+    drawDot(cx, cy - 158.0, radius: 4.6)
+    // Inner calibration ring r=36
+    for step in 0..<720 {
+        let rad = Double(step) * 0.5 * .pi / 180.0
+        drawDot(cx + 36.0 * cos(rad), cy + 36.0 * sin(rad), radius: 2.6)
+    }
+    // 10 data rings (840 bits MSB-first)
+    var bitIdx = 0
+    for rIdx in 0..<10 {
+        let r = BoundCode.ringRadii[rIdx]
+        let slots = BoundCode.ringSlots[rIdx]
+        for s in 0..<slots {
+            let bit = (v2Bytes[bitIdx >> 3] & UInt8(0x80 >> (bitIdx & 7))) != 0
+            if bit {
+                let theta = Double(s) * 2.0 * .pi / Double(slots)
+                drawDot(cx + r * cos(theta), cy + r * sin(theta), radius: 2.9)
+            }
+            bitIdx += 1
+        }
+    }
+    let optical = BoundCode.decodeGrayscale(img, width: dim, height: dim)
+    precondition(optical == unpackedV2, "Optical Bound Code decode failed")
+}
+print("PASS · Reed-Solomon GF(256), Bound Code v1/v2 pack/unpack and optical grayscale decode")
+
+// MARK: - PocketNet, SyncProtocol & Package ZIP32/Tombstone Round-Trip
+precondition(PocketNet.classify("192.168.1.10") == .lan)
+precondition(PocketNet.classify("100.80.12.34") == .tailscale)
+precondition(PocketNet.classify("100.100.100.100") == nil)
+precondition(PocketNet.classify("fd7a:115c:a1e0::1") == .tailscale)
+precondition(PocketNet.classify("2408:8207::1") == .ipv6)
+precondition(PocketNet.sameIPv4Subnet("192.168.1.5", "192.168.1.99", prefixBits: 24))
+precondition(!PocketNet.sameIPv4Subnet("192.168.1.5", "192.168.2.5", prefixBits: 24))
+let orderedEps = PocketNet.orderPairingEndpoints(
+    ["100.80.1.2:39761", "192.168.1.8:39761"],
+    local: [("192.168.1.20", .lan, 24), ("100.80.1.9", .tailscale, 32)])
+precondition(orderedEps == ["192.168.1.8:39761", "100.80.1.2:39761"])
+
+let h1 = SyncProtocol.canonicalHash(["b": 2, "a": 1])
+let h2 = SyncProtocol.canonicalHash(["a": 1, "b": 2])
+precondition(h1 == h2 && h1.count == 64)
+let blankPref: JSON = ["address": "", "relationship": "", "catchphrase": "", "notes": ""]
+let filledPref: JSON = ["address": "你", "relationship": "伙伴", "catchphrase": "", "notes": ""]
+precondition(SyncProtocol.direction(kind: .preferences, localValue: blankPref, remoteValue: filledPref, baseline: nil) == .pull)
+precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, remoteValue: blankPref, baseline: nil) == .push)
+precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, remoteValue: ["address": "他", "relationship": "", "catchphrase": "", "notes": ""], baseline: nil) == .conflict)
+precondition(SyncProtocol.retryDelay(failures: 1) == 5 && SyncProtocol.retryDelay(failures: 5) == 300)
+precondition(SyncProtocol.mergedMessageOrder(localIDs: ["a", "b"], remoteOrderedIDs: ["b", "c", "d"]) == ["a", "b", "c", "d"])
+
+// ZIP32 pack -> preview -> contentHash -> uninstall tombstone -> reinstall clear
+let packedURL = root.appendingPathComponent("repacked.petpkg")
+try PackageArchive.pack(folder: role.folder, to: packedURL)
+let repackedPreview = try library.preview(packedURL)
+let repackedHash = try repackedPreview.pack.contentHash()
+let originalHash = try role.contentHash()
+precondition(repackedHash == originalHash)
+repackedPreview.discard()
+try library.uninstall(role)
+precondition(library.isRemoved(type: role.packageType, packageID: role.packageID, version: role.version))
+_ = try library.install(library.preview(source))
+precondition(!library.isRemoved(type: role.packageType, packageID: role.packageID, version: role.version))
+print("PASS · PocketNet routing, SyncProtocol 3-way hash/merge, ZIP32 pack and uninstall tombstones")
+
+// MARK: - Keyframe Tracks, UsageJournal, Proactive Care & Worldbook Budget
+let trackJSON: [JSON] = [
+    [
+        "id": "bob", "property": "y", "priority": "action", "mode": "loop",
+        "interpolation": "linear", "durationMs": 1000,
+        "keyframes": [["timeMs": 0, "value": 0], ["timeMs": 500, "value": -10], ["timeMs": 1000, "value": 0]] as [JSON],
+    ],
+    [
+        "id": "squish", "property": "squashY", "priority": "presentation", "mode": "hold",
+        "interpolation": "linear", "durationMs": 400,
+        "keyframes": [["timeMs": 0, "value": 0], ["timeMs": 400, "value": 0.2]] as [JSON],
+    ],
+]
+let decodedTracks = Player.decodeTracks(trackJSON)
+precondition(decodedTracks.count == 2)
+precondition(abs((decodedTracks[0].sample(elapsedMs: 250) ?? 0) - (-5.0)) < 0.01)
+precondition(abs((decodedTracks[1].sample(elapsedMs: 900) ?? 0) - 0.2) < 0.01)
+
+let journalDir = root.appendingPathComponent("journal")
+let journal = UsageJournal(directory: journalDir)
+let usageRow = UsageRecord.make(
+    time: 1_700_000_000_000, durationMs: 420, provider: "api.example.com",
+    character: role.identity, feature: "chat.send", status: "success",
+    body: ["model": "demo-chat", "messages": [["role": "user", "content": "你好世界"]]],
+    response: [
+        "choices": [["message": ["content": "你好！"]]],
+        "usage": ["prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18],
+    ])
+journal.append(usageRow)
+let readUsage = journal.read()
+precondition(readUsage.records.count == 1 && !readUsage.hasUnsaved)
+precondition(readUsage.records[0].total == 18 && readUsage.records[0].inputLength == 4 && readUsage.records[0].outputLength == 3)
+
+let proactiveSaved = try reopened.call("proactive.save", [
+    "enabled": true, "minHours": 1.5, "maxHours": 4.0, "quietStart": 23, "quietEnd": 8, "maxUnanswered": 3,
+])
+precondition(proactiveSaved.view.object("proactive").object("config").flag("enabled"))
+let memAuto = try reopened.call("memory.settings", ["enabled": true])
+precondition(memAuto.view.object("memorySettings").flag("automatic"))
+let bookBudgeted = try reopened.call("book.settings", ["budget": 3200])
+precondition(Int(bookBudgeted.view.object("book").number("budget")) == 3200)
+print("PASS · Keyframe tracks, UsageJournal redaction/stats, proactive care and memory/book settings")

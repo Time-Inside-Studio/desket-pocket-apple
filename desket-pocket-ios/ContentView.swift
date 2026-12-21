@@ -7,33 +7,67 @@ struct ContentView: View {
     @AppStorage("miniEnabled") private var mini = false
     @AppStorage("miniHidden") private var hidden = false
     @AppStorage("floatingMini") private var floating = false
+    @AppStorage("brandIntroSeen") private var brandIntroSeen = false
     @State private var loaded = false
 
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    private var inActiveStage: Bool {
+        app.tab == .stage && app.current != nil
+    }
+
     private var showsMini: Bool {
-        mini && !hidden && app.current != nil && !app.showingWardrobe
-            && ![Page.stage, .direct, .menu, .model, .settings, .preferences].contains(app.page)
+        mini && !hidden && app.current != nil && !app.showingWardrobe && !inActiveStage
+            && ![Page.stage, .direct, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback]
+                .contains(app.page)
             && (app.page != .home || !app.homePortraitVisible)
     }
 
     var body: some View {
         @Bindable var app = app
-        TabView(selection: $app.tab) {
-            Tab("空间", systemImage: Page.home.symbol, value: Page.home) { stack(.home) }
-            Tab("陪伴", systemImage: Page.stage.symbol, value: Page.stage) { stack(.stage) }
-            Tab("聊天", systemImage: Page.chats.symbol, value: Page.chats) { stack(.chats) }
-            Tab("角色", systemImage: Page.characters.symbol, value: Page.characters) { stack(.characters) }
-            Tab("管理", systemImage: Page.manage.symbol, value: Page.manage) { stack(.manage) }
+        ZStack {
+            TabView(selection: $app.tab) {
+                Tab("空间", systemImage: Page.home.symbol, value: Page.home) { stack(.home) }
+                Tab("陪伴", systemImage: Page.stage.symbol, value: Page.stage) { stack(.stage) }
+                Tab("聊天", systemImage: Page.chats.symbol, value: Page.chats) { stack(.chats) }
+                Tab("角色", systemImage: Page.characters.symbol, value: Page.characters) { stack(.characters) }
+                Tab("管理", systemImage: Page.manage.symbol, value: Page.manage) { stack(.manage) }
+            }
+            .tabViewStyle(.sidebarAdaptable)
+            #if os(iOS)
+                .tabViewBottomAccessory(isEnabled: showsMini && !floating) { CompanionBar() }
+            #else
+                .safeAreaInset(edge: .bottom) { if showsMini && !floating { CompanionBar().background(.bar) } }
+            #endif
+            .allowsHitTesting(!inActiveStage)
+            .accessibilityHidden(inActiveStage)
+
+            // Full-screen Android-aligned Companion Stage without bottom Tab Bar
+            if inActiveStage {
+                stageStack()
+                    .background(Color.pocketBackground.ignoresSafeArea())
+                    .transition(
+                        reducedMotion
+                            ? .opacity
+                            : .opacity.combined(with: .scale(scale: 0.97))
+                    )
+                    .zIndex(10)
+            }
         }
-        .tabViewStyle(.sidebarAdaptable)
-        #if os(iOS)
-            .tabViewBottomAccessory(isEnabled: showsMini && !floating) { CompanionBar() }
-        #else
-            .safeAreaInset(edge: .bottom) { if showsMini && !floating { CompanionBar().background(.bar) } }
-        #endif
-        .onChange(of: app.tab) { if app.tab != .stage { app.showingConversation = false } }
+        .animation(reducedMotion ? nil : .snappy(duration: 0.24), value: inActiveStage)
+        .onChange(of: app.tab) { oldTab, newTab in
+            if newTab == .stage && oldTab != .stage {
+                app.previousTab = oldTab
+            }
+            if newTab != .stage { app.showingConversation = false }
+            app.clearInspection()
+        }
         .overlay(alignment: .top) {
-            if app.busy && app.page != .direct && !app.showingConversation {
-                ProgressView().accessibilityLabel("正在处理").padding(10).background(.regularMaterial, in: Circle())
+            if app.busy && !app.initializing && app.page != .direct && !app.showingConversation {
+                ProgressView()
+                    .accessibilityLabel("正在处理")
+                    .padding(10)
+                    .background(.regularMaterial, in: Circle())
                     .allowsHitTesting(false)
             }
         }
@@ -41,7 +75,6 @@ struct ContentView: View {
             NavigationStack { Wardrobe().navigationTitle("衣柜").compactTitle() }
                 .environment(app)
         }
-        .environment(app)
         .fileImporter(isPresented: $app.importing, allowedContentTypes: [.data]) { result in
             switch result {
             case .success(let file): app.importPackage(file)
@@ -59,7 +92,8 @@ struct ContentView: View {
                         LabeledContent("内容文件", value: String(item.count))
                     }
                     Section {
-                        Label("文件摘要校验通过", systemImage: "checkmark.shield")
+                        Label("文件摘要与索引校验通过", systemImage: "checkmark.shield.fill")
+                            .foregroundStyle(.green)
                     } footer: {
                         Text("发布者身份未经验证，请仅安装可信来源的资源包。")
                     }
@@ -81,10 +115,19 @@ struct ContentView: View {
         } message: {
             Text(app.failure ?? "")
         }
+        .overlay {
+            if !brandIntroSeen || app.replayBrandIntro {
+                BrandIntroOverlay {
+                    brandIntroSeen = true
+                    app.replayBrandIntro = false
+                }
+            }
+        }
+        .environment(app)
         .task {
             if !loaded {
                 loaded = true
-                app.load()
+                await app.loadAsync()
             }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -94,57 +137,125 @@ struct ContentView: View {
         .onChange(of: phase) { _, new in if loaded { app.activity(new == .active) } }
         #if os(iOS)
             .onOpenURL { url in
-                guard url == CompanionSnapshot.link else { return }
-                if !loaded {
-                    loaded = true
-                    app.load()
+                guard url == CompanionSnapshot.link || url == CompanionSnapshot.groupsLink || url == CompanionSnapshot.syncLink else { return }
+                Task {
+                    if !loaded {
+                        loaded = true
+                        await app.loadAsync()
+                    }
+                    switch url {
+                    case CompanionSnapshot.groupsLink:
+                        app.open(.groups)
+                        if app.groups.task == nil { app.external.endProgress(kind: .group) }
+                    case CompanionSnapshot.syncLink:
+                        app.open(.sync)
+                        if !app.sync.running { app.external.endProgress(kind: .sync) }
+                    default:
+                        if app.current != nil { app.open(.stage, chat: true) } else { app.open(.home) }
+                    }
                 }
-                if app.current != nil { app.open(.stage, chat: true) } else { app.open(.home) }
             }
         #endif
+    }
+
+    private func stageStack() -> some View {
+        let path = Binding(get: { app.paths[.stage] ?? [] }, set: { app.paths[.stage] = $0 })
+        return NavigationStack(path: path) {
+            Stage()
+                .compactTitle()
+                .navigationTitle(app.current?.name ?? Page.stage.rawValue)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("返回", systemImage: "chevron.backward") {
+                            app.leaveStage()
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("陪伴菜单", systemImage: Page.menu.symbol) {
+                            app.showingConversation = false
+                            app.open(.menu)
+                        }
+                    }
+                }
+                .navigationDestination(for: Page.self) { page in
+                    ZStack {
+                        ImmersiveBackdropLayer(page: page)
+                        destination(page)
+                    }
+                    .navigationTitle(destinationTitle(for: page))
+                }
+        }
     }
 
     private func stack(_ tab: Page) -> some View {
         let path = Binding(get: { app.paths[tab] ?? [] }, set: { app.paths[tab] = $0 })
         return NavigationStack(path: path) {
-            root(tab)
-                .navigationTitle(tab == .stage ? app.current?.name ?? tab.rawValue : tab.rawValue)
-                .toolbar {
-                    if tab == .stage && app.current != nil {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("陪伴菜单", systemImage: Page.menu.symbol) {
-                                app.showingConversation = false
-                                app.open(.menu)
-                            }
-                        }
-                    } else if tab == .home {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("设置", systemImage: Page.settings.symbol) { app.open(.settings) }
-                        }
+            ZStack {
+                ImmersiveBackdropLayer(page: tab)
+                root(tab)
+            }
+            .navigationTitle(tab.rawValue)
+            .toolbar {
+                if tab == .home {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("设置", systemImage: Page.settings.symbol) { app.open(.settings) }
                     }
                 }
-                .navigationDestination(for: Page.self) { page in
-                    destination(page).navigationTitle(page == .direct ? app.current?.name ?? "对话" : page.rawValue)
+            }
+            .navigationDestination(for: Page.self) { page in
+                ZStack {
+                    ImmersiveBackdropLayer(page: page)
+                    destination(page)
                 }
+                .navigationTitle(destinationTitle(for: page))
+                .hideTabBar(page == .direct || page == .groups)
+            }
         }
         .overlay { if showsMini && floating && app.tab == tab { MiniCompanion() } }
+    }
+
+    private func destinationTitle(for page: Page) -> String {
+        if page == .direct { return app.current?.name ?? "对话" }
+        if page == .profile, let inspected = app.inspectedPack { return inspected.name }
+        if page == .preferences, let inspected = app.inspectedPack { return inspected.name + " · 设置" }
+        return page.rawValue
     }
 
     @ViewBuilder private func root(_ tab: Page) -> some View {
         switch tab {
         case .home: Home()
-        case .stage where app.current != nil: Stage().compactTitle()
         case .chats: ChatList()
         case .characters: Library(resources: false)
         case .manage:
             List {
-                Section { links([.resources, .groups, .model, .settings]) }
+                Section("连接与同步") {
+                    NavigationLink(value: Page.sync) {
+                        HStack {
+                            Label(Page.sync.rawValue, systemImage: Page.sync.symbol)
+                            Spacer()
+                            if app.sync.paired {
+                                Text(app.sync.conflicts.isEmpty ? "已配对" : "\(app.sync.conflicts.count) 项冲突")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(app.sync.conflicts.isEmpty ? .green : .orange)
+                            }
+                        }
+                    }
+                    links([.model, .assist, .care])
+                }
+                Section("内容与空间") {
+                    links([.resources, .groups])
+                }
                 if let pack = app.current {
                     Section(pack.name) {
                         links([.profile, .preferences, .relations, .sessions, .memory, .events, .book])
                     }
                 }
-            }.grouped()
+                Section("诊断与设置") {
+                    links([.usage, .feedback, .settings])
+                }
+            }
+            .grouped()
+            .scrollContentBackground(.hidden)
         default: StartPrompt()
         }
     }
@@ -156,6 +267,11 @@ struct ContentView: View {
         case .resources: Library(resources: true)
         case .settings: SettingsPage()
         case .model: ModelPage()
+        case .assist: AssistSettingsPage()
+        case .care: ProactiveCarePage()
+        case .sync: SyncPage()
+        case .usage: UsagePage()
+        case .feedback: FeedbackPage()
         case .menu: CompanionMenu()
         case .relations: Relationships()
         case .profile, .preferences: Profile(edit: page == .preferences)
@@ -178,6 +294,13 @@ extension View {
             listStyle(.insetGrouped)
         #else
             listStyle(.inset)
+        #endif
+    }
+    @ViewBuilder func hideTabBar(_ hidden: Bool) -> some View {
+        #if os(iOS)
+            toolbarVisibility(hidden ? .hidden : .visible, for: .tabBar)
+        #else
+            self
         #endif
     }
 }

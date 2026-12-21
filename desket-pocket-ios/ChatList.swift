@@ -16,16 +16,19 @@ struct ChatList: View {
     @State private var query = ""
     @State private var other: ResourcePack?
     @State private var previews: [String: ChatPreview] = [:]
+    @State private var filter = 0
+
     private func preview(_ pack: ResourcePack) -> ChatPreview? {
         if pack.id == app.current?.id {
             return ChatPreview(info: app.view.object("session"), messages: app.view.rows("messages"))
         }
         return previews[pack.identity]
     }
+
     private func draft(_ pack: ResourcePack) -> String? {
         app.draftPreview(character: pack.identity, session: preview(pack)?.session ?? "")
     }
-    @State private var filter = 0
+
     private var characters: [ResourcePack] {
         let choices = Dictionary(grouping: app.characters, by: \.identity)
         return choices.values.compactMap { versions in versions.first { $0.id == app.current?.id } ?? versions.first }
@@ -40,83 +43,237 @@ struct ChatList: View {
                 return a == b ? $0.name < $1.name : a > b
             }
     }
+
+    private var filteredGroups: [JSON] {
+        app.groups.records.filter {
+            query.isEmpty || $0.string("topic").localizedCaseInsensitiveContains(query)
+                || $0.rows("lines").last?.string("text").localizedCaseInsensitiveContains(query) == true
+        }
+    }
+
     var body: some View {
         List {
-            Picker("筛选", selection: $filter) {
-                Text("全部").tag(0)
-                Text("单聊").tag(1)
-                Text("多人").tag(2)
-            }.pickerStyle(.segmented)
-            if filter != 2 {
-                ForEach(characters) { pack in
-                    Button {
-                        if pack.id == app.current?.id { app.open(.direct) } else { other = pack }
-                    } label: {
-                        HStack(spacing: 14) {
-                            if let url = pack.avatar, let image = Textures.decode(url, maxSize: 144) {
-                                Image(decorative: image, scale: 1).resizable().scaledToFit().frame(
-                                    width: 48, height: 48)
-                            } else {
-                                Image(systemName: "person.crop.circle").font(.largeTitle).foregroundStyle(.tint)
-                            }
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack {
-                                    Text(pack.name).font(.headline)
-                                    if pack.id == app.current?.id { Text("陪伴中").font(.caption).foregroundStyle(.tint) }
-                                }
-                                if let draft = draft(pack) {
-                                    HStack(spacing: 4) {
-                                        Text("草稿").foregroundStyle(.orange)
-                                        Text(draft).foregroundStyle(.secondary)
-                                    }.lineLimit(1).font(.subheadline)
-                                } else {
-                                    Text(preview(pack)?.text ?? "开始对话").lineLimit(1).font(.subheadline).foregroundStyle(
-                                        .secondary)
-                                }
-                            }
-                            Spacer()
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(app.busy)
+            Section {
+                Picker("筛选", selection: $filter) {
+                    Text("全部").tag(0)
+                    Text("单聊").tag(1)
+                    Text("多人").tag(2)
                 }
-                if app.characters.isEmpty { Button("选择资源包") { app.importing = true } }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             }
+
+            if filter != 2 {
+                Section(filter == 0 && !filteredGroups.isEmpty ? "单人对话" : "") {
+                    ForEach(characters) { pack in
+                        let info = preview(pack)
+                        let active = pack.id == app.current?.id
+                        Button {
+                            if active { app.open(.direct) } else { other = pack }
+                        } label: {
+                            HStack(spacing: 14) {
+                                avatarView(pack, active: active)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(pack.name).font(.headline).lineLimit(1)
+                                        if active {
+                                            Text("陪伴中")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.pink)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(.pink.opacity(0.12), in: Capsule())
+                                        }
+                                        Spacer(minLength: 4)
+                                        if let ts = info?.time, ts > 0 {
+                                            Text(Date(timeIntervalSince1970: ts / 1000), style: .relative)
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    if let draftText = draft(pack) {
+                                        HStack(spacing: 4) {
+                                            Text("[草稿]").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                            Text(draftText).foregroundStyle(.secondary)
+                                        }
+                                        .lineLimit(1)
+                                        .font(.subheadline)
+                                    } else {
+                                        Text(info?.text ?? "开始对话")
+                                            .lineLimit(1)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(app.busy)
+                    }
+                    if app.characters.isEmpty {
+                        ContentUnavailableView {
+                            Label("还没有角色", systemImage: "bubble.left.and.bubble.right")
+                        } description: {
+                            Text("导入角色包后，即可随时开启文字或沉浸对话。")
+                        } actions: {
+                            Button("导入角色包") { app.importing = true }.buttonStyle(.borderedProminent)
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                }
+            }
+
             if filter != 1 {
-                Section {
-                    Button("一起聊天", systemImage: "person.3") {
+                Section("多人一起聊天") {
+                    Button {
                         if app.groups.task == nil { app.groups.current = "" }
                         app.open(.groups)
+                    } label: {
+                        Label("发起新的一起聊天", systemImage: "person.3.fill")
+                            .font(.subheadline.weight(.medium))
                     }
-                    ForEach(app.groups.records.indices, id: \.self) { index in
-                        let row = app.groups.records[index]
-                        if query.isEmpty || row.string("topic").localizedCaseInsensitiveContains(query) {
-                            Button(row.string("topic")) {
-                                app.groups.current = row.string("id")
-                                app.open(.groups)
-                            }.disabled(app.groups.task != nil)
+                    ForEach(filteredGroups.indices, id: \.self) { index in
+                        let row = filteredGroups[index]
+                        let participants = row.rows("participants")
+                        let lastLine = row.rows("lines").last
+                        Button {
+                            app.groups.current = row.string("id")
+                            app.open(.groups)
+                        } label: {
+                            HStack(spacing: 14) {
+                                GroupAvatarMosaic(participants: participants, characters: app.characters)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(row.string("topic"))
+                                            .font(.headline)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        let ended = row.number("ended", row.number("started"))
+                                        if ended > 0 {
+                                            Text(Date(timeIntervalSince1970: ended / 1000), style: .relative)
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    if let lastLine {
+                                        Text("\(lastLine.string("name"))：\(lastLine.string("text"))")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text("\(participants.count) 位角色参与")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .disabled(app.groups.task != nil)
                     }
                 }
             }
-        }.searchable(text: $query, prompt: "搜索角色或消息")
-            .task(id: other?.id) {
-                guard other == nil else { return }
-                do { try app.groups.load() } catch { app.failure = error.localizedDescription }
-                let files = app.characters.map { ($0.identity, app.profile($0)) }
-                previews = await Task.detached {
-                    var result: [String: ChatPreview] = [:]
-                    for (id, file) in files {
-                        guard let saved = try? Data(contentsOf: file).object() else { continue }
-                        let session = saved.rows("sessions").first {
-                            $0.object("info").string("id") == saved.string("activeSessionId")
-                        }
-                        if let session {
-                            result[id] = ChatPreview(info: session.object("info"), messages: session.rows("messages"))
-                        }
-                    }
-                    return result
-                }.value
+        }
+        .grouped()
+        .scrollContentBackground(.hidden)
+        .searchable(text: $query, prompt: "搜索角色、话题或最近消息")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("发起群聊", systemImage: "person.3.sequence") {
+                    if app.groups.task == nil { app.groups.current = "" }
+                    app.open(.groups)
+                }
             }
-            .sheet(item: $other) { pack in DirectChat(pack: pack, owner: app) }
+        }
+        .task(id: other?.id) {
+            guard other == nil else { return }
+            do { try app.groups.load() } catch { app.failure = error.localizedDescription }
+            let files = app.characters.map { ($0.identity, app.profile($0)) }
+            previews = await Task.detached {
+                var result: [String: ChatPreview] = [:]
+                for (id, file) in files {
+                    guard let saved = try? Data(contentsOf: file).object() else { continue }
+                    let session = saved.rows("sessions").first {
+                        $0.object("info").string("id") == saved.string("activeSessionId")
+                    }
+                    if let session {
+                        result[id] = ChatPreview(info: session.object("info"), messages: session.rows("messages"))
+                    }
+                }
+                return result
+            }.value
+        }
+        .sheet(item: $other) { pack in DirectChat(pack: pack, owner: app) }
+    }
+
+    private func avatarView(_ pack: ResourcePack, active: Bool) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            Group {
+                if let url = pack.avatar, let image = Textures.decode(url, maxSize: 144) {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "person.crop.circle.fill")
+                        .resizable()
+                        .foregroundStyle(.indigo.opacity(0.6))
+                }
+            }
+            .frame(width: 48, height: 48)
+            .background(.quaternary)
+            .clipShape(Circle())
+
+            if active {
+                Circle()
+                    .fill(.green)
+                    .frame(width: 12, height: 12)
+                    .overlay(Circle().strokeBorder(Color.pocketBackground, lineWidth: 2))
+            }
+        }
+    }
+}
+
+private struct GroupAvatarMosaic: View {
+    let participants: [JSON]
+    let characters: [ResourcePack]
+
+    var body: some View {
+        let avatars: [CGImage?] = participants.prefix(4).map { p in
+            let id = p.string("characterId")
+            guard let pack = characters.first(where: { $0.identity == id }),
+                let url = pack.avatar
+            else { return nil }
+            return Textures.decode(url, maxSize: 96)
+        }
+        let cols = avatars.count <= 2 ? 2 : 2
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(21), spacing: 2), count: cols), spacing: 2) {
+            ForEach(0..<min(4, max(2, avatars.count)), id: \.self) { idx in
+                if idx < avatars.count, let img = avatars[idx] {
+                    Image(decorative: img, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 21, height: 21)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                } else {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(.indigo.opacity(0.16))
+                        .frame(width: 21, height: 21)
+                        .overlay {
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.indigo)
+                        }
+                }
+            }
+        }
+        .frame(width: 48, height: 48)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

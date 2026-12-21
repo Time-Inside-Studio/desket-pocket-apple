@@ -1,6 +1,13 @@
 import Foundation
 import ImageIO
 
+nonisolated struct ArchiveDocument: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let relative: String
+    let file: String
+}
+
 nonisolated struct ResourcePack: Identifiable {
     let folder: URL
     let id: String
@@ -8,11 +15,89 @@ nonisolated struct ResourcePack: Identifiable {
     let manifest: JSON
     let base: URL
     var isCollection: Bool { outer.string("packageType") == "collection" }
+    var packageType: String { outer.string("packageType") }
+    var packageID: String { outer.string("packageId") }
     var name: String { manifest.string("name") }
     var version: String { isCollection ? outer.string("version") : manifest.string("packageVersion") }
     var identity: String { manifest.string(isCollection ? "collectionId" : "characterId") }
     var installation: String { ["packageType", "packageId", "version"].map(outer.string).joined(separator: ":") }
     var avatar: URL? { try? resource(manifest.object("presentation").string("avatar")) }
+
+    func contentHash() throws -> String {
+        let m = try Data(contentsOf: folder.appendingPathComponent("manifest.json"))
+        let f = try Data(contentsOf: folder.appendingPathComponent("files.json"))
+        return PackageArchive.contentHash(manifest: m, files: f)
+    }
+
+    /// Reads optional package archive documentation catalog (entrypoints.archive -> files[]).
+    func archiveDocuments() -> [ArchiveDocument] {
+        let path = manifest.object("entrypoints").string("archive")
+        guard !path.isEmpty, let url = try? resource(path),
+            let doc = try? Self.document(url)
+        else { return [] }
+        let rows = doc.rows("files")
+        var seen = Set<String>()
+        var result: [ArchiveDocument] = []
+        for row in rows.prefix(500) {
+            let docID = row.string("id")
+            let file = row.string("file")
+            let rel = row.string("relative").isEmpty ? file : row.string("relative")
+            guard !docID.isEmpty, seen.insert(docID).inserted,
+                (try? PackageArchive.path(file)) != nil,
+                let ext = file.split(separator: ".").last?.lowercased(),
+                ["md", "txt", "json"].contains(ext)
+            else { continue }
+            let title = row.string("title").isEmpty ? rel : row.string("title")
+            result.append(ArchiveDocument(id: docID, title: title, relative: rel, file: file))
+        }
+        return result
+    }
+
+    func readArchiveDocument(_ item: ArchiveDocument) throws -> String {
+        let ext = item.file.split(separator: ".").last?.lowercased() ?? ""
+        guard ["md", "txt", "json"].contains(ext) else { throw PocketError("不支持的文档格式") }
+        let url = try resource(item.file)
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= (1 << 20) else { throw PocketError("文档大小超过 1 MiB 上限") }
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) else { throw PocketError("文档不是有效的 UTF-8 文本") }
+        return text
+    }
+
+    /// Resolves character's collection theme overlay artwork URL when belonging to `group`.
+    func collectionLayerURL(for group: ResourcePack) -> URL? {
+        guard !isCollection, group.isCollection else { return nil }
+        let uiPath = manifest.object("presentation").string("ui")
+        guard !uiPath.isEmpty, let uiURL = try? resource(uiPath),
+            let doc = try? Self.document(uiURL)
+        else { return nil }
+        let scope = doc.object("scope")
+        guard scope.string("characterId") == identity, scope.string("collectionId") == group.identity else {
+            return nil
+        }
+        let assetKey = doc.object("collectionLayer").string("asset")
+        let file = doc.object("assets").object(assetKey).string("file")
+        guard !assetKey.isEmpty, !file.isEmpty else { return nil }
+        return try? resource(file)
+    }
+
+    /// Fallback portrait image URL (avatar or default standing body asset).
+    func portraitImageURL() -> URL? {
+        if let avatar, FileManager.default.fileExists(atPath: avatar.path) { return avatar }
+        let entries = manifest.object("entrypoints")
+        guard let appearanceURL = try? resource(entries.string("appearance")),
+            let rulesURL = try? resource(entries.string("appearanceRules")),
+            let appearance = try? Self.document(appearanceURL),
+            let rules = try? Self.document(rulesURL)
+        else { return nil }
+        let art = appearance.object("composition")
+        let defaults = rules.object("defaults")
+        let body = art.object("poses").object(defaults.string("pose")).object("bodies")
+            .object(defaults.string("outfit")).string("default")
+        let file = art.object("assets").object(body).string("file")
+        guard !file.isEmpty else { return nil }
+        return try? resource(file)
+    }
 
     init(_ folder: URL, key: String? = nil) throws {
         self.folder = folder
@@ -207,10 +292,53 @@ nonisolated struct PackageLibrary {
         if let previous = try installed().first(where: { $0.installation == pack.installation }) {
             guard previous.id == pack.id else { throw PocketError("同版本已安装且内容有差异，请核对版本") }
             preview.discard()
+            clearRemoved(type: pack.packageType, packageID: pack.packageID, version: pack.version)
             return previous
         }
         let target = root.appendingPathComponent(pack.id)
         try files.moveItem(at: pack.folder, to: target)
+        clearRemoved(type: pack.packageType, packageID: pack.packageID, version: pack.version)
         return try ResourcePack(target)
+    }
+
+    private func tombstoneURL(type: String, packageID: String, version: String) -> URL {
+        let key = "\(type):\(packageID):\(version)"
+        let hash = Data(key.utf8).digest
+        return root.appendingPathComponent(".removed-" + hash)
+    }
+
+    func isRemoved(type: String, packageID: String, version: String) -> Bool {
+        files.fileExists(atPath: tombstoneURL(type: type, packageID: packageID, version: version).path)
+    }
+
+    func clearRemoved(type: String, packageID: String, version: String) {
+        let marker = tombstoneURL(type: type, packageID: packageID, version: version)
+        try? files.removeItem(at: marker)
+    }
+
+    /// Atomically uninstalls a package while leaving an empty `.removed-<sha256>` tombstone
+    /// so bidirectional resource sync will not silently re-download it.
+    func uninstall(_ pack: ResourcePack) throws {
+        let marker = tombstoneURL(type: pack.packageType, packageID: pack.packageID, version: pack.version)
+        try? files.removeItem(at: marker)
+        try files.moveItem(at: pack.folder, to: marker)
+        if let contents = try? files.contentsOfDirectory(at: marker, includingPropertiesForKeys: nil) {
+            for item in contents { try? files.removeItem(at: item) }
+        }
+    }
+
+    /// Validates required non-optional dependencies across already installed and staged packages.
+    func validateDependencies(staged: [ResourcePack]) throws {
+        let existing = try installed()
+        let available = Set((existing + staged).map { "\($0.packageType):\($0.packageID)" })
+        for pack in staged {
+            let deps = pack.outer["dependencies"] as? [JSON] ?? []
+            for dep in deps where !dep.flag("optional") {
+                let key = "\(dep.string("packageType")):\(dep.string("packageId"))"
+                guard available.contains(key) else {
+                    throw PocketError("缺少必需依赖资源包：\(dep.string("packageId"))")
+                }
+            }
+        }
     }
 }

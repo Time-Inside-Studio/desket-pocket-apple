@@ -1,5 +1,9 @@
 import SwiftUI
 
+#if os(iOS)
+    import UIKit
+#endif
+
 struct Meters: View {
     @Environment(Pocket.self) private var app
     @AppStorage("meters") private var show = false
@@ -19,9 +23,11 @@ struct Meters: View {
     private func meter(_ name: String, _ key: String, _ color: Color) -> some View {
         let value = app.view.number(key)
         return ProgressView(value: value, total: 100) {
-            Text(name + " " + String(Int(value))).font(.caption).fixedSize()
-        }.tint(
-            color)
+            HStack(spacing: 4) {
+                Text(name).font(.caption).foregroundStyle(.secondary)
+                Text(String(Int(value))).font(.caption.weight(.semibold)).monospacedDigit()
+            }.fixedSize()
+        }.tint(color)
     }
 }
 
@@ -35,6 +41,9 @@ private struct CareButtons: View {
     }
     private func care(_ label: String, _ icon: String, _ action: String) -> some View {
         Button(label, systemImage: icon) {
+            #if os(iOS)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
             if app.command("role.action", ["action": action]) && menu { app.open(.stage) }
         }.disabled(app.busy)
     }
@@ -54,23 +63,35 @@ struct CompanionMenu: View {
                 TimerControls()
             #endif
             if let group = app.current.flatMap({ app.collectionPack(for: $0) }) { ScenePicker(group: group) }
-            Section {
+            Section("角色与记录") {
                 Button("衣柜", systemImage: "tshirt") { app.open(.wardrobe) }
                 links([.profile, .preferences, .relations, .sessions, .memory, .events, .book])
             }
             Section {
-                links([.settings])
-                Button("停止陪伴", role: .destructive) { stopping = true }
+                links([.care, .sync, .settings])
+                Button("停止陪伴", systemImage: "stop.circle", role: .destructive) { stopping = true }
             }
-        }.disabled(app.busy)
+        }.grouped().disabled(app.busy)
             .confirmationDialog("保存进度并停止陪伴？", isPresented: $stopping) {
                 Button("停止陪伴", role: .destructive) { app.stop() }
             }
     }
 }
 
+enum MiniPeekEdge: String {
+    case none, left, right
+    var angle: Double {
+        switch self {
+        case .none: 0
+        case .left: 90
+        case .right: -90
+        }
+    }
+}
+
 struct MiniCompanion: View {
     @Environment(Pocket.self) private var app
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("miniEnabled") private var enabled = false
     @AppStorage("miniHidden") private var hidden = false
     @AppStorage("floatingMini") private var floating = false
@@ -78,28 +99,66 @@ struct MiniCompanion: View {
     @AppStorage("miniX") private var x = 0.96
     @AppStorage("miniY") private var y = 0.74
     @AppStorage("miniZoom") private var zoom = 1.0
+    @AppStorage("miniEdge") private var edgeRaw = MiniPeekEdge.none.rawValue
+    @AppStorage("useCollectionPalette") private var usePalette = true
     @GestureState private var drag = CGSize.zero
     @GestureState private var scale = 1.0
     @State private var showBubble = false
+
+    private var edge: MiniPeekEdge { MiniPeekEdge(rawValue: edgeRaw) ?? .none }
 
     var body: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height, 132 * min(1.65, max(0.65, zoom * scale)))
             let dx = max(1, geo.size.width - side)
             let dy = max(1, geo.size.height - side - 12)
+            let isPeeking = edge != .none
+            let posX: CGFloat = {
+                switch edge {
+                case .left:
+                    return side * 0.25 - side * 0.5 + max(0, drag.width)
+                case .right:
+                    return geo.size.width - side * 0.25 + side * 0.5 + min(0, drag.width)
+                case .none:
+                    return side / 2 + min(dx, max(0, dx * x + drag.width))
+                }
+            }()
+            let posY = side / 2 + min(dy, max(0, dy * y + drag.height))
+            let palette = usePalette ? app.activePalette : nil
+
             if let images = app.textures {
                 ZStack {
                     Color.clear
-                    Portrait(frame: app.player.frame, textures: images, started: app.player.started)
-                        .allowsHitTesting(false)
+                    Portrait(
+                        frame: app.player.frame,
+                        textures: images,
+                        started: app.player.started,
+                        tracks: app.player.tracks,
+                        rotationAngle: edge.angle
+                    )
+                    .allowsHitTesting(false)
                 }
-                .frame(width: side, height: side).contentShape(Rectangle())
-                .shadow(color: .black.opacity(0.15), radius: 6, y: 4)
+                .frame(width: side, height: side)
+                .contentShape(Rectangle())
+                .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
                 .overlay(alignment: .top) {
-                    if showBubble && !app.bubble.isEmpty {
-                        Text(app.bubble).font(.caption).lineLimit(2).padding(8).background(
-                            .regularMaterial, in: Capsule()
-                        ).offset(y: -26)
+                    if showBubble && !app.bubble.isEmpty && !isPeeking {
+                        Text("\(app.view.string("name"))：\(app.bubble)")
+                            .font(.caption)
+                            .lineLimit(2)
+                            .foregroundStyle(palette?.assistantBubbleText(dark: scheme == .dark) ?? .primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background {
+                                if let fill = palette?.assistantBubbleFill(dark: scheme == .dark) {
+                                    Capsule().fill(fill).shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                                } else {
+                                    Capsule().fill(.regularMaterial)
+                                }
+                            }
+                            .frame(maxWidth: 210)
+                            .offset(y: -30)
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
                     }
                 }
                 .onTapGesture(count: 2) { hidden = true }
@@ -112,16 +171,66 @@ struct MiniCompanion: View {
                     DragGesture(minimumDistance: 8, coordinateSpace: .global).updating($drag) { value, state, _ in
                         if !locked { state = value.translation }
                     }.onEnded { value in
-                        if !locked {
-                            x = min(1, max(0, x + value.translation.width / dx))
-                            y = min(1, max(0, y + value.translation.height / dy))
+                        guard !locked else { return }
+                        let tx = value.translation.width
+                        let ty = value.translation.height
+                        withAnimation(.snappy(duration: 0.22)) {
+                            if edge == .left {
+                                if tx >= 12 {
+                                    edgeRaw = MiniPeekEdge.none.rawValue
+                                    x = 0.02
+                                    hapticTick()
+                                }
+                                y = min(1, max(0, y + ty / dy))
+                                return
+                            }
+                            if edge == .right {
+                                if tx <= -12 {
+                                    edgeRaw = MiniPeekEdge.none.rawValue
+                                    x = 0.98
+                                    hapticTick()
+                                }
+                                y = min(1, max(0, y + ty / dy))
+                                return
+                            }
+
+                            let rawX = dx * x + tx
+                            let rawY = dy * y + ty
+
+                            // Edge-peek trigger: push >= 48pt beyond left/right edge
+                            if rawX <= -48 {
+                                edgeRaw = MiniPeekEdge.left.rawValue
+                                x = 0
+                                hapticTick()
+                            } else if rawX >= dx + 48 {
+                                edgeRaw = MiniPeekEdge.right.rawValue
+                                x = 1
+                                hapticTick()
+                            } else {
+                                x = min(1, max(0, rawX / dx))
+                            }
+
+                            // Bottom-sit trigger: push >= 18pt past bottom edge; pull >= 28pt up to stand
+                            let isSitting = app.view.string("edgePose") == "sitting"
+                            if edgeRaw == MiniPeekEdge.none.rawValue && !app.view.flag("sleeping") {
+                                if rawY >= dy + 18 && !isSitting {
+                                    app.command("overlay.edge", ["pose": "sitting"])
+                                    hapticTick()
+                                } else if isSitting && ty <= -28 {
+                                    app.command("overlay.edge", ["pose": "standing"])
+                                    hapticTick()
+                                }
+                            }
+                            y = min(1, max(0, rawY / dy))
                         }
                     }
                 )
                 .simultaneousGesture(
                     MagnifyGesture().updating($scale) { value, state, _ in
                         if !locked { state = value.magnification }
-                    }.onEnded { value in if !locked { zoom = min(1.65, max(0.65, zoom * value.magnification)) } }
+                    }.onEnded { value in
+                        if !locked { zoom = min(1.65, max(0.65, zoom * value.magnification)) }
+                    }
                 )
                 .contextMenu {
                     CareButtons()
@@ -129,25 +238,37 @@ struct MiniCompanion: View {
                     Button("衣柜", systemImage: "tshirt") { app.open(.wardrobe) }.disabled(app.busy)
                     Button(locked ? "解锁" : "锁定", systemImage: locked ? "lock.open" : "lock") { locked.toggle() }
                     Button("复原", systemImage: "arrow.counterclockwise") {
-                        x = 0.96
-                        y = 0.74
-                        zoom = 1
+                        withAnimation(.snappy) {
+                            x = 0.96
+                            y = 0.74
+                            zoom = 1
+                            edgeRaw = MiniPeekEdge.none.rawValue
+                        }
+                        if !app.view.string("edgePose").isEmpty {
+                            app.command("overlay.edge", ["pose": "standing"])
+                        }
                     }.disabled(locked)
                     Button("停靠到底栏", systemImage: "dock.rectangle") { floating = false }
                     Button("隐藏", systemImage: "eye.slash") { hidden = true }
                     Button("关闭迷你陪伴", role: .destructive) { enabled = false }
                 }
-                .position(
-                    x: side / 2 + min(dx, max(0, dx * x + drag.width)),
-                    y: side / 2 + min(dy, max(0, dy * y + drag.height))
-                )
+                .position(x: posX, y: posY)
+                .animation(.snappy(duration: 0.22), value: edgeRaw)
                 .task(id: app.view.string("replyId")) {
-                    showBubble = true
+                    withAnimation(.snappy) { showBubble = true }
                     try? await Task.sleep(for: .seconds(5))
-                    if !Task.isCancelled { showBubble = false }
+                    if !Task.isCancelled {
+                        withAnimation(.easeOut) { showBubble = false }
+                    }
                 }
             }
         }
+    }
+
+    private func hapticTick() {
+        #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
     }
 }
 

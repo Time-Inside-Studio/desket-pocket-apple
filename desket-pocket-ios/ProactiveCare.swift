@@ -1,0 +1,240 @@
+import SwiftUI
+import UserNotifications
+
+#if os(iOS)
+    import BackgroundTasks
+#endif
+
+@Observable final class ProactiveCareScheduler {
+    private var timerTask: Task<Void, Never>?
+    private(set) var checking = false
+
+    #if os(iOS)
+        nonisolated static let bgCareIdentifier = "com.desket.pocket.care"
+    #endif
+
+    func schedule(app: Pocket) {
+        timerTask?.cancel()
+        timerTask = nil
+        guard let pack = app.current, app.service.enabled else {
+            #if os(iOS)
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgCareIdentifier)
+            #endif
+            return
+        }
+        let proactive = app.view.object("proactive")
+        let config = proactive.object("config")
+        guard config.flag("enabled") else {
+            UserDefaults.standard.removeObject(forKey: "pocket.careNext")
+            #if os(iOS)
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgCareIdentifier)
+            #endif
+            return
+        }
+        let nextMs = proactive.number("next")
+        if nextMs > 0 {
+            UserDefaults.standard.set(nextMs, forKey: "pocket.careNext")
+        }
+        #if os(iOS)
+            if UserDefaults.standard.bool(forKey: "careNotifications") {
+                let req = BGAppRefreshTaskRequest(identifier: Self.bgCareIdentifier)
+                let dueDate = nextMs > 0 ? Date(timeIntervalSince1970: nextMs / 1000) : Date(timeIntervalSinceNow: 15 * 60)
+                req.earliestBeginDate = max(Date(timeIntervalSinceNow: 15 * 60), dueDate)
+                BGTaskScheduler.shared.submitTaskRequest(req) { _ in }
+            }
+        #endif
+
+        let packID = pack.id
+        timerTask = Task { [weak self, weak app] in
+            while !Task.isCancelled {
+                guard let self, let app, app.current?.id == packID else { return }
+                let nextVal = app.view.object("proactive").number("next")
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                let waitSec = nextVal > nowMs ? max(1.0, (nextVal - nowMs) / 1000.0) : 60.0
+                do { try await Task.sleep(for: .seconds(min(waitSec, 300))) } catch { return }
+                guard !Task.isCancelled, app.current?.id == packID else { return }
+                await self.checkNow(app: app, background: false)
+            }
+        }
+    }
+
+    func stop() {
+        timerTask?.cancel()
+        timerTask = nil
+    }
+
+    func checkNow(app: Pocket, background: Bool) async {
+        guard !checking, !app.busy, app.service.enabled, let pack = app.current else { return }
+        if !background && (!app.draft.isEmpty || app.showingConversation || app.showingWardrobe) { return }
+        if background && !UserDefaults.standard.bool(forKey: "careNotifications") { return }
+
+        checking = true
+        defer { checking = false }
+
+        guard let dueView = app.callCoreReadOnly("proactive.due"), dueView.flag("due") else { return }
+        let desktopHandles = await app.sync.coordinator.desktopHandlesCare(
+            characterID: pack.identity, version: pack.version)
+        guard !Task.isCancelled, app.current?.id == pack.id else { return }
+
+        guard let prepared = app.callCore("proactive.prepare", ["desktop": desktopHandles, "key": pack.id]) else {
+            return
+        }
+        let reqID = prepared.string("id")
+        let body = prepared.object("body")
+        guard !reqID.isEmpty, !body.isEmpty else {
+            schedule(app: app)
+            return
+        }
+
+        let base = app.service.base
+        let result: JSON
+        do {
+            let response = try await app.service.requestAssist(
+                body, expectedBase: base, character: pack.identity, kind: "care")
+            result = ["id": reqID, "response": response, "background": background]
+        } catch {
+            result = ["id": reqID, "failed": true, "background": background]
+            app.recordIssue("proactive.care", error: error)
+        }
+
+        if let finished = app.callCore("proactive.finish", result) {
+            let careMessage = finished.string("careMessage")
+            if !careMessage.isEmpty && background {
+                app.effects.postCareNotification(
+                    characterName: pack.name, characterID: pack.identity, text: careMessage)
+            }
+        }
+        schedule(app: app)
+    }
+}
+
+struct ProactiveCarePage: View {
+    @Environment(Pocket.self) private var app
+    @AppStorage("careNotifications") private var careNotifications = false
+    @State private var enabled = false
+    @State private var minHours = 2.0
+    @State private var maxHours = 6.0
+    @State private var quietStart = 23
+    @State private var quietEnd = 8
+    @State private var maxUnanswered = 2
+    @State private var loaded = false
+
+    private var proactive: JSON { app.view.object("proactive") }
+
+    var body: some View {
+        Form {
+            if app.current == nil {
+                Section {
+                    ContentUnavailableView("请先启动角色", systemImage: "heart.text.square", description: Text("主动关心按当前角色单独设置。"))
+                }
+            } else {
+                Section {
+                    if !app.service.enabled {
+                        Label("请先在「链接与模型」开启在线文字聊天。", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                    Toggle("启用主动关心", isOn: $enabled)
+                    Toggle("后台关心通知", isOn: $careNotifications)
+                        .onChange(of: careNotifications) { _, on in
+                            guard on else { return }
+                            Task {
+                                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+                                if !granted {
+                                    careNotifications = false
+                                    app.failure = "请在系统设置中允许通知以接收主动关心。"
+                                }
+                            }
+                        }
+                } header: {
+                    Text(app.current?.name ?? "主动关心")
+                } footer: {
+                    Text("开启后，角色会依据近期对话、状态、记忆与世界书择机主动搭话。每日最多尝试 3 次，用户发消息后冷却 30 分钟；电脑端正在负责时会自动避让。")
+                }
+
+                Section("触发间隔（小时）") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("最短间隔", value: String(format: "%.1f 小时", minHours))
+                        Slider(value: $minHours, in: 0.5...24.0, step: 0.5)
+                            .onChange(of: minHours) { _, val in
+                                if maxHours < val { maxHours = val }
+                            }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("最长间隔", value: String(format: "%.1f 小时", maxHours))
+                        Slider(value: $maxHours, in: 0.5...24.0, step: 0.5)
+                            .onChange(of: maxHours) { _, val in
+                                if minHours > val { minHours = val }
+                            }
+                    }
+                    Stepper("连续等待回复上限：\(maxUnanswered) 次", value: $maxUnanswered, in: 1...20)
+                }
+
+                Section {
+                    Picker("免打扰开始（北京时间）", selection: $quietStart) {
+                        ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
+                    }
+                    Picker("免打扰结束（北京时间）", selection: $quietEnd) {
+                        ForEach(0..<24, id: \.self) { h in Text(String(format: "%02d:00", h)).tag(h) }
+                    }
+                } header: {
+                    Text("免打扰时段")
+                } footer: {
+                    Text(quietStart == quietEnd ? "起止时间相同表示全天静默。" : "免打扰与每日次数均按北京时间（UTC+8）计算。")
+                }
+
+                Section("当前排期状态") {
+                    let nextMs = proactive.number("next")
+                    if nextMs > 0 {
+                        LabeledContent("下次检查") {
+                            Text(Date(timeIntervalSince1970: nextMs / 1000), style: .relative)
+                        }
+                    }
+                    let reason = proactive.string("reason")
+                    if !reason.isEmpty {
+                        LabeledContent("当前状态", value: reason)
+                    }
+                    let lastResult = proactive.string("lastResult")
+                    if !lastResult.isEmpty {
+                        LabeledContent("上次结果", value: lastResult)
+                    }
+                }
+            }
+        }
+        .disabled(app.busy)
+        .onAppear { loadFromView() }
+        .toolbar {
+            if app.current != nil {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .disabled(app.busy)
+                }
+            }
+        }
+    }
+
+    private func loadFromView() {
+        guard !loaded else { return }
+        loaded = true
+        let cfg = proactive.object("config")
+        enabled = cfg.flag("enabled")
+        minHours = max(0.5, min(24, cfg.number("minHours", 2.0)))
+        maxHours = max(minHours, min(24, cfg.number("maxHours", 6.0)))
+        quietStart = Int(cfg.number("quietStart", 23))
+        quietEnd = Int(cfg.number("quietEnd", 8))
+        maxUnanswered = max(1, min(100, Int(cfg.number("maxUnanswered", 2))))
+    }
+
+    private func save() {
+        let params: JSON = [
+            "enabled": enabled,
+            "minHours": minHours,
+            "maxHours": max(minHours, maxHours),
+            "quietStart": quietStart,
+            "quietEnd": quietEnd,
+            "maxUnanswered": maxUnanswered,
+        ]
+        if app.command("proactive.save", params) {
+            app.care.schedule(app: app)
+        }
+    }
+}

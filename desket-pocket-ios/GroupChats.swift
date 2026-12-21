@@ -40,9 +40,21 @@ import SwiftUI
         }
         try persist(items)
     }
-    func remove() throws {
-        try persist(records.filter { $0.string("id") != current })
+    func remove(app: Pocket) throws {
+        let removingID = current
+        try persist(records.filter { $0.string("id") != removingID })
+        if !removingID.isEmpty {
+            var hidden = app.sync.coordinator.store.hiddenGroups
+            hidden.insert(removingID)
+            app.sync.coordinator.store.hiddenGroups = hidden
+        }
         current = ""
+    }
+
+    func importSynced(_ record: JSON) throws {
+        try load()
+        guard !records.contains(where: { $0.string("id") == record.string("id") }) else { return }
+        try save(record)
     }
     private func generate(_ record: JSON, _ speaker: JSON?, service: ModelService, host: PocketCore) async throws
         -> String
@@ -53,7 +65,8 @@ import SwiftUI
         var body = try host.call("group.prompt", params).view
         body["model"] = speaker == nil && !service.memory.isEmpty ? service.memory : service.model
         body["max_tokens"] = 700
-        let result = try await service.request(body) { _ in }
+        let speakerID = speaker?.string("characterId") ?? ""
+        let result = try await service.request(body, character: speakerID, feature: "group") { _ in }
         try Task.checkCancellation()
         let text =
             result.rows("choices").first?.object("message").string("content").trimmingCharacters(
@@ -75,12 +88,23 @@ import SwiftUI
             "status": "active",
         ]
         let service = app.service
+        let accentHex = app.activePalette?.accent?.hexString
+        #if os(iOS)
+            let bgTask = app.external.beginBackgroundWork("desket.group")
+            let avatarFiles = Dictionary(
+                uniqueKeysWithValues: packs.map { ($0.identity, app.external.prepareAvatarFile(for: $0)) })
+        #endif
         task = Task {
             defer {
                 task = nil
                 waiting = ""
+                #if os(iOS)
+                    app.external.endBackgroundWork(bgTask)
+                #endif
             }
             var lines: [JSON] = []
+            var lastSpeakerID = packs.first?.identity ?? ""
+            var lastLine = ""
             do {
                 let host = try PocketCore(resources: Bundle.main.bundleURL)
                 let speakers: [JSON] = try packs.enumerated().map { index, pack in
@@ -99,10 +123,28 @@ import SwiftUI
                 for turn in 0..<8 {
                     try Task.checkCancellation()
                     let person = speakers[turn % speakers.count]
+                    let speakerID = person.string("characterId")
+                    let speakerName = person.string("name")
+                    lastSpeakerID = speakerID
+                    #if os(iOS)
+                        app.external.startOrUpdateProgress(
+                            kind: .group,
+                            accentHex: accentHex,
+                            state: .init(
+                                title: String(topic.prefix(40)),
+                                subtitle: "\(speakerName) 发言中 (\(turn + 1)/8)",
+                                detail: ExternalCompanion.snippet(lastLine),
+                                avatarFile: avatarFiles[speakerID] ?? nil,
+                                step: turn + 1,
+                                totalSteps: 8,
+                                progress: Double(turn + 1) / 8.0,
+                                completed: false))
+                    #endif
                     let text = try await generate(record, person, service: service, host: host)
+                    lastLine = text
                     lines.append([
-                        "id": UUID().uuidString, "kind": "assistant", "name": person.string("name"),
-                        "speaker": person.string("characterId"), "text": text, "time": now,
+                        "id": UUID().uuidString, "kind": "assistant", "name": speakerName,
+                        "speaker": speakerID, "text": text, "time": now,
                     ])
                     if !waiting.isEmpty {
                         lines.append([
@@ -113,15 +155,50 @@ import SwiftUI
                     }
                     record["lines"] = lines
                     try save(record)
+                    #if os(iOS)
+                        app.external.startOrUpdateProgress(
+                            kind: .group,
+                            accentHex: accentHex,
+                            state: .init(
+                                title: String(topic.prefix(40)),
+                                subtitle: "\(speakerName) 已发言 (\(turn + 1)/8)",
+                                detail: ExternalCompanion.snippet(text),
+                                avatarFile: avatarFiles[speakerID] ?? nil,
+                                step: turn + 1,
+                                totalSteps: 8,
+                                progress: Double(turn + 1) / 8.0,
+                                completed: false))
+                    #endif
                 }
                 record["status"] = "completed"
+                #if os(iOS)
+                    app.external.completeProgress(
+                        kind: .group,
+                        accentHex: accentHex,
+                        state: .init(
+                            title: String(topic.prefix(40)),
+                            subtitle: "一起聊天已完成",
+                            detail: ExternalCompanion.snippet(lastLine),
+                            avatarFile: avatarFiles[lastSpeakerID] ?? nil,
+                            step: 8,
+                            totalSteps: 8,
+                            progress: 1,
+                            completed: true),
+                        dismissAfter: 20)
+                #endif
             } catch {
                 record["status"] = Task.isCancelled ? "cancelled" : "failed"
+                #if os(iOS)
+                    app.external.endProgress(kind: .group)
+                #endif
                 if !Task.isCancelled { app.failure = error.localizedDescription }
             }
             if !lines.isEmpty {
                 record["ended"] = now
-                do { try save(record) } catch { app.failure = error.localizedDescription }
+                do {
+                    try save(record)
+                    app.sync.scheduleMutationSync(app: app)
+                } catch { app.failure = error.localizedDescription }
             } else {
                 current = ""
             }
@@ -173,6 +250,7 @@ import SwiftUI
         item["candidate"] = text
         item["confirmed"] = confirmed
         try save(item)
+        app.sync.scheduleMutationSync(app: app)
     }
 }
 
@@ -246,7 +324,7 @@ struct GroupPage: View {
             .onChange(of: groups.selected?.string("candidate")) { _, value in summary = value ?? "" }
             .confirmationDialog("删除这场共同记录？", isPresented: $removing) {
                 Button("确认删除", role: .destructive) {
-                    do { try groups.remove() } catch { app.failure = error.localizedDescription }
+                    do { try groups.remove(app: app) } catch { app.failure = error.localizedDescription }
                 }
             }
             .confirmationDialog(
