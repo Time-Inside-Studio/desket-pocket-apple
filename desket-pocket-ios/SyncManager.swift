@@ -16,9 +16,14 @@ import SwiftUI
     private var periodicTask: Task<Void, Never>?
     private var networkDebounce: Task<Void, Never>?
     private var activeCursor = ""
+    private var changeHint: (cursor: String, kind: String)?
+    private var turnsEnabled = false
+    private(set) var careActions = false
     private var watchFailures = 0
     @ObservationIgnored private var syncLiveShown = false
 
+    var devices: [String] = []
+    var selection = ""
     var paired = false
     var address = ""
     var needsReview = false
@@ -37,10 +42,13 @@ import SwiftUI
     var syncAttempts = 0
     var syncFailures = 0
 
-    var automaticReady: Bool { paired && automatic && !needsReview }
+    var receiving = false
+    var automaticReady: Bool { paired && automatic && !needsReview && !receiving }
 
     init() {
         let store = coordinator.store
+        devices = store.devices
+        selection = store.selection
         address = store.address
         needsReview = store.needsReview
         automatic = store.automatic
@@ -52,6 +60,8 @@ import SwiftUI
     func reloadFromStore() {
         let store = coordinator.store
         paired = store.isPaired
+        devices = store.devices
+        selection = store.selection
         address = store.address
         needsReview = store.needsReview
         automatic = store.automatic
@@ -66,6 +76,8 @@ import SwiftUI
             store.isPaired
         }.value
         paired = isPaired
+        devices = store.devices
+        selection = store.selection
         address = store.address
         needsReview = store.needsReview
         automatic = store.automatic
@@ -136,7 +148,11 @@ import SwiftUI
             if !immediate {
                 try? await Task.sleep(for: .seconds(3))
             }
-            guard !Task.isCancelled, let self, let app else { return }
+            guard let self, let app else { return }
+            while !Task.isCancelled && (self.running || app.busy) {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            guard !Task.isCancelled else { return }
             await self.syncNow(manual: false, app: app)
         }
     }
@@ -152,7 +168,7 @@ import SwiftUI
                 do {
                     let resp = try await self.coordinator.request(
                         route: "changes",
-                        body: ["cursor": self.activeCursor.isEmpty ? cursor : self.activeCursor])
+                        body: ["cursor": self.activeCursor.isEmpty ? cursor : self.activeCursor, "scoped": true])
                     guard !Task.isCancelled else { return }
                     let next = resp.string("cursor")
                     if next.isEmpty {
@@ -164,10 +180,11 @@ import SwiftUI
                     }
                     self.watchFailures = 0
                     if next != self.activeCursor {
+                        self.changeHint = self.changeHint == nil && !self.running ? (next, resp.string("kind")) : (next, "")
                         self.activeCursor = next
-                        try? await Task.sleep(for: .milliseconds(1500))
+                        try? await Task.sleep(for: .milliseconds(150))
                         guard !Task.isCancelled else { return }
-                        await self.syncNow(manual: false, app: app)
+                        self.scheduleMutationSync(immediate: true, app: app)
                     } else if ContinuousClock.now - startedAt < .seconds(2) {
                         // Prevent hot spin if server returns unchanged cursor immediately
                         try? await Task.sleep(for: .seconds(5))
@@ -200,25 +217,50 @@ import SwiftUI
 
     // MARK: - Pairing & Configuration
 
+    func selectDevice(_ id: String, app: Pocket) {
+        guard !running, !app.busy, pendingID == nil, preview == nil else { return }
+        stopSchedulers()
+        coordinator.store.select(id)
+        resetDevice()
+        reloadFromStore()
+        restartSchedulers(app: app)
+        if automaticReady { scheduleMutationSync(immediate: true, app: app) }
+    }
+
+    private func resetDevice() {
+        activeCursor = ""
+        changeHint = nil
+        turnsEnabled = false
+        careActions = false
+        conflicts.removeAll()
+        watchFailures = 0
+        message = ""
+    }
+
     func pair(invite: String, app: Pocket) async {
-        guard !running else { return }
+        guard !running, !app.busy, pendingID == nil, preview == nil else { return }
+        stopSchedulers()
+        resetDevice()
         running = true
-        message = "正在连接电脑…"
+        message = "正在连接对方设备…"
         defer { running = false }
         do {
             _ = try await coordinator.pair(invite: invite)
             reloadFromStore()
             stopDiscovery()
-            message = "已连接电脑，请核对同步范围后点「完成配对」。"
+            message = "已连接对方设备，请核对同步范围后点「完成配对」。"
             app.recordSyncSuccess()
         } catch {
             message = error.localizedDescription
+            restartSchedulers(app: app)
             app.recordIssue("sync.pair", error: error)
         }
     }
 
     func pair(address: String, fingerprint: String, pin: String, app: Pocket) async {
-        guard !running else { return }
+        guard !running, !app.busy, pendingID == nil, preview == nil else { return }
+        stopSchedulers()
+        resetDevice()
         running = true
         message = "正在验证 8 位配对码…"
         defer { running = false }
@@ -226,10 +268,11 @@ import SwiftUI
             _ = try await coordinator.pair(address: address, fingerprint: fingerprint, pin: pin)
             reloadFromStore()
             stopDiscovery()
-            message = "已连接电脑，请核对同步范围后点「完成配对」。"
+            message = "已连接对方设备，请核对同步范围后点「完成配对」。"
             app.recordSyncSuccess()
         } catch {
             message = error.localizedDescription
+            restartSchedulers(app: app)
             app.recordIssue("sync.pin", error: error)
         }
     }
@@ -250,10 +293,12 @@ import SwiftUI
     }
 
     func verifyEndpoint(_ endpoint: String, app: Pocket) async {
-        guard !running else { return }
+        guard !running, !app.busy, pendingID == nil, preview == nil else { return }
+        stopSchedulers()
+        resetDevice()
         running = true
-        message = "正在验证电脑地址…"
-        defer { running = false }
+        message = "正在验证对方设备地址…"
+        defer { running = false; restartSchedulers(app: app) }
         do {
             let hello = try await coordinator.verifyAndSaveEndpoint(endpoint)
             activeCursor = hello.cursor
@@ -265,7 +310,9 @@ import SwiftUI
         }
     }
 
-    func forget() {
+    func forget(app: Pocket) {
+        guard !running, !app.busy else { return }
+        resetDevice()
         stopSchedulers()
         coordinator.store.clearAll()
         activeCursor = ""
@@ -274,17 +321,19 @@ import SwiftUI
         pendingID = nil
         pendingScope = nil
         pendingSentHash = nil
-        message = "已解除电脑配对。"
+        message = "已解除所选设备配对。"
         #if os(iOS)
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgSyncIdentifier)
         #endif
         reloadFromStore()
+        restartSchedulers(app: app)
+        if automaticReady { scheduleMutationSync(immediate: true, app: app) }
     }
 
     // MARK: - Full Bidirectional Sync
 
     func syncNow(manual: Bool, app: Pocket) async {
-        guard paired, !running else { return }
+        guard paired, !receiving, !running else { return }
         if !manual && (needsReview || !automatic || preview != nil || pendingID != nil || app.busy) {
             return
         }
@@ -312,7 +361,7 @@ import SwiftUI
                         completed: false),
                     throttle: throttle)
             }
-            if manual { publishSyncLive(subtitle: "正在连接电脑…", progress: nil) }
+            if manual { publishSyncLive(subtitle: "正在连接对方设备…", progress: nil) }
         #endif
         defer {
             running = false
@@ -341,14 +390,22 @@ import SwiftUI
             activeCursor = hello.cursor
 
             if hello.desktopNeedsReview {
-                message = "请在电脑端确认同步范围后完成配对。"
+                message = "请在对方设备确认同步范围后完成配对。"
                 #if os(iOS)
                     if syncLiveShown { app.external.endProgress(kind: .sync) }
                 #endif
                 return
             }
 
-            let effective = scopes.intersection(hello.desktopScopes)
+            let shared = scopes.intersection(hello.desktopScopes)
+            careActions = shared.contains("care") && hello.careActions && hello.desktopAutomatic
+            turnsEnabled = shared.contains("messages") && hello.turns && hello.desktopAutomatic
+            var effective = shared
+            if !manual, let hint = changeHint, hint.cursor == hello.cursor, ["messages", "care"].contains(hint.kind),
+               shared.contains(hint.kind), app.current != nil {
+                effective = [hint.kind]
+            }
+            changeHint = nil
             if effective.isEmpty {
                 message = "双方尚未开启共同的同步范围。"
                 #if os(iOS)
@@ -508,7 +565,7 @@ import SwiftUI
                 if syncLiveShown { app.external.endProgress(kind: .sync) }
             #endif
             syncFailures += 1
-            message = "电脑已取消配对或授权失效，请重新配对。"
+            message = "对方设备已取消配对或授权失效，请重新配对。"
             app.recordIssue("sync.forbidden", error: err)
         } catch {
             #if os(iOS)
@@ -565,7 +622,7 @@ import SwiftUI
             let revResp = try await coordinator.request(route: "revision", body: ["scope": preview.scope.json])
             guard revResp.string("revision") == preview.remoteRevision else {
                 self.preview = nil
-                throw PocketError("电脑端内容已发生变化，请重新获取预览。")
+                throw PocketError("对方设备内容已发生变化，请重新获取预览。")
             }
             let remoteVal = try preview.value()
             try applyLocalScope(preview.scope, value: remoteVal, app: app)
@@ -577,7 +634,7 @@ import SwiftUI
             }
             conflicts.remove(preview.scope.kind)
             self.preview = nil
-            message = "已用电脑上的「\(preview.scope.kind.label)」替换本机内容。"
+            message = "已用对方设备上的「\(preview.scope.kind.label)」替换本机内容。"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.apply", error: error)
@@ -587,7 +644,7 @@ import SwiftUI
     func pushManual(kind: SyncScopeKind, app: Pocket) async {
         guard paired, !running else { return }
         guard let ref = makeScopeRef(kind: kind, app: app) else {
-            message = "请先启动角色后再发送到电脑。"
+            message = "请先启动角色后再发送到对方设备。"
             return
         }
         guard let localVal = readLocalScope(ref, app: app) else { return }
@@ -601,11 +658,11 @@ import SwiftUI
                 "scope": ref.json, "revision": remoteRev, "value": localVal,
             ])
             let id = pushResp.string("id")
-            guard !id.isEmpty else { throw PocketError("电脑未受理写入请求") }
+            guard !id.isEmpty else { throw PocketError("对方设备未受理写入请求") }
             pendingID = id
             pendingScope = ref
             pendingSentHash = SyncProtocol.canonicalHash(localVal)
-            message = "已发送到电脑，请在电脑端确认替换。"
+            message = "已发送到对方设备，请在对方设备确认替换。"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.push", error: error)
@@ -660,14 +717,14 @@ import SwiftUI
                 pendingID = nil
                 pendingScope = nil
                 pendingSentHash = nil
-                message = "电脑已确认并应用变更。"
+                message = "对方设备已确认并应用变更。"
             case "rejected":
                 pendingID = nil
                 pendingScope = nil
                 pendingSentHash = nil
-                message = "电脑已拒绝本次替换请求。"
+                message = "对方设备已拒绝本次替换请求。"
             case "pending":
-                message = "电脑仍在等待确认…"
+                message = "对方设备仍在等待确认…"
             default:
                 pendingID = nil
                 pendingScope = nil
@@ -703,6 +760,22 @@ import SwiftUI
         return app.syncRead(scope: ref.json)
     }
 
+    func receiveModel(_ route: String, body: JSON, app: Pocket) throws -> JSON {
+        let value = app.service.syncPayload
+        let revision = SyncProtocol.canonicalHash(value)
+        if route == "apply" {
+            guard !app.busy, revision == body.string("revision") else { throw PocketError("请重新核对模型设置") }
+            let incoming = body.object("value")
+            guard incoming["baseUrl"] is String, incoming["model"] is String,
+                  incoming["memoryModel"] is String, incoming["enabled"] is Bool else { throw PocketError("模型设置格式无效") }
+            try applyLocalScope(SyncScopeRef(kind: .model), value: incoming, app: app)
+            return ["state": "applied"]
+        }
+        guard route == "read" || route == "revision" else { throw PocketError("模型操作无效") }
+        if body.string("knownRevision") == revision { return ["unchanged": true, "revision": revision] }
+        return ["value": value, "revision": revision]
+    }
+
     private func applyLocalScope(_ ref: SyncScopeRef, value: JSON, app: Pocket) throws {
         if ref.kind == .model {
             var next = app.service
@@ -728,6 +801,89 @@ import SwiftUI
 
     // MARK: - Conversation Message Pagination Merge
 
+    func settleCare(pack: ResourcePack, action: String, local: JSON) async throws -> JSON {
+        let ref = SyncScopeRef(kind: .care, characterID: pack.identity, version: pack.version)
+        let key = ref.baselineKey
+        let matched = coordinator.store.baseline(for: key) == SyncProtocol.canonicalHash(local)
+        if !matched && local["at"] != nil { return [:] }
+        let actionID = UUID().uuidString
+        do {
+            let revision: String
+            if matched, let saved = coordinator.store.remoteRevision(for: key) { revision = saved }
+            else {
+                let remote = try await coordinator.request(route: "revision", body: ["scope": ref.json], fastConnect: true)
+                revision = remote.string("revision")
+            }
+            let data = try await coordinator.request(route: "care", body: [
+                "scope": ref.json, "action": action, "actionId": actionID, "revision": revision,
+            ], fastConnect: true)
+            return ["settled": data.object("value"), "actionId": actionID, "settledRevision": data.string("revision")]
+        } catch let error as PeerError where error.kind == .network { return [:] }
+    }
+
+    func rememberCare(pack: ResourcePack, result: JSON) {
+        let key = SyncScopeRef(kind: .care, characterID: pack.identity, version: pack.version).baselineKey
+        coordinator.store.setBaseline(SyncProtocol.canonicalHash(result.object("settled")), for: key)
+        coordinator.store.setRemoteRevision(result.string("settledRevision"), for: key)
+    }
+
+    private func messageBaselineKey(_ scope: JSON, _ session: String) -> String {
+        let parts = [scope.string("characterId"), scope.string("version"), session]
+        return "messages.v2." + parts.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    private func rememberMessages(_ key: String, local: String, remote: String, ids: [String]) {
+        let base: JSON = ["local": local, "remote": remote, "ids": ids]
+        if let data = try? JSONSerialization.data(withJSONObject: base), let str = String(data: data, encoding: .utf8) {
+            coordinator.store.setBaseline(str, for: key)
+        }
+    }
+
+    func reserve(pack: ResourcePack, session: String) async throws -> JSON? {
+        guard turnsEnabled, automaticReady, scopes.contains("messages"), !session.isEmpty else { return nil }
+        let key = messageBaselineKey(SyncScopeRef(kind: .messages, characterID: pack.identity, version: pack.version).json, session)
+        let saved = coordinator.store.baseline(for: key).flatMap { try? Data($0.utf8).object() }
+        let turnID = UUID().uuidString
+        let scope: JSON = ["kind": "messages", "characterId": pack.identity, "version": pack.version]
+        let body: JSON = ["scope": scope, "op": "reserve", "id": session, "turnId": turnID,
+                          "revision": saved?.string("remote") ?? ""]
+        do {
+            let result = try await coordinator.request(route: "messages", body: body, fastConnect: true)
+            guard result.string("turnId") == turnID else { throw PocketError("发送权确认失败，请重新同步") }
+            return body
+        } catch let error as PeerError where error.kind == .network { return nil }
+    }
+
+    @discardableResult func finishTurn(_ reservation: JSON, committed: Bool, app: Pocket) async -> Bool {
+        var body = reservation
+        var target = body.object("scope")
+        target["sessionId"] = body.string("id")
+        if committed, let data = app.syncRead(scope: target, afterCommit: true) {
+            let pair = Array(data.rows("rows").suffix(2))
+            if pair.count == 2, pair[0].string("role") == "user", pair[1].string("role") == "assistant" {
+                body["op"] = "append"
+                body["info"] = data.object("info")
+                body["rows"] = pair
+                let device = selection
+                if let receipt = try? await coordinator.request(route: "messages", body: body, fastConnect: true) {
+                    let key = messageBaselineKey(target, body.string("id"))
+                    let saved = coordinator.store.baseline(for: key).flatMap { try? Data($0.utf8).object() }
+                    guard selection == device, (saved?.string("remote") ?? "") == body.string("revision") else { return false }
+                    let ids = data.rows("rows").map { $0.string("id") }
+                    let known = Set(saved?["ids"] as? [String] ?? []).union(ids.suffix(2))
+                    let shared = ids.filter { known.contains($0) }
+                    let local = shared.count == ids.count ? data.string("revision") : ""
+                    rememberMessages(key, local: local, remote: receipt.string("revision"), ids: shared)
+                    return !local.isEmpty
+                }
+            }
+        }
+        body = reservation
+        body["op"] = "release"
+        _ = try? await coordinator.request(route: "messages", body: body, fastConnect: true)
+        return false
+    }
+
     private func syncMessages(pack: ResourcePack, desktopAuto: Bool, app: Pocket) async throws -> Int {
         let baseScope: JSON = ["kind": "messages", "characterId": pack.identity, "version": pack.version]
         guard let localIndex = app.syncRead(scope: baseScope) else { return 0 }
@@ -742,7 +898,7 @@ import SwiftUI
         var changes = 0
 
         for sessionID in allIDs {
-            let baseKey = "messages.\(pack.identity).\(sessionID)"
+            let baseKey = messageBaselineKey(baseScope, sessionID)
             let savedBase: JSON? = coordinator.store.baseline(for: baseKey).flatMap { try? Data($0.utf8).object() }
             let localRev = localSessions[sessionID]
             let remoteRev = remoteSessions[sessionID]
@@ -795,7 +951,7 @@ import SwiftUI
                         "op": "read", "scope": baseScope, "id": sessionID,
                         "revision": currentRemoteRev, "known": localIDs, "offset": offset,
                     ])
-                    if page.string("revision") != currentRemoteRev { break }
+                    guard page.string("revision") == currentRemoteRev else { throw PocketError("会话已更新，请重新同步") }
                     if allRemoteOrder.isEmpty {
                         allRemoteOrder = page["ids"] as? [String] ?? []
                         remoteInfo = page.object("info")
@@ -821,11 +977,8 @@ import SwiftUI
                 }
             }
 
-            let nextBase: JSON = ["local": currentLocalRev, "remote": currentRemoteRev, "ids": localIDs]
-            if let data = try? JSONSerialization.data(withJSONObject: nextBase),
-                let str = String(data: data, encoding: .utf8)
-            {
-                coordinator.store.setBaseline(str, for: baseKey)
+            if !currentRemoteRev.isEmpty && (desktopAuto || additions.isEmpty) {
+                rememberMessages(baseKey, local: currentLocalRev, remote: currentRemoteRev, ids: localIDs)
             }
         }
         return changes

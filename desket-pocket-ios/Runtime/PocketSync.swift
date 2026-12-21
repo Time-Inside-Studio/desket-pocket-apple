@@ -163,6 +163,9 @@ nonisolated enum SyncProtocol {
         let localHash = canonicalHash(localValue)
         let remoteHash = canonicalHash(remoteValue)
         if localHash == remoteHash { return .same }
+        if kind == .care, baseline == nil, (localValue["at"] == nil) != (remoteValue["at"] == nil) {
+            return localValue["at"] == nil ? .pull : .push
+        }
         if localHash == baseline || (baseline == nil && isBlank(kind: kind, value: localValue)) {
             return .pull
         }
@@ -298,6 +301,7 @@ nonisolated final class SyncCoordinator: Sendable {
         guard let invite = BoundCode.parseInvite(raw) else {
             throw PocketError("配对邀请格式无效")
         }
+        guard !store.contains(invite.fingerprint) else { throw PocketError("此设备已配对，请从列表选择") }
         let ordered = PocketNet.orderPairingEndpoints(invite.endpoints, allowLoopback: client.allowLoopback)
         let fast = ordered.count > 1
         var lastError: Error = PocketError("无法连接电脑，请检查同一网络或防火墙")
@@ -305,7 +309,7 @@ nonisolated final class SyncCoordinator: Sendable {
             do {
                 let resp = try await client.post(
                     endpoint: endpoint, fingerprint: invite.fingerprint, bearer: invite.token,
-                    route: "pair", body: ["addresses": localAdvertisedEndpoints()], fastConnect: fast)
+                    route: "pair", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints()], fastConnect: fast)
                 let token = resp.string("token")
                 guard BoundCode.decodeBase64URL(token)?.count == 32 else {
                     throw PocketError("电脑返回的配对凭据无效")
@@ -325,12 +329,13 @@ nonisolated final class SyncCoordinator: Sendable {
     }
 
     func pair(address: String, fingerprint: String, pin: String) async throws -> (address: String, scopes: Set<String>) {
+        guard !store.contains(fingerprint) else { throw PocketError("此设备已配对，请从列表选择") }
         guard pin.range(of: "^\\d{8}$", options: .regularExpression) != nil else {
             throw PocketError("请输入 8 位数字配对码")
         }
         let resp = try await client.post(
             endpoint: address, fingerprint: fingerprint, bearer: pin,
-            route: "pin", body: ["addresses": localAdvertisedEndpoints()], fastConnect: false)
+            route: "pin", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints()], fastConnect: false)
         let token = resp.string("token")
         guard BoundCode.decodeBase64URL(token)?.count == 32 else {
             throw PocketError("电脑返回的配对凭据无效")
@@ -342,8 +347,7 @@ nonisolated final class SyncCoordinator: Sendable {
     }
 
     private func savePairing(endpoint: String, fingerprint: String, bearer: String, advertised: [String]) throws {
-        try store.saveCredentials(fingerprint: fingerprint, bearer: bearer)
-        store.address = endpoint
+        try store.add(fingerprint: fingerprint, bearer: bearer, endpoint: endpoint)
         store.endpoints = PocketNet.cachedRoutes(
             current: endpoint, advertised: advertised, previous: store.endpoints, allowLoopback: client.allowLoopback)
         store.needsReview = true
@@ -359,13 +363,15 @@ nonisolated final class SyncCoordinator: Sendable {
         let desktopAutomatic: Bool
         let desktopNeedsReview: Bool
         let cursor: String
+        let careActions: Bool
+        let turns: Bool
         let addresses: [String]
     }
 
     func hello(endpoint: String, fingerprint: String, bearer: String) async throws -> HelloResult {
         let resp = try await client.post(
             endpoint: endpoint, fingerprint: fingerprint, bearer: bearer,
-            route: "hello", body: ["addresses": localAdvertisedEndpoints()], fastConnect: true)
+            route: "hello", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints()], fastConnect: true)
         let desktopAddrs = resp["addresses"] as? [String] ?? []
         let scopes = Set(resp["scopes"] as? [String] ?? [])
         return HelloResult(
@@ -374,6 +380,8 @@ nonisolated final class SyncCoordinator: Sendable {
             desktopAutomatic: resp.flag("automatic"),
             desktopNeedsReview: resp.flag("needsReview"),
             cursor: resp.string("cursor"),
+            careActions: (resp["capabilities"] as? [String])?.contains("careAction") == true,
+            turns: (resp["capabilities"] as? [String])?.contains("turns") == true,
             addresses: desktopAddrs)
     }
 
@@ -520,6 +528,9 @@ nonisolated final class SyncCoordinator: Sendable {
         var page = first
         while true {
             if let item = page["item"] as? JSON, !item.string("hash").isEmpty {
+                guard item.string("hash").range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
+                    throw PocketError("资源摘要无效")
+                }
                 remoteItems.append(
                     RemoteItem(
                         type: item.string("type"), id: item.string("id"),
@@ -537,7 +548,7 @@ nonisolated final class SyncCoordinator: Sendable {
             cacheDir = resumeCacheDirectory
         } else {
             let cachesBase = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
-            cacheDir = cachesBase.appendingPathComponent("desket-resource-sync", isDirectory: true)
+            cacheDir = cachesBase.appendingPathComponent("desket-resource-sync", isDirectory: true).appendingPathComponent(creds.fingerprint, isDirectory: true)
         }
         try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
@@ -558,7 +569,12 @@ nonisolated final class SyncCoordinator: Sendable {
         do {
             for item in remoteItems {
                 try Task.checkCancellation()
-                if localKeys.contains(item.key) { continue }
+                if localKeys.contains(item.key) {
+                    if let existing = matchingInstalled.first(where: { $0.installation == item.key }), try existing.contentHash() != item.hash {
+                        throw PocketError("同版本资源内容不同，请核对 " + item.id)
+                    }
+                    continue
+                }
                 if library.isRemoved(type: item.type, packageID: item.id, version: item.version) { continue }
                 if staged.count >= SyncProtocol.maxBatchItems { break }
 

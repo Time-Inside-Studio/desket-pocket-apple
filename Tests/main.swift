@@ -518,6 +518,30 @@ precondition(SyncProtocol.retryDelay(failures: 1) == 5 && SyncProtocol.retryDela
 precondition(SyncProtocol.mergedMessageOrder(localIDs: ["a", "b"], remoteOrderedIDs: ["b", "c", "d"]) == ["a", "b", "c", "d"])
 
 // ZIP32 pack -> preview -> contentHash -> sha256File -> uninstall tombstone -> reinstall clear
+// Legacy credentials and a second device must keep independent preferences and checkpoints.
+do {
+    let suite = "pocket.trust.test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let peers = PeerStore(defaults: defaults, useKeychain: false)
+    peers.address = "192.168.1.1:39761"
+    try peers.saveCredentials(fingerprint: "first", bearer: "one")
+    peers.scopes = ["messages"]
+    peers.setBaseline("first-revision", for: "chat")
+    let first = peers.selection
+    try peers.add(fingerprint: "second", bearer: "two", endpoint: "192.168.1.2:39761")
+    precondition(peers.devices.count == 2 && peers.credentials()?.bearer == "two")
+    precondition(peers.needsReview && peers.baseline(for: "chat") == nil)
+    peers.scopes = ["care"]
+    peers.setBaseline("second-revision", for: "chat")
+    peers.select(first)
+    precondition(peers.credentials()?.bearer == "one" && peers.scopes == ["messages"])
+    precondition(peers.baseline(for: "chat") == "first-revision")
+    peers.clearAll()
+    precondition(peers.devices == ["second"] && peers.scopes == ["care"])
+    precondition(peers.baseline(for: "chat") == "second-revision" && peers.credentials()?.bearer == "two")
+}
+
 let packedURL = root.appendingPathComponent("repacked.petpkg")
 try PackageArchive.pack(folder: role.folder, to: packedURL)
 let archiveSha = try PocketPeerClient.sha256File(packedURL)

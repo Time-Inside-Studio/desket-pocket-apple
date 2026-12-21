@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(iOS)
+    import CoreImage
+    import CoreImage.CIFilterBuiltins
+    import UIKit
+#endif
 
 struct SyncPage: View {
     @Environment(Pocket.self) private var app
@@ -10,6 +15,8 @@ struct SyncPage: View {
     @State private var inviteInput = ""
     @State private var endpointInput = ""
     @State private var sharedKeyInput = ""
+    @State private var receivingScopes: Set<String> = ["messages", "care"]
+    @State private var adding = false
     @State private var showScanner = false
     @State private var showAdvanced = false
     @State private var manualKind: SyncScopeKind = .preferences
@@ -22,36 +29,52 @@ struct SyncPage: View {
 
     var body: some View {
         List {
-            headerSection
-            if !sync.message.isEmpty {
-                Section {
-                    Label(sync.message, systemImage: "info.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if let preview = sync.preview {
-                previewSection(preview)
-            }
-            if sync.pendingID != nil {
-                pendingSection
-            }
-            if sync.paired && !sync.conflicts.isEmpty {
-                conflictSections
-            }
-            if sync.paired {
-                scopesSection
-                if !sync.needsReview {
-                    advancedSection
-                }
-                Section {
-                    Button("解除电脑配对", systemImage: "link.badge.plus", role: .destructive) {
-                        confirmUnpair = true
+            receivingSection
+            if !app.receiver.active {
+                if sync.paired && !sync.needsReview {
+                    Section("信任设备") {
+                        ForEach(sync.devices, id: \.self) { id in
+                            Button {
+                                sync.selectDevice(id, app: app)
+                            } label: {
+                                Label(sync.coordinator.store.label(id), systemImage: sync.selection == id ? "checkmark.circle.fill" : "circle")
+                            }
+                        }
+                        Button(adding ? "取消添加" : "添加设备") { adding.toggle() }
                     }
-                    .disabled(sync.running)
+                    .disabled(sync.running || isDirty || sync.pendingID != nil || sync.preview != nil)
                 }
-            } else {
-                unpairedAdvancedSection
+                headerSection
+                if !sync.message.isEmpty {
+                    Section {
+                        Label(sync.message, systemImage: "info.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let preview = sync.preview {
+                    previewSection(preview)
+                }
+                if sync.pendingID != nil {
+                    pendingSection
+                }
+                if sync.paired && !sync.conflicts.isEmpty {
+                    conflictSections
+                }
+                if sync.paired && !adding {
+                    scopesSection
+                    if !sync.needsReview {
+                        advancedSection
+                    }
+                    Section {
+                        Button("解除所选设备配对", systemImage: "link.badge.plus", role: .destructive) {
+                            confirmUnpair = true
+                        }
+                        .disabled(sync.running)
+                    }
+                } else {
+                    unpairedAdvancedSection
+                }
             }
         }
         .grouped()
@@ -60,15 +83,26 @@ struct SyncPage: View {
             draftScopes = sync.scopes
             draftAuto = sync.automatic
             endpointInput = sync.address
-            if !sync.paired && scenePhase == .active { sync.startDiscovery() }
+            if !app.receiver.active && !sync.paired && scenePhase == .active { sync.startDiscovery() }
         }
         .onDisappear { sync.stopDiscovery() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && !sync.paired {
+            if phase == .active && !app.receiver.active && !sync.paired {
                 sync.startDiscovery()
             } else {
                 sync.stopDiscovery()
             }
+        }
+        .onChange(of: adding) { _, active in
+            if active { sync.startDiscovery() } else { sync.stopDiscovery() }
+        }
+        .onChange(of: sync.selection) { _, _ in
+            adding = false
+            draftScopes = sync.scopes
+            draftAuto = sync.automatic
+            endpointInput = sync.address
+            sharedKeyInput = ""
+            inviteInput = ""
         }
         .onChange(of: sync.paired) { _, isPaired in
             draftScopes = sync.scopes
@@ -84,21 +118,21 @@ struct SyncPage: View {
             }
         #endif
         .confirmationDialog("解除配对？", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("解除配对", role: .destructive) { sync.forget() }
+            Button("解除配对", role: .destructive) { sync.forget(app: app) }
         } message: {
-            Text("将清除手机保存的电脑证书指纹与同步凭据，不会删除本机角色和聊天记录。")
+            Text("本机会移除所选设备的配对信息，并保留角色和聊天记录。")
         }
         .confirmationDialog(
-            "发送到电脑？",
+            "发送到对方设备？",
             isPresented: Binding(get: { confirmPushKind != nil }, set: { if !$0 { confirmPushKind = nil } }),
             titleVisibility: .visible,
             presenting: confirmPushKind
         ) { kind in
-            Button("发送「\(kind.label)」到电脑") {
+            Button("发送「\(kind.label)」到对方设备") {
                 Task { await sync.pushManual(kind: kind, app: app) }
             }
         } message: { kind in
-            Text("电脑端需要手动确认后才会替换「\(kind.label)」。")
+            Text("对方手动确认后才会替换「\(kind.label)」。")
         }
         .confirmationDialog("使用新密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
             Button("确认保存到两台设备") {
@@ -111,6 +145,56 @@ struct SyncPage: View {
         }
     }
 
+    @ViewBuilder private var receivingSection: some View {
+        let receiver = app.receiver
+        Section("接收其他设备") {
+            if !receiver.status.isEmpty { Text(receiver.status) }
+            if receiver.active {
+                if !receiver.preview.isEmpty {
+                    Text(receiver.preview)
+                    Button("确认替换") { receiver.decide(true) }
+                    Button("保留本机") { receiver.decide(false) }
+                }
+                if !receiver.invitation.isEmpty {
+                    #if os(iOS)
+                        if let image = invitationCode(receiver.invitation) {
+                            Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(height: 228)
+                        }
+                    #endif
+                    Text(receiver.invitation).font(.caption).textSelection(.enabled)
+                }
+                Button("停止接收") { receiver.stop() }
+            } else {
+                DisclosureGroup("选择接收范围") {
+                    Text("在前台与对方双向同步当前角色。")
+                    ForEach(SyncScopeKind.allCases.filter { $0 != .credentials }) { kind in
+                        Toggle(kind.label, isOn: Binding(get: { receivingScopes.contains(kind.rawValue) }, set: { value in
+                            if value { receivingScopes.insert(kind.rawValue) } else { receivingScopes.remove(kind.rawValue) }
+                        }))
+                    }
+                    ForEach(receiver.devices, id: \.self) { id in
+                        Button("接收 " + id) { receiver.start(id, scopes: receivingScopes, app: app) }
+                            .disabled(receivingScopes.isEmpty || sync.running)
+                        Button("解除配对 " + id, role: .destructive) { receiver.forget(id) }
+                    }
+                    Button("邀请新设备") { receiver.start(nil, scopes: receivingScopes, app: app) }
+                        .disabled(receivingScopes.isEmpty || sync.running)
+                }
+                .disabled(app.busy || sync.running || sync.pendingID != nil || sync.preview != nil || isDirty)
+            }
+        }
+    }
+
+    #if os(iOS)
+        private func invitationCode(_ invite: String) -> UIImage? {
+            let filter = CIFilter.qrCodeGenerator()
+            filter.message = Data(invite.utf8)
+            guard let output = filter.outputImage,
+                  let code = CIContext().createCGImage(output, from: output.extent) else { return nil }
+            return UIImage(cgImage: code)
+        }
+    #endif
+
     @ViewBuilder private var headerSection: some View {
         if sync.paired && sync.needsReview {
             Section {
@@ -118,14 +202,14 @@ struct SyncPage: View {
                     Label("确认同步范围", systemImage: "checkmark.shield.fill")
                         .font(.headline)
                         .foregroundStyle(.indigo)
-                    Text("已成功连接电脑。请在下方选择需要同步的内容与自动同步选项，然后点击「完成配对」。")
+                    Text("已连接对方设备。请在下方选择需要同步的内容与自动同步选项，然后点击「完成配对」。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
             }
-        } else if sync.paired {
-            Section("已配对电脑") {
+        } else if sync.paired && !adding {
+            Section("当前设备") {
                 HStack(spacing: 12) {
                     Image(systemName: "desktopcomputer")
                         .font(.title2)
@@ -169,9 +253,9 @@ struct SyncPage: View {
                             .frame(width: 44, height: 44)
                             .background(.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("连接 Desket 电脑端")
+                            Text("连接 Desket 或 Pocket")
                                 .font(.headline)
-                            Text("支持局域网、Tailscale 与 IPv6，使用证书指纹校验双向安全同步。")
+                            Text("两台设备连接同一 Wi-Fi 后，在电脑上开启同步，或在另一台 Pocket 上选择「接收其他设备 → 邀请新设备」。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -180,7 +264,7 @@ struct SyncPage: View {
                         Button {
                             showScanner = true
                         } label: {
-                            Label("扫码连接电脑", systemImage: "camera.viewfinder")
+                            Label("扫码连接设备", systemImage: "camera.viewfinder")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -190,7 +274,7 @@ struct SyncPage: View {
                 }
                 .padding(.vertical, 6)
             } header: {
-                Text("连接电脑")
+                Text("连接其他设备")
             }
 
             Section("附近的电脑") {
@@ -247,7 +331,7 @@ struct SyncPage: View {
     }
 
     private func previewSection(_ preview: SyncPreview) -> some View {
-        Section("使用电脑上的「\(preview.scope.kind.label)」？") {
+        Section("使用对方设备上的「\(preview.scope.kind.label)」？") {
             Text(preview.summary)
                 .font(.subheadline)
                 .textSelection(.enabled)
@@ -267,8 +351,8 @@ struct SyncPage: View {
     }
 
     private var pendingSection: some View {
-        Section("等待电脑确认") {
-            Text("请在电脑端「设备同步」窗口确认本次写入请求。")
+        Section("等待对方确认") {
+            Text("请在对方设备的「设备同步」窗口确认本次写入请求。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -295,12 +379,12 @@ struct SyncPage: View {
                         .foregroundStyle(.secondary)
                 }
                 if kind == .worldbook {
-                    Text("个人世界书以整份为单位替换，请先核对电脑内容。")
+                    Text("个人世界书以整份为单位替换，请先核对对方内容。")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
                 HStack(spacing: 10) {
-                    Button("查看电脑内容") {
+                    Button("查看对方内容") {
                         Task { await sync.pullPreview(kind: kind, app: app) }
                     }
                     .buttonStyle(.bordered)
@@ -405,7 +489,7 @@ struct SyncPage: View {
                             }
                         }
                         HStack(spacing: 10) {
-                            Button("预览电脑内容") {
+                            Button("预览对方内容") {
                                 Task { await sync.pullPreview(kind: manualKind, app: app) }
                             }
                             .buttonStyle(.bordered)
@@ -425,7 +509,7 @@ struct SyncPage: View {
     private var unpairedAdvancedSection: some View {
         Section {
             DisclosureGroup(showAdvanced ? "收起其他配对方式" : "其他配对方式（文本邀请）", isExpanded: $showAdvanced) {
-                SecureField("粘贴电脑端完整配对邀请", text: $inviteInput)
+                SecureField("粘贴完整配对邀请", text: $inviteInput)
                     .autocorrectionDisabled()
                     #if os(iOS)
                         .textInputAutocapitalization(.never)

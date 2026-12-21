@@ -205,17 +205,49 @@ nonisolated enum PocketNet {
 /// Persistent storage for paired desktop credentials (Keychain) and sync metadata/baselines (UserDefaults).
 nonisolated final class PeerStore: @unchecked Sendable {
     private let defaults: UserDefaults
-    private let prefix: String
+    private let root: String
+    private var selectionKey: String { "selection." + root }
+    private var devicesKey: String { "trusted." + root }
+    var selection: String { defaults.string(forKey: selectionKey) ?? "peer" }
+    private func namespace(_ id: String) -> String { id == "peer" ? root : id + "." + root }
+    private var prefix: String { namespace(selection) }
+    var devices: [String] {
+        defaults.stringArray(forKey: devicesKey) ?? (address.isEmpty ? [] : ["peer"])
+    }
+    func contains(_ fingerprint: String) -> Bool {
+        devices.contains(fingerprint) || (devices.contains("peer") && defaults.string(forKey: root + "fingerprint") == fingerprint)
+    }
+    func label(_ id: String) -> String {
+        let key = namespace(id)
+        let endpoint = defaults.string(forKey: key + "address") ?? ""
+        let fingerprint = defaults.string(forKey: key + "fingerprint") ?? id
+        return endpoint + " · " + String(fingerprint.prefix(6))
+    }
+    func select(_ id: String) {
+        guard devices.contains(id) else { return }
+        defaults.set(id, forKey: selectionKey)
+    }
+    func add(fingerprint: String, bearer: String, endpoint: String) throws {
+        let known = devices
+        guard !contains(fingerprint) else { throw PocketError("此设备已配对，请从列表选择") }
+        try writeCredentials(fingerprint: fingerprint, bearer: bearer, account: fingerprint)
+        let key = namespace(fingerprint)
+        defaults.set(fingerprint, forKey: key + "fingerprint")
+        defaults.set(endpoint, forKey: key + "address")
+        defaults.set(true, forKey: key + "needsReview")
+        defaults.set(known + [fingerprint], forKey: devicesKey)
+        defaults.set(fingerprint, forKey: selectionKey)
+    }
     private let keychainService: String
     private let useKeychain: Bool
-    private var memoryCreds: (fingerprint: String, bearer: String)?
+    private var memoryCreds: [String: (fingerprint: String, bearer: String)] = [:]
 
     init(
         defaults: UserDefaults = .standard, prefix: String = "pocket.peer.",
         keychainService: String = "desket.pocket.pairing", useKeychain: Bool = true
     ) {
         self.defaults = defaults
-        self.prefix = prefix
+        self.root = prefix
         self.keychainService = keychainService
         self.useKeychain = useKeychain
     }
@@ -224,7 +256,7 @@ nonisolated final class PeerStore: @unchecked Sendable {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: "peer",
+            kSecAttrAccount as String: selection,
         ]
     }
 
@@ -291,7 +323,7 @@ nonisolated final class PeerStore: @unchecked Sendable {
     }
 
     func credentials() -> (fingerprint: String, bearer: String)? {
-        if !useKeychain { return memoryCreds }
+        if !useKeychain { return memoryCreds[selection] }
         var lookup = secQuery
         lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
@@ -304,9 +336,15 @@ nonisolated final class PeerStore: @unchecked Sendable {
     }
 
     func saveCredentials(fingerprint: String, bearer: String) throws {
+        try writeCredentials(fingerprint: fingerprint, bearer: bearer, account: selection)
         serverFingerprint = fingerprint
+    }
+
+    private func writeCredentials(fingerprint: String, bearer: String, account: String) throws {
+        var secQuery = self.secQuery
+        secQuery[kSecAttrAccount as String] = account
         if !useKeychain {
-            memoryCreds = (fingerprint, bearer)
+            memoryCreds[account] = (fingerprint, bearer)
             return
         }
         let data = Data("\(fingerprint).\(bearer)".utf8)
@@ -341,10 +379,14 @@ nonisolated final class PeerStore: @unchecked Sendable {
     }
 
     func clearAll() {
-        if useKeychain { SecItemDelete(secQuery as CFDictionary) } else { memoryCreds = nil }
+        if useKeychain { BackgroundResourceTransfer.forget(serverFingerprint) }
+        let remaining = devices.filter { $0 != selection }
+        if useKeychain { SecItemDelete(secQuery as CFDictionary) } else { memoryCreds[selection] = nil }
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
             defaults.removeObject(forKey: key)
         }
+        defaults.set(remaining, forKey: devicesKey)
+        defaults.set(remaining.first ?? "peer", forKey: selectionKey)
     }
 }
 
@@ -525,7 +567,7 @@ nonisolated struct PocketPeerClient: Sendable {
                 request.setValue("\"\(expectedEtag)\"", forHTTPHeaderField: "If-Range")
             }
         }
-        let manager = allowLoopback ? BackgroundResourceTransfer.ephemeralShared : BackgroundResourceTransfer.shared
+        let manager = BackgroundResourceTransfer.manager(for: fingerprint, background: !allowLoopback)
         return try await manager.download(
             request: request,
             fingerprint: fingerprint,
@@ -591,7 +633,7 @@ nonisolated struct PocketPeerClient: Sendable {
         request.setValue(String(offset), forHTTPHeaderField: "X-Upload-Offset")
         request.setValue(String(remaining), forHTTPHeaderField: "Content-Length")
 
-        let manager = allowLoopback ? BackgroundResourceTransfer.ephemeralShared : BackgroundResourceTransfer.shared
+        let manager = BackgroundResourceTransfer.manager(for: fingerprint, background: !allowLoopback)
         return try await manager.upload(
             request: request,
             fileURL: fileToSend,
@@ -619,8 +661,33 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
         return "\(base).resource-sync"
     }()
 
-    static let shared = BackgroundResourceTransfer(useBackgroundSession: true)
-    static let ephemeralShared = BackgroundResourceTransfer(useBackgroundSession: false)
+    private static let managersLock = NSLock()
+    nonisolated(unsafe) private static var managers: [String: BackgroundResourceTransfer] = [:]
+    static func manager(for fingerprint: String, background: Bool) -> BackgroundResourceTransfer {
+        let key = (background ? "background." : "ephemeral.") + fingerprint
+        return managersLock.withLock {
+            if let existing = managers[key] { return existing }
+            let manager = BackgroundResourceTransfer(useBackgroundSession: background, fingerprint: fingerprint)
+            managers[key] = manager
+            return manager
+        }
+    }
+    static func forget(_ fingerprint: String) {
+        let removed = managersLock.withLock {
+            ["background.", "ephemeral."].compactMap { managers.removeValue(forKey: $0 + fingerprint) }
+        }
+        for manager in removed {
+            let session = manager.lock.withLock { manager._session }
+            session?.invalidateAndCancel()
+        }
+    }
+    @MainActor static func resume(identifier: String, handler: @escaping @MainActor () -> Void) {
+        let prefix = sessionIdentifier + "."
+        guard identifier.hasPrefix(prefix) else { handler(); return }
+        let fingerprint = String(identifier.dropFirst(prefix.count))
+        guard PeerStore().contains(fingerprint), BoundCode.decodeBase64URL(fingerprint)?.count == 32 else { handler(); return }
+        manager(for: fingerprint, background: true).registerBackgroundCompletion(identifier: identifier, handler: handler)
+    }
 
     private struct DownloadJob {
         let fingerprint: String
@@ -653,7 +720,7 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
             let config: URLSessionConfiguration
             #if os(iOS)
                 if useBackground, Bundle.main.bundleIdentifier != nil {
-                    config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+                    config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier + "." + activeFingerprint)
                     config.isDiscretionary = false
                     config.sessionSendsLaunchEvents = true
                 } else {
@@ -678,17 +745,18 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
 
     private var downloadJobs: [Int: DownloadJob] = [:]
     private var uploadJobs: [Int: UploadJob] = [:]
-    private var activeFingerprint: String = ""
+    private let activeFingerprint: String
     private var backgroundCompletionHandler: (@MainActor () -> Void)?
 
-    private init(useBackgroundSession: Bool) {
+    private init(useBackgroundSession: Bool, fingerprint: String) {
+        activeFingerprint = fingerprint
         self.useBackground = useBackgroundSession
         super.init()
     }
 
     @MainActor
     func registerBackgroundCompletion(identifier: String, handler: @escaping @MainActor () -> Void) {
-        guard identifier == Self.sessionIdentifier else {
+        guard identifier == Self.sessionIdentifier + "." + activeFingerprint else {
             handler()
             return
         }
@@ -727,7 +795,6 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
                 task.taskDescription = "dl|\(target.path)|\(effectiveOffset)|\(totalSize)"
                 taskBox.set(task)
                 lock.withLock {
-                    activeFingerprint = fingerprint
                     downloadJobs[task.taskIdentifier] = DownloadJob(
                         fingerprint: fingerprint,
                         target: target,
@@ -767,7 +834,6 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
                 let task = getSession().uploadTask(with: request, fromFile: fileURL)
                 taskBox.set(task)
                 lock.withLock {
-                    activeFingerprint = fingerprint
                     uploadJobs[task.taskIdentifier] = UploadJob(
                         fingerprint: fingerprint,
                         baseOffset: baseOffset,
@@ -797,10 +863,7 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        let fp = lock.withLock { () -> String in
-            if !activeFingerprint.isEmpty { return activeFingerprint }
-            return PeerStore().serverFingerprint
-        }
+        let fp = activeFingerprint
         guard !fp.isEmpty,
             let expectedPin = BoundCode.decodeBase64URL(fp), expectedPin.count == 32,
             challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,

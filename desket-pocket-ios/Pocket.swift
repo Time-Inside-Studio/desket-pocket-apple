@@ -102,6 +102,7 @@ enum Page: String, Hashable, CaseIterable {
     let effects = CompanionEffects()
     let groups = GroupChats()
     let sync = SyncManager()
+    let receiver = PocketListener()
     let care = ProactiveCareScheduler()
     private let suggestionCache = SuggestionCache()
     private var suggestTask: Task<Void, Never>?
@@ -126,7 +127,7 @@ enum Page: String, Hashable, CaseIterable {
     }
 
     private var core: PocketCore?
-    private var foreground = true
+    private(set) var foreground = true
     private var previousMessageID = ""
     private var connected = true
     private let root = URL.applicationSupportDirectory.appendingPathComponent("Pocket")
@@ -556,6 +557,25 @@ enum Page: String, Hashable, CaseIterable {
 
     @discardableResult func command(_ name: String, _ params: JSON = [:]) -> Bool {
         guard !busy, let core else { return false }
+        if name == "role.action", sync.automaticReady, sync.careActions, sync.scopes.contains("care"), let current,
+           let local = syncRead(scope: SyncScopeRef(kind: .care, characterID: current.identity, version: current.version).json) {
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    let result = try await sync.settleCare(pack: current, action: params.string("action"), local: local)
+                    guard self.core === core else { return }
+                    try publish(core.call(name, params.merging(result) { _, new in new }))
+                    if receiver.active { receiver.changed() }
+                    if result.string("settledRevision").isEmpty {
+                        sync.scheduleMutationSync(immediate: true, app: self)
+                    } else {
+                        sync.rememberCare(pack: current, result: result)
+                    }
+                } catch { failure = error.localizedDescription }
+            }
+            return true
+        }
         do {
             let reply = try core.call(name, params)
             if let body = reply.transport {
@@ -604,7 +624,12 @@ enum Page: String, Hashable, CaseIterable {
                         syncActivity()
                     }
                     let result: JSON
+                    var reservation: JSON?
+                    let previous = view.rows("messages").last?.string("id")
                     do {
+                        if let livePack {
+                            reservation = try await sync.reserve(pack: livePack, session: view.object("session").string("id"))
+                        }
                         let response = try await service.request(body, character: charID, feature: name) { text in
                             let partial = try core.delta(text)
                             self.streaming = partial
@@ -635,6 +660,10 @@ enum Page: String, Hashable, CaseIterable {
                     do {
                         let final = try core.finish(result)
                         try publish(final)
+                        var synchronized = false
+                        if let reservation {
+                            synchronized = await sync.finishTurn(reservation, committed: previous != view.rows("messages").last?.string("id"), app: self)
+                        }
                         if isChatSend {
                             clearSentMessage(final)
                             postChatHooks()
@@ -667,10 +696,12 @@ enum Page: String, Hashable, CaseIterable {
                                 }
                             }
                         #endif
-                        if Self.syncTriggeringCommands.contains(name) && !textOnly {
-                            sync.scheduleMutationSync(app: self)
+                        if !synchronized && Self.syncTriggeringCommands.contains(name) && (!textOnly || name == "chat.send") {
+                            if receiver.active { receiver.changed() }
+                            sync.scheduleMutationSync(immediate: name == "chat.send" || name == "role.action", app: self)
                         }
                     } catch {
+                        if let reservation { await sync.finishTurn(reservation, committed: false, app: self) }
                         #if os(iOS)
                             if livePack != nil {
                                 chatLiveTimer?.cancel()
@@ -690,8 +721,9 @@ enum Page: String, Hashable, CaseIterable {
                     clearSentMessage(reply)
                     postChatHooks()
                 }
-                if Self.syncTriggeringCommands.contains(name) && !textOnly {
-                    sync.scheduleMutationSync(app: self)
+                if Self.syncTriggeringCommands.contains(name) && (!textOnly || name == "chat.send") {
+                    if receiver.active { receiver.changed() }
+                    sync.scheduleMutationSync(immediate: name == "chat.send" || name == "role.action", app: self)
                 }
             }
             return true
@@ -724,8 +756,18 @@ enum Page: String, Hashable, CaseIterable {
         }
     }
 
-    func syncRead(scope: JSON) -> JSON? {
-        guard !busy, let core else { return nil }
+    func receivePeer(_ params: JSON) throws -> JSON {
+        guard foreground, !busy, let core else { throw PocketError("请先打开目标角色并等待当前操作结束") }
+        let reply = try core.call("sync.peer", params)
+        if reply.view["session"] != nil {
+            try publish(reply)
+            sync.scheduleMutationSync(immediate: true, app: self)
+        }
+        return reply.view.object("peerResponse")
+    }
+
+    func syncRead(scope: JSON, afterCommit: Bool = false) -> JSON? {
+        guard (!busy || afterCommit), let core else { return nil }
         return try? core.call("sync.read", ["scope": scope]).view.object("value")
     }
 
@@ -733,6 +775,7 @@ enum Page: String, Hashable, CaseIterable {
         guard !busy, let core else { throw PocketError("角色正忙，稍后再试") }
         let reply = try core.call("sync.apply", ["scope": scope, "value": value])
         try publish(reply)
+        if receiver.active { receiver.changed() }
     }
 
     // MARK: - Chat Assistance (Manual + Automatic Triggers)
@@ -929,6 +972,7 @@ enum Page: String, Hashable, CaseIterable {
         #endif
         foreground = active
         if !active {
+            receiver.stop()
             effects.stopVoice()
             care.stop()
             sync.stopSchedulers()

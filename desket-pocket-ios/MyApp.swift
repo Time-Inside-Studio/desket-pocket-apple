@@ -11,7 +11,7 @@ import SwiftUI
             completionHandler: @escaping () -> Void
         ) {
             nonisolated(unsafe) let complete = completionHandler
-            BackgroundResourceTransfer.shared.registerBackgroundCompletion(
+            BackgroundResourceTransfer.resume(
                 identifier: identifier,
                 handler: { complete() }
             )
