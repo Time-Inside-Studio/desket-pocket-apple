@@ -517,9 +517,12 @@ precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, 
 precondition(SyncProtocol.retryDelay(failures: 1) == 5 && SyncProtocol.retryDelay(failures: 5) == 300)
 precondition(SyncProtocol.mergedMessageOrder(localIDs: ["a", "b"], remoteOrderedIDs: ["b", "c", "d"]) == ["a", "b", "c", "d"])
 
-// ZIP32 pack -> preview -> contentHash -> uninstall tombstone -> reinstall clear
+// ZIP32 pack -> preview -> contentHash -> sha256File -> uninstall tombstone -> reinstall clear
 let packedURL = root.appendingPathComponent("repacked.petpkg")
 try PackageArchive.pack(folder: role.folder, to: packedURL)
+let archiveSha = try PocketPeerClient.sha256File(packedURL)
+let packedDigest = try Data(contentsOf: packedURL).digest
+precondition(archiveSha.count == 64 && archiveSha == packedDigest)
 let repackedPreview = try library.preview(packedURL)
 let repackedHash = try repackedPreview.pack.contentHash()
 let originalHash = try role.contentHash()
@@ -529,7 +532,7 @@ try library.uninstall(role)
 precondition(library.isRemoved(type: role.packageType, packageID: role.packageID, version: role.version))
 _ = try library.install(library.preview(source))
 precondition(!library.isRemoved(type: role.packageType, packageID: role.packageID, version: role.version))
-print("PASS · PocketNet routing, SyncProtocol 3-way hash/merge, ZIP32 pack and uninstall tombstones")
+print("PASS · PocketNet routing, SyncProtocol 3-way hash/merge, ZIP32 pack, streaming SHA-256 and uninstall tombstones")
 
 // MARK: - Keyframe Tracks, UsageJournal, Proactive Care & Worldbook Budget
 let trackJSON: [JSON] = [

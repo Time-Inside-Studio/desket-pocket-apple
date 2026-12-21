@@ -121,7 +121,9 @@ struct Home: View {
                                     frame: app.player.frame,
                                     textures: textures,
                                     started: app.player.started,
-                                    tracks: app.player.tracks
+                                    tracks: app.player.tracks,
+                                    active: app.tab == .home && app.path.isEmpty && app.homePortraitVisible && !app.showingWardrobe,
+                                    idleFPSCap: 8
                                 )
                             }
                             .frame(width: 104, height: 122)

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SyncPage: View {
     @Environment(Pocket.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     @State private var draftScopes: Set<String> = []
     @State private var draftAuto = false
     @State private var expandedPeer: String?
@@ -59,9 +60,16 @@ struct SyncPage: View {
             draftScopes = sync.scopes
             draftAuto = sync.automatic
             endpointInput = sync.address
-            if !sync.paired { sync.startDiscovery() }
+            if !sync.paired && scenePhase == .active { sync.startDiscovery() }
         }
         .onDisappear { sync.stopDiscovery() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !sync.paired {
+                sync.startDiscovery()
+            } else {
+                sync.stopDiscovery()
+            }
+        }
         .onChange(of: sync.paired) { _, isPaired in
             draftScopes = sync.scopes
             draftAuto = sync.automatic

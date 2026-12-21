@@ -266,6 +266,12 @@ nonisolated final class PeerStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: prefix + "lastSync") }
     }
 
+    /// Public SHA-256 fingerprint of the paired desktop leaf certificate (cached for background TLS pinning).
+    var serverFingerprint: String {
+        get { defaults.string(forKey: prefix + "fingerprint") ?? "" }
+        set { defaults.set(newValue, forKey: prefix + "fingerprint") }
+    }
+
     var checkedAt: Double {
         get { defaults.double(forKey: prefix + "checkedAt") }
         set { defaults.set(newValue, forKey: prefix + "checkedAt") }
@@ -298,17 +304,23 @@ nonisolated final class PeerStore: @unchecked Sendable {
     }
 
     func saveCredentials(fingerprint: String, bearer: String) throws {
+        serverFingerprint = fingerprint
         if !useKeychain {
             memoryCreds = (fingerprint, bearer)
             return
         }
         let data = Data("\(fingerprint).\(bearer)".utf8)
+        let accessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let fields: JSON = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrAccessible as String: accessible,
         ]
         var code = SecItemUpdate(secQuery as CFDictionary, fields as CFDictionary)
         if code == errSecItemNotFound {
+            code = SecItemAdd(secQuery.merging(fields) { _, b in b } as CFDictionary, nil)
+        } else if code != errSecSuccess {
+            // Migrate existing item if accessibility attribute changed
+            SecItemDelete(secQuery as CFDictionary)
             code = SecItemAdd(secQuery.merging(fields) { _, b in b } as CFDictionary, nil)
         }
         guard code == errSecSuccess else { throw PocketError("保存配对凭据失败") }
@@ -467,7 +479,580 @@ nonisolated struct PocketPeerClient: Sendable {
             let msg = (try? data.object().string("error")) ?? ""
             throw PeerError(kind: .protocolError, message: msg.isEmpty ? "电脑返回 HTTP \(status)" : msg)
         }
-        return try data.object()
+        let result = try data.object()
+        let bodyError = result.string("error")
+        if !bodyError.isEmpty {
+            let isAuthError = bodyError.contains("授权") || bodyError.contains("重新配对")
+            throw PeerError(kind: isAuthError ? .forbidden : .protocolError, message: bodyError)
+        }
+        return result
+    }
+
+    static func sha256File(_ url: URL) throws -> String {
+        let fh = try FileHandle(forReadingFrom: url)
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while true {
+            guard let chunk = try fh.read(upToCount: 64 * 1024), !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func downloadFile(
+        endpoint: String,
+        fingerprint: String,
+        bearer: String,
+        id: String,
+        target: URL,
+        offset: Int64,
+        expectedEtag: String?,
+        totalSize: Int64,
+        resumeDataURL: URL?,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        guard let parsed = PocketNet.parseEndpoint(endpoint),
+            PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
+            let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/file?id=\(id)")
+        else { throw PeerError(kind: .protocolError, message: "无效的资源下载地址") }
+
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        if offset > 0 {
+            request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+            if let expectedEtag, !expectedEtag.isEmpty {
+                request.setValue("\"\(expectedEtag)\"", forHTTPHeaderField: "If-Range")
+            }
+        }
+        let manager = allowLoopback ? BackgroundResourceTransfer.ephemeralShared : BackgroundResourceTransfer.shared
+        return try await manager.download(
+            request: request,
+            fingerprint: fingerprint,
+            target: target,
+            baseOffset: offset,
+            totalSize: totalSize,
+            resumeDataURL: resumeDataURL,
+            onProgress: onProgress
+        )
+    }
+
+    func uploadFile(
+        endpoint: String,
+        fingerprint: String,
+        bearer: String,
+        id: String,
+        source: URL,
+        offset: Int64,
+        totalSize: Int64,
+        scratchDir: URL,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        guard offset >= 0, offset <= totalSize else {
+            throw PeerError(kind: .protocolError, message: "上传偏移无效")
+        }
+        if offset == totalSize { return totalSize }
+        guard let parsed = PocketNet.parseEndpoint(endpoint),
+            PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
+            let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/file?id=\(id)")
+        else { throw PeerError(kind: .protocolError, message: "无效的资源上传地址") }
+
+        let fileToSend: URL
+        var tempTail: URL?
+        if offset == 0 {
+            fileToSend = source
+        } else {
+            let tailURL = scratchDir.appendingPathComponent("tail-\(id)-\(offset).bin")
+            try? FileManager.default.removeItem(at: tailURL)
+            FileManager.default.createFile(atPath: tailURL.path, contents: nil)
+            let reader = try FileHandle(forReadingFrom: source)
+            let writer = try FileHandle(forWritingTo: tailURL)
+            defer {
+                try? reader.close()
+                try? writer.close()
+            }
+            try reader.seek(toOffset: UInt64(offset))
+            while true {
+                guard let chunk = try reader.read(upToCount: 256 * 1024), !chunk.isEmpty else { break }
+                try writer.write(contentsOf: chunk)
+            }
+            fileToSend = tailURL
+            tempTail = tailURL
+        }
+        defer {
+            if let tempTail { try? FileManager.default.removeItem(at: tempTail) }
+        }
+
+        let remaining = totalSize - offset
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = "PUT"
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        request.setValue(String(offset), forHTTPHeaderField: "X-Upload-Offset")
+        request.setValue(String(remaining), forHTTPHeaderField: "Content-Length")
+
+        let manager = allowLoopback ? BackgroundResourceTransfer.ephemeralShared : BackgroundResourceTransfer.shared
+        return try await manager.upload(
+            request: request,
+            fileURL: fileToSend,
+            fingerprint: fingerprint,
+            baseOffset: offset,
+            totalSize: totalSize,
+            onProgress: onProgress
+        )
+    }
+}
+
+nonisolated struct UploadOffsetMismatchError: Error, Sendable {
+    let serverWritten: Int64
+}
+
+/// Manages binary resource downloads & uploads using `URLSessionConfiguration.background` on iOS
+/// so large `.petpkg` transfers continue reliably in the background past the 30-second app suspension
+/// limit on all iOS versions (including iOS 17/18/26+), while enforcing pinned SHA-256 TLS validation
+/// and byte-accurate resumable transfers.
+nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate, URLSessionTaskDelegate,
+    URLSessionDownloadDelegate, URLSessionDataDelegate, @unchecked Sendable
+{
+    static let sessionIdentifier: String = {
+        let base = Bundle.main.bundleIdentifier ?? "com.desket.pocket"
+        return "\(base).resource-sync"
+    }()
+
+    static let shared = BackgroundResourceTransfer(useBackgroundSession: true)
+    static let ephemeralShared = BackgroundResourceTransfer(useBackgroundSession: false)
+
+    private struct DownloadJob {
+        let fingerprint: String
+        let target: URL
+        let baseOffset: Int64
+        let totalSize: Int64
+        let resumeDataURL: URL?
+        let onProgress: (@Sendable (Int64) -> Void)?
+        let continuation: CheckedContinuation<Int64, Error>
+        var finalBytes: Int64?
+        var moveError: Error?
+    }
+
+    private struct UploadJob {
+        let fingerprint: String
+        let baseOffset: Int64
+        let totalSize: Int64
+        let onProgress: (@Sendable (Int64) -> Void)?
+        let continuation: CheckedContinuation<Int64, Error>
+        var responseData = Data()
+    }
+
+    private let lock = NSLock()
+    private let useBackground: Bool
+    private var _session: URLSession?
+
+    private func getSession() -> URLSession {
+        lock.withLock {
+            if let existing = _session { return existing }
+            let config: URLSessionConfiguration
+            #if os(iOS)
+                if useBackground, Bundle.main.bundleIdentifier != nil {
+                    config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+                    config.isDiscretionary = false
+                    config.sessionSendsLaunchEvents = true
+                } else {
+                    config = URLSessionConfiguration.ephemeral
+                }
+            #else
+                config = URLSessionConfiguration.ephemeral
+            #endif
+            config.waitsForConnectivity = false
+            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            config.urlCache = nil
+            config.timeoutIntervalForRequest = 60
+            config.timeoutIntervalForResource = 3600
+            let queue = OperationQueue()
+            queue.name = "desket.pocket.bgtransfer"
+            queue.maxConcurrentOperationCount = 1
+            let created = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+            _session = created
+            return created
+        }
+    }
+
+    private var downloadJobs: [Int: DownloadJob] = [:]
+    private var uploadJobs: [Int: UploadJob] = [:]
+    private var activeFingerprint: String = ""
+    private var backgroundCompletionHandler: (@MainActor () -> Void)?
+
+    private init(useBackgroundSession: Bool) {
+        self.useBackground = useBackgroundSession
+        super.init()
+    }
+
+    @MainActor
+    func registerBackgroundCompletion(identifier: String, handler: @escaping @MainActor () -> Void) {
+        guard identifier == Self.sessionIdentifier else {
+            handler()
+            return
+        }
+        lock.withLock {
+            backgroundCompletionHandler = handler
+        }
+        // Touch session so URLSession reconnects to any pending background tasks
+        _ = getSession()
+    }
+
+    func download(
+        request: URLRequest,
+        fingerprint: String,
+        target: URL,
+        baseOffset: Int64,
+        totalSize: Int64,
+        resumeDataURL: URL?,
+        onProgress: (@Sendable (Int64) -> Void)?
+    ) async throws -> Int64 {
+        let taskBox = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task: URLSessionDownloadTask
+                var effectiveOffset = baseOffset
+                if let resumeDataURL,
+                    baseOffset == 0,
+                    let savedResume = try? Data(contentsOf: resumeDataURL),
+                    !savedResume.isEmpty
+                {
+                    try? FileManager.default.removeItem(at: resumeDataURL)
+                    task = getSession().downloadTask(withResumeData: savedResume)
+                    effectiveOffset = 0
+                } else {
+                    task = getSession().downloadTask(with: request)
+                }
+                task.taskDescription = "dl|\(target.path)|\(effectiveOffset)|\(totalSize)"
+                taskBox.set(task)
+                lock.withLock {
+                    activeFingerprint = fingerprint
+                    downloadJobs[task.taskIdentifier] = DownloadJob(
+                        fingerprint: fingerprint,
+                        target: target,
+                        baseOffset: effectiveOffset,
+                        totalSize: totalSize,
+                        resumeDataURL: resumeDataURL,
+                        onProgress: onProgress,
+                        continuation: continuation
+                    )
+                }
+                task.resume()
+            }
+        } onCancel: {
+            if let task = taskBox.get() as? URLSessionDownloadTask {
+                task.cancel { data in
+                    if let data, let resumeDataURL {
+                        try? data.write(to: resumeDataURL, options: .atomic)
+                    }
+                }
+            } else {
+                taskBox.get()?.cancel()
+            }
+        }
+    }
+
+    func upload(
+        request: URLRequest,
+        fileURL: URL,
+        fingerprint: String,
+        baseOffset: Int64,
+        totalSize: Int64,
+        onProgress: (@Sendable (Int64) -> Void)?
+    ) async throws -> Int64 {
+        let taskBox = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = getSession().uploadTask(with: request, fromFile: fileURL)
+                taskBox.set(task)
+                lock.withLock {
+                    activeFingerprint = fingerprint
+                    uploadJobs[task.taskIdentifier] = UploadJob(
+                        fingerprint: fingerprint,
+                        baseOffset: baseOffset,
+                        totalSize: totalSize,
+                        onProgress: onProgress,
+                        continuation: continuation
+                    )
+                }
+                task.resume()
+            }
+        } onCancel: {
+            taskBox.get()?.cancel()
+        }
+    }
+
+    private final class TaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionTask?
+        func set(_ t: URLSessionTask) { lock.withLock { task = t } }
+        func get() -> URLSessionTask? { lock.withLock { task } }
+    }
+
+    // MARK: - TLS Pinning & Redirect Blocking
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let fp = lock.withLock { () -> String in
+            if !activeFingerprint.isEmpty { return activeFingerprint }
+            return PeerStore().serverFingerprint
+        }
+        guard !fp.isEmpty,
+            let expectedPin = BoundCode.decodeBase64URL(fp), expectedPin.count == 32,
+            challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+            let trust = challenge.protectionSpace.serverTrust,
+            let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+            let leaf = chain.first
+        else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        let digest = Data(SHA256.hash(data: der))
+        guard digest.count == expectedPin.count else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        var diff: UInt8 = 0
+        for i in 0..<digest.count { diff |= digest[i] ^ expectedPin[i] }
+        guard diff == 0 else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        var cfError: CFError?
+        SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
+        guard SecTrustEvaluateWithError(trust, &cfError) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    // MARK: - Progress Callbacks
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let (baseOffset, totalSize, callback) = lock.withLock { () -> (Int64, Int64, (@Sendable (Int64) -> Void)?) in
+            guard let job = downloadJobs[downloadTask.taskIdentifier] else { return (0, 0, nil) }
+            return (job.baseOffset, job.totalSize, job.onProgress)
+        }
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        let effectiveBase = (status == 206) ? baseOffset : 0
+        callback?(min(totalSize, effectiveBase + totalBytesWritten))
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        let (baseOffset, totalSize, callback) = lock.withLock { () -> (Int64, Int64, (@Sendable (Int64) -> Void)?) in
+            guard let job = uploadJobs[task.taskIdentifier] else { return (0, 0, nil) }
+            return (job.baseOffset, job.totalSize, job.onProgress)
+        }
+        callback?(min(totalSize, baseOffset + totalBytesSent))
+    }
+
+    // MARK: - Download File Persistence
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let fm = FileManager.default
+        let job = lock.withLock { downloadJobs[downloadTask.taskIdentifier] }
+
+        // Cold-relaunch path: app was terminated while background download ran; persist finished bytes to cache
+        // so the next sync verifies SHA-256 and installs immediately without re-downloading.
+        if job == nil {
+            guard status == 200 || status == 206,
+                let desc = downloadTask.taskDescription,
+                desc.hasPrefix("dl|")
+            else { return }
+            let parts = desc.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 4, let baseOffset = Int64(parts[2]) else { return }
+            let target = URL(fileURLWithPath: String(parts[1]))
+            try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if status == 206 && baseOffset > 0 {
+                if !fm.fileExists(atPath: target.path) { fm.createFile(atPath: target.path, contents: nil) }
+                if let writer = try? FileHandle(forUpdating: target),
+                    let reader = try? FileHandle(forReadingFrom: location)
+                {
+                    defer { try? writer.close(); try? reader.close() }
+                    try? writer.truncate(atOffset: UInt64(baseOffset))
+                    _ = try? writer.seekToEnd()
+                    while let chunk = try? reader.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                        try? writer.write(contentsOf: chunk)
+                    }
+                }
+            } else {
+                try? fm.removeItem(at: target)
+                try? fm.moveItem(at: location, to: target)
+            }
+            return
+        }
+        guard let job else { return }
+
+        if status == 416 {
+            let existing = (try? job.target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            lock.withLock {
+                if existing == job.totalSize {
+                    downloadJobs[downloadTask.taskIdentifier]?.finalBytes = existing
+                } else {
+                    downloadJobs[downloadTask.taskIdentifier]?.moveError = PeerError(
+                        kind: .protocolError, message: "断点续传范围失效，请重试")
+                }
+            }
+            return
+        }
+        if status == 403 {
+            lock.withLock {
+                downloadJobs[downloadTask.taskIdentifier]?.moveError = PeerError(
+                    kind: .forbidden, message: "配对已失效或未获授权")
+            }
+            return
+        }
+        guard status == 200 || status == 206 else {
+            let errMsg = (try? Data(contentsOf: location).object().string("error")) ?? ""
+            lock.withLock {
+                downloadJobs[downloadTask.taskIdentifier]?.moveError = PeerError(
+                    kind: .protocolError, message: errMsg.isEmpty ? "下载资源包失败 (HTTP \(status))" : errMsg)
+            }
+            return
+        }
+
+        do {
+            try fm.createDirectory(at: job.target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if status == 206 && job.baseOffset > 0 {
+                if !fm.fileExists(atPath: job.target.path) {
+                    fm.createFile(atPath: job.target.path, contents: nil)
+                }
+                let writer = try FileHandle(forUpdating: job.target)
+                let reader = try FileHandle(forReadingFrom: location)
+                defer {
+                    try? writer.close()
+                    try? reader.close()
+                }
+                try writer.truncate(atOffset: UInt64(job.baseOffset))
+                try writer.seekToEnd()
+                while true {
+                    guard let chunk = try reader.read(upToCount: 256 * 1024), !chunk.isEmpty else { break }
+                    try writer.write(contentsOf: chunk)
+                }
+            } else {
+                if fm.fileExists(atPath: job.target.path) {
+                    try fm.removeItem(at: job.target)
+                }
+                try fm.moveItem(at: location, to: job.target)
+            }
+            let finalSize = (try job.target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            lock.withLock {
+                downloadJobs[downloadTask.taskIdentifier]?.finalBytes = finalSize
+            }
+        } catch {
+            lock.withLock {
+                downloadJobs[downloadTask.taskIdentifier]?.moveError = error
+            }
+        }
+    }
+
+    // MARK: - Upload Response Collection
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.withLock {
+            guard uploadJobs[dataTask.taskIdentifier] != nil else { return }
+            if uploadJobs[dataTask.taskIdentifier]!.responseData.count + data.count <= 256 * 1024 {
+                uploadJobs[dataTask.taskIdentifier]!.responseData.append(data)
+            }
+        }
+    }
+
+    // MARK: - Task Completion & Background Session Drain
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let job = lock.withLock({ downloadJobs.removeValue(forKey: task.taskIdentifier) }) {
+            if let error {
+                let nsErr = error as NSError
+                if let resumeData = nsErr.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
+                    !resumeData.isEmpty,
+                    let resumeURL = job.resumeDataURL
+                {
+                    try? resumeData.write(to: resumeURL, options: .atomic)
+                }
+                job.continuation.resume(throwing: PeerError(kind: .network, message: error.localizedDescription))
+            } else if let moveError = job.moveError {
+                job.continuation.resume(throwing: moveError)
+            } else if let finalBytes = job.finalBytes {
+                job.continuation.resume(returning: finalBytes)
+            } else {
+                job.continuation.resume(throwing: PeerError(kind: .protocolError, message: "下载结果缺失"))
+            }
+            return
+        }
+
+        if let job = lock.withLock({ uploadJobs.removeValue(forKey: task.taskIdentifier) }) {
+            if let error {
+                job.continuation.resume(throwing: PeerError(kind: .network, message: error.localizedDescription))
+                return
+            }
+            let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+            let parsed = try? job.responseData.object()
+            if status == 403 {
+                let msg = parsed?.string("error") ?? ""
+                job.continuation.resume(
+                    throwing: PeerError(kind: .forbidden, message: msg.isEmpty ? "配对已失效或未获授权" : msg))
+                return
+            }
+            if status == 409, let parsed, parsed["written"] != nil {
+                let written = Int64(parsed.number("written"))
+                job.continuation.resume(throwing: UploadOffsetMismatchError(serverWritten: written))
+                return
+            }
+            guard status == 200, let parsed, parsed["error"] == nil else {
+                let msg = parsed?.string("error") ?? ""
+                job.continuation.resume(
+                    throwing: PeerError(kind: .protocolError, message: msg.isEmpty ? "上传资源包失败 (HTTP \(status))" : msg))
+                return
+            }
+            let written = Int64(parsed.number("written"))
+            job.continuation.resume(returning: written)
+        }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        let handler = lock.withLock { () -> (@MainActor () -> Void)? in
+            let h = backgroundCompletionHandler
+            backgroundCompletionHandler = nil
+            return h
+        }
+        if let handler {
+            Task { @MainActor in handler() }
+        }
     }
 }
 

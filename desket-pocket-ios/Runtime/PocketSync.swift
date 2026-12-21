@@ -291,7 +291,7 @@ nonisolated final class SyncCoordinator: Sendable {
     var automaticReady: Bool { isPaired && store.automatic && !store.needsReview }
 
     func localAdvertisedEndpoints() -> [String] {
-        PocketNet.localAddresses().map { PocketNet.formatEndpoint(host: $0.ip, port: PocketNet.servicePort) }
+        PocketNet.localAddresses().map(\.ip)
     }
 
     func pair(invite raw: String) async throws -> (address: String, scopes: Set<String>) {
@@ -477,15 +477,22 @@ nonisolated final class SyncCoordinator: Sendable {
         return resp?.flag("handled") == true
     }
 
-    /// Chunked bidirectional package sync (`characters` / `collections`), respecting uninstall tombstones.
+    /// Streaming + resumable bidirectional package sync (`characters` / `collections`), respecting uninstall tombstones.
+    /// Uses iOS background `URLSession` binary streaming (`GET/PUT /desket/v1/resources/file`) with HTTP Range
+    /// & `X-Upload-Offset` resume, and falls back seamlessly to legacy JSON chunk transfer for older desktops.
     func syncResources(
         categories: [String],
         library: PackageLibrary,
         manual: Bool,
+        resumeCacheDirectory: URL? = nil,
         onProgress: (@Sendable (String, Double) -> Void)? = nil
     ) async throws -> (downloaded: Int, uploaded: Int) {
         let sortedCats = categories.sorted()
         guard !sortedCats.isEmpty else { return (0, 0) }
+        guard let creds = store.credentials(), !store.address.isEmpty else {
+            throw PocketError("尚未配对电脑")
+        }
+        let endpoint = store.address
         let baselineKey = "packages." + sortedCats.joined(separator: ".")
         let installed = try library.installed()
         let matchingInstalled = installed.filter {
@@ -501,8 +508,6 @@ nonisolated final class SyncCoordinator: Sendable {
         let first = try await request(route: "resources", body: listBody)
         let remoteRevision = first.string("revision")
         if first.flag("unchanged") { return (0, 0) }
-
-        _ = try? await request(route: "resources", body: ["categories": sortedCats, "op": "abort"])
 
         struct RemoteItem {
             let type: String
@@ -526,16 +531,33 @@ nonisolated final class SyncCoordinator: Sendable {
 
         let localKeys = Set(matchingInstalled.map(\.installation))
         let remoteKeys = Set(remoteItems.map(\.key))
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("desket-sync-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: tempDir)
+        let fm = FileManager.default
+        let cacheDir: URL
+        if let resumeCacheDirectory {
+            cacheDir = resumeCacheDirectory
+        } else {
+            let cachesBase = fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+            cacheDir = cachesBase.appendingPathComponent("desket-resource-sync", isDirectory: true)
+        }
+        try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+        // Prune stale resumable partial files older than 24h
+        let staleCutoff = Date().addingTimeInterval(-24 * 3600)
+        if let items = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for url in items {
+                if let mod = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                    mod < staleCutoff
+                {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
 
-        // 1. Download missing packages from desktop (skip tombstoned ones)
+        // 1. Download missing packages from desktop (skip tombstoned ones) with HTTP Range resume
         var staged: [PackageLibrary.Preview] = []
         do {
             for item in remoteItems {
+                try Task.checkCancellation()
                 if localKeys.contains(item.key) { continue }
                 if library.isRemoved(type: item.type, packageID: item.id, version: item.version) { continue }
                 if staged.count >= SyncProtocol.maxBatchItems { break }
@@ -544,44 +566,118 @@ nonisolated final class SyncCoordinator: Sendable {
                     "categories": sortedCats, "op": "download", "hash": item.hash,
                 ])
                 let dlID = dl.string("id")
-                let totalSize = Int(dl.number("size"))
-                guard !dlID.isEmpty, (22...SyncProtocol.maxArchiveBytes).contains(totalSize) else {
+                let totalSize = Int64(dl.number("size"))
+                let archiveSha = dl.string("archiveSha256")
+                let supportsStream = dl.flag("stream")
+                guard !dlID.isEmpty, (22...Int64(SyncProtocol.maxArchiveBytes)).contains(totalSize) else {
                     throw PocketError("电脑资源包大小无效")
                 }
-                let archiveURL = tempDir.appendingPathComponent("\(dlID).petpkg")
-                FileManager.default.createFile(atPath: archiveURL.path, contents: nil)
-                do {
-                    let fh = try FileHandle(forWritingTo: archiveURL)
-                    defer { try? fh.close() }
-                    var offset = 0
-                    onProgress?("下载资源包 · \(item.id)", 0)
-                    while offset < totalSize {
-                        let chunkResp = try await request(route: "resources", body: [
-                            "categories": sortedCats, "op": "read", "id": dlID, "offset": offset,
-                        ])
-                        guard let chunk = Data(base64Encoded: chunkResp.string("data")), !chunk.isEmpty else {
-                            throw PocketError("资源包分块数据无效")
-                        }
-                        try fh.write(contentsOf: chunk)
-                        offset += chunk.count
-                        onProgress?("下载资源包 · \(item.id)", Double(offset) / Double(max(1, totalSize)))
+
+                let partURL = cacheDir.appendingPathComponent("dl-\(item.hash).petpkg.part")
+                let metaURL = cacheDir.appendingPathComponent("dl-\(item.hash).meta")
+                let resumeURL = cacheDir.appendingPathComponent("dl-\(item.hash).resume")
+                let expectedMeta = "\(archiveSha):\(totalSize)"
+                var resumeOffset: Int64 = 0
+
+                if fm.fileExists(atPath: partURL.path),
+                    let savedMeta = try? String(contentsOf: metaURL, encoding: .utf8),
+                    savedMeta == expectedMeta
+                {
+                    let existing = (try? partURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+                    if existing > 0 && existing <= totalSize {
+                        resumeOffset = existing
                     }
-                    _ = try? await request(route: "resources", body: [
-                        "categories": sortedCats, "op": "release", "id": dlID,
-                    ])
-                } catch {
-                    _ = try? await request(route: "resources", body: [
-                        "categories": sortedCats, "op": "release", "id": dlID,
-                    ])
-                    throw error
+                }
+                if resumeOffset == 0 {
+                    try? fm.removeItem(at: partURL)
+                    if !fm.fileExists(atPath: resumeURL.path) {
+                        try? expectedMeta.write(to: metaURL, atomically: true, encoding: .utf8)
+                    } else if (try? String(contentsOf: metaURL, encoding: .utf8)) != expectedMeta {
+                        try? fm.removeItem(at: resumeURL)
+                        try? expectedMeta.write(to: metaURL, atomically: true, encoding: .utf8)
+                    }
                 }
 
-                let preview = try library.preview(archiveURL)
+                if supportsStream {
+                    var alreadyDone = false
+                    if resumeOffset == totalSize {
+                        if archiveSha.isEmpty || (try? PocketPeerClient.sha256File(partURL)) == archiveSha {
+                            alreadyDone = true
+                        } else {
+                            try? fm.removeItem(at: partURL)
+                            resumeOffset = 0
+                        }
+                    }
+                    if !alreadyDone {
+                        onProgress?("下载资源包 · \(item.id)", Double(resumeOffset) / Double(max(1, totalSize)))
+                        let finalBytes = try await client.downloadFile(
+                            endpoint: endpoint,
+                            fingerprint: creds.fingerprint,
+                            bearer: creds.bearer,
+                            id: dlID,
+                            target: partURL,
+                            offset: resumeOffset,
+                            expectedEtag: archiveSha.isEmpty ? nil : archiveSha,
+                            totalSize: totalSize,
+                            resumeDataURL: resumeURL
+                        ) { received in
+                            onProgress?("下载资源包 · \(item.id)", Double(received) / Double(max(1, totalSize)))
+                        }
+                        guard finalBytes == totalSize else {
+                            throw PocketError("资源包下载未完成，稍后将继续续传")
+                        }
+                    }
+                    if !archiveSha.isEmpty {
+                        let actualSha = try PocketPeerClient.sha256File(partURL)
+                        guard actualSha == archiveSha else {
+                            try? fm.removeItem(at: partURL)
+                            try? fm.removeItem(at: metaURL)
+                            try? fm.removeItem(at: resumeURL)
+                            throw PocketError("下载的资源包校验不匹配，请重试")
+                        }
+                    }
+                } else {
+                    // Legacy JSON Base64 chunked download with block-aligned resume
+                    let chunk = Int64(SyncProtocol.chunkSize)
+                    let aligned = (resumeOffset / chunk) * chunk
+                    if !fm.fileExists(atPath: partURL.path) {
+                        fm.createFile(atPath: partURL.path, contents: nil)
+                    }
+                    let fh = try FileHandle(forUpdating: partURL)
+                    defer { try? fh.close() }
+                    try fh.truncate(atOffset: UInt64(aligned))
+                    try fh.seekToEnd()
+                    var offset = aligned
+                    onProgress?("下载资源包 · \(item.id)", Double(offset) / Double(max(1, totalSize)))
+                    while offset < totalSize {
+                        try Task.checkCancellation()
+                        let chunkResp = try await request(route: "resources", body: [
+                            "categories": sortedCats, "op": "read", "id": dlID, "offset": Int(offset),
+                        ])
+                        guard let data = Data(base64Encoded: chunkResp.string("data")), !data.isEmpty else {
+                            throw PocketError("资源包分块数据无效")
+                        }
+                        try fh.write(contentsOf: data)
+                        offset += Int64(data.count)
+                        onProgress?("下载资源包 · \(item.id)", Double(offset) / Double(max(1, totalSize)))
+                    }
+                }
+
+                let preview = try library.preview(partURL)
                 guard try preview.pack.contentHash() == item.hash else {
                     preview.discard()
+                    try? fm.removeItem(at: partURL)
+                    try? fm.removeItem(at: metaURL)
+                    try? fm.removeItem(at: resumeURL)
                     throw PocketError("同步资源包摘要不匹配")
                 }
                 staged.append(preview)
+                try? fm.removeItem(at: partURL)
+                try? fm.removeItem(at: metaURL)
+                try? fm.removeItem(at: resumeURL)
+                _ = try? await request(route: "resources", body: [
+                    "categories": sortedCats, "op": "release", "id": dlID,
+                ])
             }
             if !staged.isEmpty {
                 try library.validateDependencies(staged: staged.map(\.pack))
@@ -589,51 +685,94 @@ nonisolated final class SyncCoordinator: Sendable {
             }
         } catch {
             for item in staged { item.discard() }
-            _ = try? await request(route: "resources", body: ["categories": sortedCats, "op": "abort"])
+            // Keep partial `.part`/`.resume` files on disk and active download on desktop for seamless resume
             throw error
         }
 
-        // 2. Upload local packages missing on desktop
+        // 2. Upload local packages missing on desktop with binary PUT + X-Upload-Offset resume
         var uploadedCount = 0
         let toUpload = matchingInstalled.filter { !remoteKeys.contains($0.installation) }.prefix(SyncProtocol.maxBatchItems)
         if !toUpload.isEmpty {
-            do {
-                for pack in toUpload {
-                    let zipURL = tempDir.appendingPathComponent("up-\(pack.id).petpkg")
-                    try PackageArchive.pack(folder: pack.folder, to: zipURL)
-                    let size = try zipURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                    guard (22...SyncProtocol.maxArchiveBytes).contains(size) else { continue }
-                    let begin = try await request(route: "resources", body: [
-                        "categories": sortedCats, "op": "begin", "type": pack.packageType, "size": size,
-                    ])
-                    let upID = begin.string("id")
-                    guard !upID.isEmpty else { throw PocketError("电脑拒绝资源包上传") }
-                    let fh = try FileHandle(forReadingFrom: zipURL)
-                    defer { try? fh.close() }
-                    var offset = 0
-                    onProgress?("上传资源包 · \(pack.identity)", 0)
-                    while offset < size {
-                        let chunk = try fh.read(upToCount: SyncProtocol.chunkSize) ?? Data()
-                        if chunk.isEmpty { break }
-                        _ = try await request(route: "resources", body: [
-                            "categories": sortedCats, "op": "write", "id": upID, "offset": offset,
-                            "data": chunk.base64EncodedString(),
-                        ])
-                        offset += chunk.count
-                        onProgress?("上传资源包 · \(pack.identity)", Double(offset) / Double(max(1, size)))
-                    }
-                    _ = try await request(route: "resources", body: [
-                        "categories": sortedCats, "op": "finish", "id": upID,
-                    ])
+            for pack in toUpload {
+                try Task.checkCancellation()
+                let zipURL = cacheDir.appendingPathComponent("up-\(pack.id).petpkg")
+                let shaURL = cacheDir.appendingPathComponent("up-\(pack.id).sha256")
+                if !fm.fileExists(atPath: zipURL.path) || !fm.fileExists(atPath: shaURL.path) {
+                    let tmpZip = cacheDir.appendingPathComponent("up-\(pack.id).tmp")
+                    try PackageArchive.pack(folder: pack.folder, to: tmpZip)
+                    if fm.fileExists(atPath: zipURL.path) { try? fm.removeItem(at: zipURL) }
+                    try fm.moveItem(at: tmpZip, to: zipURL)
+                    let digest = try PocketPeerClient.sha256File(zipURL)
+                    try digest.write(to: shaURL, atomically: true, encoding: .utf8)
                 }
-                let committed = try await request(route: "resources", body: [
-                    "categories": sortedCats, "op": "commit",
+                let size = (try zipURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+                guard (22...Int64(SyncProtocol.maxArchiveBytes)).contains(size) else { continue }
+                let archiveSha = (try String(contentsOf: shaURL, encoding: .utf8))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let begin = try await request(route: "resources", body: [
+                    "categories": sortedCats, "op": "begin", "type": pack.packageType,
+                    "size": Int(size), "sha256": archiveSha,
                 ])
-                uploadedCount = Int(committed.number("added"))
-            } catch {
-                _ = try? await request(route: "resources", body: ["categories": sortedCats, "op": "abort"])
-                throw error
+                let upID = begin.string("id")
+                guard !upID.isEmpty else { throw PocketError("电脑拒绝资源包上传") }
+                var serverWritten = min(size, max(0, Int64(begin.number("written"))))
+                let supportsStream = begin.flag("stream")
+
+                if serverWritten < size {
+                    if supportsStream {
+                        var attempts = 0
+                        while serverWritten < size {
+                            try Task.checkCancellation()
+                            attempts += 1
+                            do {
+                                onProgress?("上传资源包 · \(pack.identity)", Double(serverWritten) / Double(max(1, size)))
+                                serverWritten = try await client.uploadFile(
+                                    endpoint: endpoint,
+                                    fingerprint: creds.fingerprint,
+                                    bearer: creds.bearer,
+                                    id: upID,
+                                    source: zipURL,
+                                    offset: serverWritten,
+                                    totalSize: size,
+                                    scratchDir: cacheDir
+                                ) { sent in
+                                    onProgress?("上传资源包 · \(pack.identity)", Double(sent) / Double(max(1, size)))
+                                }
+                            } catch let mismatch as UploadOffsetMismatchError {
+                                if attempts >= 2 { throw PocketError("上传偏移不一致，请重试") }
+                                serverWritten = min(size, max(0, mismatch.serverWritten))
+                            }
+                        }
+                    } else {
+                        // Legacy JSON Base64 chunked upload from serverWritten
+                        let fh = try FileHandle(forReadingFrom: zipURL)
+                        defer { try? fh.close() }
+                        try fh.seek(toOffset: UInt64(serverWritten))
+                        var offset = serverWritten
+                        onProgress?("上传资源包 · \(pack.identity)", Double(offset) / Double(max(1, size)))
+                        while offset < size {
+                            try Task.checkCancellation()
+                            guard let chunk = try fh.read(upToCount: SyncProtocol.chunkSize), !chunk.isEmpty else { break }
+                            _ = try await request(route: "resources", body: [
+                                "categories": sortedCats, "op": "write", "id": upID, "offset": Int(offset),
+                                "data": chunk.base64EncodedString(),
+                            ])
+                            offset += Int64(chunk.count)
+                            onProgress?("上传资源包 · \(pack.identity)", Double(offset) / Double(max(1, size)))
+                        }
+                    }
+                }
+                _ = try await request(route: "resources", body: [
+                    "categories": sortedCats, "op": "finish", "id": upID,
+                ])
+                try? fm.removeItem(at: zipURL)
+                try? fm.removeItem(at: shaURL)
             }
+            let committed = try await request(route: "resources", body: [
+                "categories": sortedCats, "op": "commit",
+            ])
+            uploadedCount = Int(committed.number("added"))
         }
 
         if uploadedCount == 0 && !remoteRevision.isEmpty {

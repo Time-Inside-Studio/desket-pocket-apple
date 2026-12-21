@@ -55,6 +55,8 @@ struct Portrait: View {
     var started: Date? = nil
     var tracks: [TrackRuntimeEntry] = []
     var rotationAngle: Double = 0
+    var active: Bool = true
+    var idleFPSCap: Int = 10
     var touch: ((CGPoint) -> Void)? = nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -62,9 +64,29 @@ struct Portrait: View {
     @AppStorage("limitScale") private var limitScale = false
     @AppStorage("motionFPS") private var fps = 24
 
+    private var needsHighFPS: Bool {
+        if !tracks.isEmpty { return true }
+        let motion = frame.object("nativeAnimation")
+        if motion.string("speechAnimation") == "bounce" { return true }
+        if !motion.object("expression").isEmpty { return true }
+        let pool = frame.rows("pool")
+        if pool.contains(where: { ($0["frames"] as? [Any])?.isEmpty == false }) { return true }
+        return false
+    }
+
+    private var effectiveFPS: Double {
+        let configured = max(1, fps)
+        let target = needsHighFPS ? configured : min(configured, max(1, idleFPSCap))
+        return Double(target)
+    }
+
+    private var isPaused: Bool {
+        !active || phase != .active || started == nil || reduced
+    }
+
     var body: some View {
         TimelineView(
-            .animation(minimumInterval: 1 / Double(max(1, fps)), paused: phase != .active || started == nil || reduced)
+            .animation(minimumInterval: isPaused ? 1.0 : (1.0 / effectiveFPS), paused: isPaused)
         ) { tick in
             GeometryReader { geo in
                 let elapsed = started.map { max(0, tick.date.timeIntervalSince($0) * 1000) } ?? 0

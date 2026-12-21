@@ -4,6 +4,7 @@ import SwiftUI
 
 #if os(iOS)
     import BackgroundTasks
+    import UIKit
 #endif
 
 @Observable final class SyncManager {
@@ -147,17 +148,32 @@ import SwiftUI
         watchTask = Task { [weak self, weak app] in
             while !Task.isCancelled {
                 guard let self, let app, self.automaticReady else { return }
+                let startedAt = ContinuousClock.now
                 do {
-                    let resp = try await self.coordinator.request(route: "changes", body: ["cursor": self.activeCursor.isEmpty ? cursor : self.activeCursor])
+                    let resp = try await self.coordinator.request(
+                        route: "changes",
+                        body: ["cursor": self.activeCursor.isEmpty ? cursor : self.activeCursor])
                     guard !Task.isCancelled else { return }
                     let next = resp.string("cursor")
+                    if next.isEmpty {
+                        // Guard against tight polling if desktop returns an empty/unexpected cursor
+                        self.watchFailures = min(10, self.watchFailures + 1)
+                        let delay = SyncProtocol.retryDelay(failures: self.watchFailures)
+                        try? await Task.sleep(for: .seconds(max(5, delay)))
+                        continue
+                    }
                     self.watchFailures = 0
-                    if !next.isEmpty && next != self.activeCursor {
+                    if next != self.activeCursor {
                         self.activeCursor = next
                         try? await Task.sleep(for: .milliseconds(1500))
                         guard !Task.isCancelled else { return }
                         await self.syncNow(manual: false, app: app)
+                    } else if ContinuousClock.now - startedAt < .seconds(2) {
+                        // Prevent hot spin if server returns unchanged cursor immediately
+                        try? await Task.sleep(for: .seconds(5))
                     }
+                } catch let err as PeerError where err.kind == .forbidden {
+                    return
                 } catch {
                     if Task.isCancelled { return }
                     self.watchFailures = min(10, self.watchFailures + 1)
@@ -278,6 +294,8 @@ import SwiftUI
         let accentHex = app.activePalette?.accent?.hexString
         #if os(iOS)
             let bgTask = app.external.beginBackgroundWork("desket.sync")
+            let prevIdleDisabled = UIApplication.shared.isIdleTimerDisabled
+            if manual { UIApplication.shared.isIdleTimerDisabled = true }
             func publishSyncLive(subtitle: String, detail: String = "", progress: Double?, throttle: TimeInterval = 0) {
                 self.syncLiveShown = true
                 app.external.startOrUpdateProgress(
@@ -300,6 +318,7 @@ import SwiftUI
             running = false
             coordinator.store.checkedAt = Date().timeIntervalSince1970
             #if os(iOS)
+                if manual { UIApplication.shared.isIdleTimerDisabled = prevIdleDisabled }
                 app.external.endBackgroundWork(bgTask)
             #endif
         }

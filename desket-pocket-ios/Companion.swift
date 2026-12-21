@@ -134,7 +134,9 @@ struct MiniCompanion: View {
                         textures: images,
                         started: app.player.started,
                         tracks: app.player.tracks,
-                        rotationAngle: edge.angle
+                        rotationAngle: edge.angle,
+                        active: !app.showingWardrobe && app.tab != .stage,
+                        idleFPSCap: 8
                     )
                     .allowsHitTesting(false)
                 }

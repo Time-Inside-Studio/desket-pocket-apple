@@ -2,9 +2,28 @@ import SwiftUI
 
 #if os(iOS)
     import BackgroundTasks
+    import UIKit
+
+    final class PocketAppDelegate: NSObject, UIApplicationDelegate {
+        func application(
+            _ application: UIApplication,
+            handleEventsForBackgroundURLSession identifier: String,
+            completionHandler: @escaping () -> Void
+        ) {
+            nonisolated(unsafe) let complete = completionHandler
+            BackgroundResourceTransfer.shared.registerBackgroundCompletion(
+                identifier: identifier,
+                handler: { complete() }
+            )
+        }
+    }
 #endif
 
 @main struct MyApp: App {
+    #if os(iOS)
+        @UIApplicationDelegateAdaptor(PocketAppDelegate.self) private var appDelegate
+    #endif
+
     init() {
         NotificationCoordinator.shared.registerCategories()
     }

@@ -9,6 +9,7 @@ import SwiftUI
         let onScanned: (String) -> Void
         @Environment(\.dismiss) private var dismiss
         @Environment(\.accessibilityReduceMotion) private var reducedMotion
+        @Environment(\.scenePhase) private var scenePhase
 
         @State private var authorized: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
         @State private var cameraUnavailable = false
@@ -85,9 +86,9 @@ import SwiftUI
                 ZStack {
                     CameraScannerRepresentable(
                         controller: scannerController,
-                        torchOn: torchOn && !matched,
+                        torchOn: torchOn && !matched && !showManual && scenePhase == .active,
                         zoomLevel: zoomLevel,
-                        active: !matched,
+                        active: !matched && !showManual && scenePhase == .active,
                         onReady: { torchAvailable, zoomCap in
                             hasTorch = torchAvailable
                             maxZoom = zoomCap
@@ -660,9 +661,7 @@ import SwiftUI
             controller.onUnrecognizedQR = onUnrecognizedQR
             context.coordinator.setTorch(torchOn)
             context.coordinator.setZoom(zoomLevel)
-            if !active {
-                context.coordinator.pauseScanning()
-            }
+            context.coordinator.setActive(active)
         }
 
         static func dismantleUIView(_ uiView: PreviewView, coordinator: Coordinator) {
@@ -699,10 +698,18 @@ import SwiftUI
             private let queue = DispatchQueue(label: "desket.pocket.scanner", qos: .userInitiated)
             private var device: AVCaptureDevice?
             private var baseZoomFactor: CGFloat = 1.0
+            private var configured = false
             private var busy = false
             private var found = false
+            private var paused = false
             private var frameCounter = 0
+            private var lastDecodeTimestamp: CFTimeInterval = 0
             private var lastHintTimestamp: CFTimeInterval = 0
+            private let qrRequest: VNDetectBarcodesRequest = {
+                let req = VNDetectBarcodesRequest()
+                req.symbologies = [.qr]
+                return req
+            }()
             private let controller: ScannerController
 
             init(controller: ScannerController) {
@@ -785,6 +792,7 @@ import SwiftUI
                     output.setSampleBufferDelegate(self, queue: self.queue)
                     if self.session.canAddOutput(output) { self.session.addOutput(output) }
                     self.session.commitConfiguration()
+                    self.configured = true
 
                     let hasTorch = cam.hasTorch
                     let maxUserZoom = min(3.0, cam.maxAvailableVideoZoomFactor / max(1.0, baseZoom))
@@ -793,7 +801,9 @@ import SwiftUI
                         view.updateVideoOrientation()
                         ctrl.onReady?(hasTorch, max(1.0, maxUserZoom))
                     }
-                    self.session.startRunning()
+                    if !self.paused && !self.found {
+                        self.session.startRunning()
+                    }
                 }
             }
 
@@ -848,28 +858,43 @@ import SwiftUI
                 }
             }
 
-            func pauseScanning() {
+            func setActive(_ active: Bool) {
                 queue.async { [weak self] in
-                    self?.found = true
+                    guard let self else { return }
+                    let shouldPause = !active
+                    guard self.paused != shouldPause else { return }
+                    self.paused = shouldPause
+                    guard self.configured else { return }
+                    if shouldPause {
+                        if self.session.isRunning { self.session.stopRunning() }
+                    } else if !self.found, !self.session.isRunning {
+                        self.session.startRunning()
+                    }
                 }
             }
 
             func stop() {
                 queue.async { [weak self] in
                     guard let self else { return }
+                    self.paused = true
                     if let dev = self.device, dev.hasTorch {
                         try? dev.lockForConfiguration()
                         dev.torchMode = .off
                         dev.unlockForConfiguration()
                     }
-                    self.session.stopRunning()
+                    if self.session.isRunning { self.session.stopRunning() }
                 }
             }
 
             func captureOutput(
                 _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection
             ) {
-                guard !found, !busy, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+                guard !found, !paused, !busy else { return }
+                let now = CACurrentMediaTime()
+                // Throttle heavy optical + Vision decoding to ~6 FPS to keep CPU/ANE cool & battery low
+                guard now - lastDecodeTimestamp >= 0.16 else { return }
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+                lastDecodeTimestamp = now
                 busy = true
                 defer { busy = false }
                 frameCounter &+= 1
@@ -901,8 +926,7 @@ import SwiftUI
                 }
 
                 // 2. Fallback to standard QR code (compat invite QR) via Vision
-                let request = VNDetectBarcodesRequest()
-                request.symbologies = [.qr]
+                let request = qrRequest
                 let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:])
                 if (try? handler.perform([request])) != nil,
                     let results = request.results, !results.isEmpty

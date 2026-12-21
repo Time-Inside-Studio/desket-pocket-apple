@@ -78,7 +78,8 @@ struct Stage: View {
                         frame: app.player.frame,
                         textures: images,
                         started: app.player.started,
-                        tracks: app.player.tracks
+                        tracks: app.player.tracks,
+                        active: app.tab == .stage && app.path.isEmpty && !app.showingWardrobe && drawerSize != .full
                     ) { pt in
                         #if os(iOS)
                             UIImpactFeedbackGenerator(style: .soft).impactOccurred()
