@@ -5,8 +5,15 @@
 ## 运行与签名
 
 1. 在 Xcode 打开 `desket-pocket-ios.xcodeproj`，选择 `desket-pocket-ios` 和 iOS 27.3 或更高版本的模拟器，按 ⌘R。模拟器使用 [Signing.xcconfig](../../Configuration/Signing.xcconfig) 的默认配置。
-2. 真机调试时，把 [Local.xcconfig.example](../../Configuration/Local.xcconfig.example) 复制为同目录的 `Local.xcconfig`。填写团队 ID `DEVELOPMENT_TEAM` 与唯一主应用标识 `DESKET_BUNDLE_ID`。个人配置保存在 Git 忽略的本机文件里。
-3. 选择支持 App Groups 的团队。Debug 和 Release 共用自动签名配置。扩展标识追加 `.widgets`，共享组标识添加 `group.` 前缀。更换应用标识后，系统会分配独立的应用和共享存储空间。
+2. 真机调试时，把 [Local.xcconfig.example](../../Configuration/Local.xcconfig.example) 复制为同目录的 `Local.xcconfig`。填写团队 ID `DEVELOPMENT_TEAM`。个人配置保存在 Git 忽略的本机文件里。
+3. 选择支持 App Groups 的团队。主应用和小组件使用同一团队，并按下表为两个构建分别配置共享组。应用标识由 `Signing.xcconfig` 统一生成。
+
+| 构建 | 应用 ID | 小组件 ID | App Group | 链接协议 |
+| --- | --- | --- | --- | --- |
+| Release | app.desket.pocket | app.desket.pocket.widgets | group.app.desket.pocket | desket-pocket:// |
+| Debug | app.desket.pocket.debug | app.desket.pocket.debug.widgets | group.app.desket.pocket.debug | desket-pocket-debug:// |
+
+后台同步、主动关心和资源传输的标识在应用 ID 后分别追加 `.sync`、`.care` 和 `.resource-sync`。两个版本使用独立的存储空间和链接协议。
 
 ## 设计与验证
 

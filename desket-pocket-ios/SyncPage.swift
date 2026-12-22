@@ -202,7 +202,7 @@ struct SyncPage: View {
                         .frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.body.weight(.medium))
-                        Text(sync.running && id == sync.selection ? "正在同步…" : (realtime ? "实时在线" : (online ? "在线" : (sync.lastSync.isEmpty ? "等待上线" : sync.lastSync))))
+                        Text(id == sync.exchangingID ? "正在同步…" : (realtime ? "实时在线" : (online ? "在线" : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id)))))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -219,7 +219,7 @@ struct SyncPage: View {
             }
             ForEach(app.uniqueIncomingDevices, id: \.self) { id in
                 let realtime = receiver.connectedDevices.contains(id)
-                let title = deviceDisplayName(rawLabel: id, platform: "")
+                let title = deviceDisplayName(rawLabel: id, platform: PocketGroup.shared.platform(id))
                 HStack(spacing: 12) {
                     Circle()
                         .fill(realtime ? Color.green : Color.secondary.opacity(0.35))

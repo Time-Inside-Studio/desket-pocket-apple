@@ -1,4 +1,10 @@
-// Simulator defaults shared by the app and its widget extension.
-DESKET_BUNDLE_ID = com.example.desket.pocket.$(PROJECT_UNIQUE_VALUE:identifier)
-
 #include? "Local.xcconfig"
+
+// Both targets derive their identities from the containing app.
+DESKET_SUFFIX =
+DESKET_SUFFIX[config=Debug] = .debug
+DESKET_BUNDLE_ID = app.desket.pocket$(DESKET_SUFFIX)
+DESKET_URL_SCHEME = desket-pocket
+DESKET_URL_SCHEME[config=Debug] = desket-pocket-debug
+DESKET_DISPLAY_NAME = Desket Pocket
+DESKET_DISPLAY_NAME[config=Debug] = Desket Pocket Debug

@@ -522,7 +522,10 @@ let filledPref: JSON = ["address": "你", "relationship": "伙伴", "catchphrase
 precondition(SyncProtocol.direction(kind: .preferences, localValue: blankPref, remoteValue: filledPref, baseline: nil) == .pull)
 precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, remoteValue: blankPref, baseline: nil) == .push)
 precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, remoteValue: ["address": "他", "relationship": "", "catchphrase": "", "notes": ""], baseline: nil) == .conflict)
-precondition(SyncProtocol.retryDelay(failures: 1) == 5 && SyncProtocol.retryDelay(failures: 5) == 300)
+precondition((1...7).map { SyncProtocol.retryDelay(failures: $0) } == [1, 3, 8, 15, 30, 60, 60])
+precondition(SyncProtocol.syncWait(lastCheckedAt: 100, failures: 0, quietMinutes: 0, now: 101) == 299)
+precondition(SyncProtocol.syncWait(lastCheckedAt: 100, failures: 1, quietMinutes: 0, now: 101) == 0)
+precondition(PocketNet.reconnectRoutes(["10.0.0.5:39761", "10.0.0.5:8000"]) == ["10.0.0.5:39761", "10.0.0.5:39763"])
 precondition(SyncProtocol.mergedMessageOrder(localIDs: ["a", "b"], remoteOrderedIDs: ["b", "c", "d"]) == ["a", "b", "c", "d"])
 
 // ZIP32 pack -> preview -> contentHash -> sha256File -> uninstall tombstone -> reinstall clear
@@ -547,6 +550,9 @@ do {
     peers.select(first)
     precondition(peers.credentials()?.bearer == "one" && peers.scopes == ["care"] && !peers.automatic)
     let second = peers.forMember("second")
+    second.platform = "Android"
+    peers.platform = "PC"
+    precondition(peers.forMember("second").platform == "Android" && peers.platform == "PC")
     precondition(second.credentials()?.bearer == "two" && second.baseline(for: "chat") == "second-revision")
     precondition(peers.selection == first && second.scopes == peers.scopes)
     precondition(peers.baseline(for: "chat") == "first-revision")
@@ -688,6 +694,12 @@ let intro: JSON = ["self": pins[1], "id": "", "endpoints": ["192.168.1.12:39761"
                    "peers": [["pin": pins[2], "endpoints": ["192.168.1.13:39761"]]]]
 try testGroup.receive(intro, owner: "B", joining: true)
 precondition(testGroup.id == pins[0] && testGroup.known(pins[1]) && !testGroup.known(pins[2]))
+let grantStore = PeerStore(defaults: groupPrefs, useKeychain: false)
+groupPrefs.set(["B": "test-grant"], forKey: "pocket.listener.v1")
+precondition(testGroup.needsConnection(grantStore, live: []))
+precondition(!testGroup.needsConnection(grantStore, live: [pins[1]]))
+try grantStore.add(fingerprint: pins[1], bearer: pins[2], endpoint: "192.168.1.12:39761")
+precondition(!testGroup.needsConnection(grantStore, live: []))
 try testGroup.receive(intro, owner: "B")
 precondition(testGroup.known(pins[2]))
 let hint = PocketGroup.alias(pins[2], "12345678abcdabcd")
@@ -695,6 +707,7 @@ precondition(testGroup.match(hint) == pins[2])
 testGroup.forget(pins[2])
 try testGroup.receive(intro, owner: "B")
 precondition(!testGroup.known(pins[2]) && testGroup.match(hint) == nil)
+precondition(!testGroup.needsConnection(grantStore, live: []))
 print("PASS · member discovery respects enrollment and revocation")
 
 let proofData = try Data(contentsOf: URL(fileURLWithPath: "Tests/group-proof.json")).object()

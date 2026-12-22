@@ -6,6 +6,10 @@ import Security
     import Darwin
 #endif
 
+nonisolated enum PocketIdentity {
+    static let bundleID = Bundle.main.bundleIdentifier ?? "app.desket.pocket"
+}
+
 nonisolated enum SyncNetwork: String, Sendable {
     case lan = "局域网"
     case tailscale = "Tailscale"
@@ -23,6 +27,19 @@ nonisolated struct DiscoveredPeer: Identifiable, Equatable, Sendable {
 nonisolated enum PocketNet {
     static let servicePort = 39761
     static let alternatePort = 39763
+    static func reconnectRoutes(_ routes: [String]) -> [String] {
+        var seen = Set<String>()
+        let valid = routes.filter { raw in
+            guard let p = parseEndpoint(raw), isServicePort(p.port), classify(p.host) != nil else { return false }
+            return seen.insert(raw).inserted
+        }
+        let alternate = valid.compactMap { value -> String? in
+            guard let p = parseEndpoint(value) else { return nil }
+            let next = formatEndpoint(host: p.host, port: p.port == servicePort ? alternatePort : servicePort)
+            return seen.insert(next).inserted ? next : nil
+        }
+        return Array((valid + alternate).prefix(32))
+    }
     static func isServicePort(_ port: Int) -> Bool { port == servicePort || port == alternatePort }
     static let discoveryPort: UInt16 = 39762
 
@@ -339,6 +356,10 @@ nonisolated final class PeerStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: prefix + "lastNetwork") }
     }
 
+    var platform: String {
+        get { defaults.string(forKey: prefix + "platform") ?? "" }
+        set { if ["PC", "Android", "iOS"].contains(newValue) { defaults.set(newValue, forKey: prefix + "platform") } }
+    }
     var lastSyncSummary: String {
         get { defaults.string(forKey: prefix + "lastSync") ?? "" }
         set { defaults.set(newValue, forKey: prefix + "lastSync") }
@@ -681,6 +702,7 @@ nonisolated struct PocketPeerClient: Sendable {
         let wsTask = session.webSocketTask(with: request)
         let live = LiveSocket(session: session, task: wsTask)
         wsTask.resume()
+        defer { live.close(); onClose() }
 
         // Confirm upgrade via initial ping before declaring live
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -699,11 +721,7 @@ nonisolated struct PocketPeerClient: Sendable {
                 }
             }
         }
-        defer {
-            pingTask.cancel()
-            live.close()
-            onClose()
-        }
+        defer { pingTask.cancel() }
 
         while !Task.isCancelled {
             let message = try await wsTask.receive()
@@ -850,10 +868,7 @@ nonisolated struct UploadOffsetMismatchError: Error, Sendable {
 nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate, URLSessionTaskDelegate,
     URLSessionDownloadDelegate, URLSessionDataDelegate, @unchecked Sendable
 {
-    static let sessionIdentifier: String = {
-        let base = Bundle.main.bundleIdentifier ?? "com.desket.pocket"
-        return "\(base).resource-sync"
-    }()
+    static let sessionIdentifier = PocketIdentity.bundleID + ".resource-sync"
 
     private static let managersLock = NSLock()
     nonisolated(unsafe) private static var managers: [String: BackgroundResourceTransfer] = [:]

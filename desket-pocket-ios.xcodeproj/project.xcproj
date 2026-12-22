@@ -56,7 +56,7 @@
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE[sdk=iphone*]": "Configuration/App.plist",
-        "INFOPLIST_KEY_CFBundleDisplayName": "Desket Pocket",
+        "INFOPLIST_KEY_CFBundleDisplayName": "$(DESKET_DISPLAY_NAME)",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",
@@ -100,7 +100,7 @@
         "CURRENT_PROJECT_VERSION": "2",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "Configuration/Widgets.plist",
-        "INFOPLIST_KEY_CFBundleDisplayName": "Desket Pocket",
+        "INFOPLIST_KEY_CFBundleDisplayName": "$(DESKET_DISPLAY_NAME)",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/Frameworks",

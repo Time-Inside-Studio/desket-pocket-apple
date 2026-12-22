@@ -211,11 +211,8 @@ import Security
                     if let app, app.sync.automaticReady { app.sync.scheduleMutationSync(app: app) }
                     if ready { updateCode(); return }
                     ready = true
-                    browser.start { [weak self] in
-                        if let app = self?.app {
-                            Task { await app.sync.connectMeshIfNeeded(app: app) }
-                            if app.sync.automaticReady { app.sync.scheduleMutationSync(immediate: true, app: app) }
-                        }
+                    browser.start { [weak self] pin in
+                        if let app = self?.app { app.sync.memberFound(pin, app: app) }
                     }
                     UserDefaults.standard.set(port, forKey: "pocket.listener.port")
                     issueInvitation()
@@ -382,7 +379,7 @@ import Security
         let digest = urlToken(Data(SHA256.hash(data: Data(bearer.utf8))))
         let owner = trusted.first(where: { $0.value == digest })?.key ?? ""
         guard (!owner.isEmpty && !group.removed(group.link(owner))) ||
-            (["pair", "challenge", "member"].contains(route) && path[0] == "POST") else { throw invalid }
+            (["pair", "challenge", "member", "wake"].contains(route) && path[0] == "POST") else { throw invalid }
         if path[0] == "GET" && route == "ws" {
             guard !owner.isEmpty, let wsKey = headers["sec-websocket-key"] else { throw invalid }
             let accept = Data(Insecure.SHA1.hash(data: Data((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
@@ -423,12 +420,20 @@ import Security
             guard group.known(bearer) else { throw invalid }
             let nonce = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
             challenges[bearer] = (nonce, Date().addingTimeInterval(30))
-            send(connection, ["nonce": nonce])
+            send(connection, ["nonce": nonce, "wake": true])
             return true
         }
-        if route == "member" {
+        if route == "member" || route == "wake" {
             guard let challenge = challenges.removeValue(forKey: bearer), challenge.until >= Date(),
                 group.verify(bearer, nonce: challenge.nonce, body: body) else { throw invalid }
+            if route == "wake" {
+                guard let app, app.sync.automatic, !app.sync.needsReview, app.sync.coordinator.store.contains(bearer) else { throw invalid }
+                let hints = PocketNet.reconnectRoutes(Array((body["endpoints"] as? [String] ?? []).prefix(4)))
+                _ = group.discovered(bearer, routes: hints)
+                app.sync.memberFound(bearer, app: app)
+                send(connection, ["ok": true])
+                return true
+            }
             let member = devices.first { group.link($0) == bearer } ?? "Desket · " + String(bearer.prefix(8))
             let secret = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
             trusted[member] = urlToken(Data(SHA256.hash(data: Data(secret.utf8))))
@@ -474,9 +479,10 @@ import Security
             }
         case "hello":
             let updated = try group.receive(body.object("mesh"), owner: owner, established: true)
+            group.rememberPlatform(owner, body.string("platform"))
             if updated { relay() }
             if let app, app.sync.automatic, !app.sync.needsReview,
-               updated || group.hasUnlinkedPeers(app.sync.coordinator.store) {
+               updated {
                 Task { await app.sync.connectMeshIfNeeded(app: app) }
             }
             var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(allowed), "automatic": true, "group": true,
@@ -542,8 +548,8 @@ import Security
 @MainActor private final class GroupBrowser: NSObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
     private var browser: NetServiceBrowser?
     private var resolving = [String: NetService]()
-    private var update: (() -> Void)?
-    func start(_ update: @escaping () -> Void) {
+    private var update: ((String) -> Void)?
+    func start(_ update: @escaping (String) -> Void) {
         stop()
         self.update = update
         let browser = NetServiceBrowser()
@@ -581,6 +587,8 @@ import Security
                 return PocketNet.formatEndpoint(host: ip, port: sender.port)
             }
         }
-        if PocketGroup.shared.discovered(member, routes: endpoints) { update?() }
+        guard !endpoints.isEmpty else { return }
+        _ = PocketGroup.shared.discovered(member, routes: endpoints)
+        update?(member)
     }
 }

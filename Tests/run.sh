@@ -21,3 +21,8 @@ for kind in character collection; do
 done
 xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/main.swift -o "$work/check"
 "$work/check" "$work/character.petpkg" "$work/collection.petpkg"
+if [[ -f "$desktop/dist/runtime/platform/pocket-sync.cjs" ]]; then
+    mkdir "$work/desktop"
+    xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/Loopback.swift -o "$work/loopback"
+    "$work/loopback" "$desktop" "$work/desktop"
+fi

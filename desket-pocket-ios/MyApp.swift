@@ -37,14 +37,14 @@ import SwiftUI
                 let coordinator = SyncCoordinator()
                 guard coordinator.automaticReady else { return }
                 let now = Date().timeIntervalSince1970
-                let wait = SyncProtocol.syncWait(
-                    lastCheckedAt: coordinator.store.checkedAt,
-                    failures: coordinator.store.failures,
-                    quietMinutes: 15,
-                    now: now)
-                guard wait <= 0 else { return }
-                _ = try? await coordinator.connect()
-                coordinator.store.checkedAt = now
+                for id in coordinator.store.devices {
+                    guard !Task.isCancelled else { return }
+                    let peer = coordinator.store.forMember(id)
+                    guard SyncProtocol.syncWait(lastCheckedAt: peer.checkedAt, failures: peer.failures, quietMinutes: 15, now: now) <= 0 else { continue }
+                    do { _ = try await SyncCoordinator(store: peer).connect(); peer.failures = 0 }
+                    catch { if Task.isCancelled { return }; peer.failures += 1 }
+                    peer.checkedAt = now
+                }
             }
             .backgroundTask(.appRefresh(ProactiveCareScheduler.bgCareIdentifier)) {
                 guard UserDefaults.standard.bool(forKey: "careNotifications") else { return }

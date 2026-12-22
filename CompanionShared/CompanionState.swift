@@ -5,9 +5,10 @@
     /// The extension only sees this projection. The profile and its messages stay in the app sandbox.
     nonisolated struct CompanionSnapshot: Codable, Equatable {
         static let kind = "DesketCompanion"
-        static let link = URL(string: "desket-pocket://companion")!
-        static let groupsLink = URL(string: "desket-pocket://groups")!
-        static let syncLink = URL(string: "desket-pocket://sync")!
+        private static let scheme = Bundle.main.object(forInfoDictionaryKey: "DesketURLScheme") as? String ?? "desket-pocket"
+        static let link = URL(string: "\(scheme)://companion")!
+        static let groupsLink = URL(string: "\(scheme)://groups")!
+        static let syncLink = URL(string: "\(scheme)://sync")!
         static var groupDirectory: URL? {
             guard let group = Bundle.main.object(forInfoDictionaryKey: "DesketGroup") as? String else { return nil }
             return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)

@@ -340,20 +340,13 @@ nonisolated enum SyncProtocol {
         }
     }
 
-    /// Backoff intervals matching Android `retryDelay(failures)`: 5s, 15s, 30s, 60s, 300s.
     static func retryDelay(failures: Int) -> TimeInterval {
-        switch failures {
-        case ...0: 0
-        case 1: 5
-        case 2: 15
-        case 3: 30
-        case 4: 60
-        default: 300
-        }
+        [0, 1, 3, 8, 15, 30, 60][min(6, max(0, failures))]
     }
 
     /// Computes remaining wait before next scheduled sync attempt.
     static func syncWait(lastCheckedAt: Double, failures: Int, quietMinutes: Int, now: Double) -> TimeInterval {
+        guard lastCheckedAt > 0, now >= lastCheckedAt else { return 0 }
         let interval: TimeInterval
         if quietMinutes <= 0 {
             interval = failures > 0 ? retryDelay(failures: failures) : 300
@@ -545,7 +538,7 @@ nonisolated final class SyncCoordinator: Sendable {
             addresses: desktopAddrs)
     }
 
-    /// Probes candidate endpoints (same-subnet LAN first in parallel, then remote in parallel) and picks lowest latency.
+    /// Prefer a working saved address and race alternatives only on failure.
     func connect(discovered: [DiscoveredPeer] = []) async throws -> HelloResult {
         guard let creds = store.credentials(), !store.address.isEmpty else {
             throw PocketError("尚未加入设备组")
@@ -554,7 +547,7 @@ nonisolated final class SyncCoordinator: Sendable {
         var seen = Set<String>()
         let extra = discovered.filter { $0.fingerprint == creds.fingerprint }.map(\.address)
         let gossiped = PocketGroup.shared.routes(creds.fingerprint)
-        for ep in ([store.address] + store.endpoints + PocketGroup.shared.nearby(creds.fingerprint) + gossiped + extra) {
+        for ep in ([store.address] + extra + PocketGroup.shared.nearby(creds.fingerprint) + gossiped + store.endpoints) {
             guard let p = PocketNet.parseEndpoint(ep),
                 PocketNet.isServicePort(p.port) || client.allowLoopback,
                 PocketNet.classify(p.host, allowLoopback: client.allowLoopback) != nil
@@ -564,6 +557,7 @@ nonisolated final class SyncCoordinator: Sendable {
                 if pool.count >= 32 { break }
             }
         }
+        if !client.allowLoopback { pool = PocketNet.reconnectRoutes(pool) }
         let localLAN = PocketNet.localAddresses().filter { $0.network == .lan && PocketNet.ipv4Bytes($0.ip) != nil }
         let direct = pool.filter { ep in
             guard let p = PocketNet.parseEndpoint(ep) else { return false }
@@ -595,8 +589,18 @@ nonisolated final class SyncCoordinator: Sendable {
             }
         }
 
-        var resolved = try await probeBatch(direct)
-        if resolved == nil { resolved = try await probeBatch(remote) }
+        func probe(_ routes: [String]) async throws -> HelloResult? {
+            guard let first = routes.first else { return nil }
+            if first == store.address, let saved = try await probeBatch([first]) { return saved }
+            let pending = routes.filter { $0 != store.address }
+            for start in stride(from: 0, to: pending.count, by: 4) {
+                if Task.isCancelled { throw CancellationError() }
+                if let hit = try await probeBatch(Array(pending.dropFirst(start).prefix(4))) { return hit }
+            }
+            return nil
+        }
+        var resolved = try await probe(direct)
+        if resolved == nil { resolved = try await probe(remote) }
         if resolved == nil && !client.allowLoopback && discovered.isEmpty {
             let fresh = await PocketGroup.discoverPin(creds.fingerprint, timeoutSeconds: 1.5)
             if !fresh.isEmpty {
@@ -608,6 +612,7 @@ nonisolated final class SyncCoordinator: Sendable {
             }
         }
         if let hit = resolved {
+            store.platform = hit.platform
             store.address = hit.endpoint
             store.endpoints = PocketNet.cachedRoutes(
                 current: hit.endpoint, advertised: hit.addresses, previous: store.endpoints,

@@ -6,13 +6,15 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>Desket Pocket</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>desket-pocket</string>
+				<string>$(DESKET_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
+	<key>DesketURLScheme</key>
+	<string>$(DESKET_URL_SCHEME)</string>
 	<key>DesketGroup</key>
 	<string>group.$(DESKET_BUNDLE_ID)</string>
 	<key>NSSupportsLiveActivities</key>
@@ -27,8 +29,8 @@
 	<string>用于选择自定义图片作为应用的沉浸式背景。</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.desket.pocket.sync</string>
-		<string>com.desket.pocket.care</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).sync</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).care</string>
 	</array>
 </dict>
 </plist>

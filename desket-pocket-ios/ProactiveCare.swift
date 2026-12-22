@@ -10,7 +10,7 @@ import UserNotifications
     private(set) var checking = false
 
     #if os(iOS)
-        nonisolated static let bgCareIdentifier = "com.desket.pocket.care"
+        nonisolated static let bgCareIdentifier = PocketIdentity.bundleID + ".care"
     #endif
 
     func schedule(app: Pocket) {

@@ -83,6 +83,12 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     static let shared = PocketGroup()
     private let defaults: UserDefaults
     private let lock = NSLock()
+    private var wakeAt: [String: Date] = [:]
+    func wakeNow(_ member: String) { lock.withLock { wakeAt[member] = nil } }
+    func platform(_ owner: String) -> String { defaults.string(forKey: "mesh.platform." + owner) ?? "" }
+    func rememberPlatform(_ owner: String, _ platform: String) {
+        if ["PC", "Android", "iOS"].contains(platform) { defaults.set(platform, forKey: "mesh.platform." + owner) }
+    }
     private var unlinkedSince: [String: Date] = [:]
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     var id: String { defaults.string(forKey: "mesh.id") ?? "" }
@@ -92,7 +98,7 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     }
     var endpoints: [String] {
         get { defaults.stringArray(forKey: "mesh.endpoints") ?? [] }
-        set { defaults.set(newValue, forKey: "mesh.endpoints") }
+        set { defaults.set(Array(newValue.prefix(4)), forKey: "mesh.endpoints") }
     }
     private var peers: [String: [String]] { defaults.dictionary(forKey: "mesh.peers") as? [String: [String]] ?? [:] }
     private var blocked: Set<String> { Set(defaults.stringArray(forKey: "mesh.removed") ?? []) }
@@ -134,7 +140,7 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     func packet() -> JSON {
         guard !pin.isEmpty else { return [:] }
         return ["id": id, "self": pin, "endpoints": endpoints, "removed": Array(blocked),
-                "peers": peers.map { ["pin": $0.key, "endpoints": $0.value] as JSON }]
+                "peers": peers.map { ["pin": $0.key, "endpoints": Array($0.value.prefix(4))] as JSON }]
     }
     @discardableResult func receive(_ data: JSON, expected: String = "", owner: String = "", joining: Bool = false, established: Bool = false) throws -> Bool {
         guard !data.isEmpty, !pin.isEmpty else { return false }
@@ -151,18 +157,21 @@ nonisolated final class PocketGroup: @unchecked Sendable {
         var rows = peers.filter { !removed.contains($0.key) }
         func add(_ key: String, _ addresses: Any?) {
             guard valid(key), key != pin, !removed.contains(key), rows[key] != nil || rows.count < 32 else { return }
-            let routes = (addresses as? [String] ?? []).prefix(8).filter {
+            var seen = Set<String>()
+            let routes = (addresses as? [String] ?? []).prefix(4).filter {
+                guard seen.insert($0).inserted else { return false }
                 guard let p = PocketNet.parseEndpoint($0) else { return false }
                 return PocketNet.isServicePort(p.port) && PocketNet.classify(p.host) != nil
             }
             if let existing = rows[key] {
                 if !routes.isEmpty {
                     if key == source || existing.isEmpty {
-                        rows[key] = Array(routes.prefix(4))
+                        rows[key] = Array((routes + existing.filter { !routes.contains($0) }).prefix(8))
                     } else {
                         let unseen = routes.filter { !existing.contains($0) }
-                        if !unseen.isEmpty && existing.count < 8 {
-                            rows[key] = Array((existing + unseen).prefix(8))
+                        if !unseen.isEmpty {
+                            let combined = Array(existing.prefix(4)) + unseen + Array(existing.dropFirst(4))
+                            rows[key] = Array(combined.prefix(8))
                         }
                     }
                 }
@@ -190,25 +199,34 @@ nonisolated final class PocketGroup: @unchecked Sendable {
               let signature = Data(base64Encoded: body.string("signature")) else { return false }
         return SecKeyVerifySignature(key, .ecdsaSignatureMessageX962SHA256, proof(caller, pin, nonce) as CFData, signature as CFData, nil)
     }
-    func hasUnlinkedPeers(_ store: PeerStore) -> Bool {
+    func needsConnection(_ store: PeerStore, live: Set<String>) -> Bool {
         guard !id.isEmpty, !pin.isEmpty else { return false }
         let incoming = Set((defaults.dictionary(forKey: "pocket.listener.v1") ?? [:]).keys.map { link($0) })
         return peers.keys.contains { target in
-            !incoming.contains(target) && !store.contains(target) && known(target)
+            !live.contains(target) && !store.contains(target) && known(target) &&
+                (!incoming.contains(target) || lock.withLock { (wakeAt[target] ?? .distantPast) <= Date() })
         }
     }
 
-    func connect(_ coordinator: SyncCoordinator, onError: (@Sendable (Error) -> Void)? = nil) async -> Bool {
+    func connect(_ coordinator: SyncCoordinator, live: Set<String> = [], onError: (@Sendable (Error) -> Void)? = nil) async -> Bool {
         guard !id.isEmpty, !pin.isEmpty else { return false }
         let incoming = Set((defaults.dictionary(forKey: "pocket.listener.v1") ?? [:]).keys.map { link($0) })
         var added = false
         let now = Date()
         for (target, routes) in peers where known(target) {
-            if incoming.contains(target) || coordinator.store.contains(target) {
+            let wake = incoming.contains(target)
+            if live.contains(target) || coordinator.store.contains(target) {
                 lock.withLock { unlinkedSince[target] = nil }
                 continue
             }
-            if target <= pin {
+            if wake {
+                let due = lock.withLock {
+                    guard (wakeAt[target] ?? .distantPast) <= now else { return false }
+                    wakeAt[target] = now.addingTimeInterval(60)
+                    return true
+                }
+                if !due { continue }
+            } else if target <= pin {
                 let first = lock.withLock { () -> Date in
                     if let existing = unlinkedSince[target] { return existing }
                     unlinkedSince[target] = now
@@ -223,15 +241,24 @@ nonisolated final class PocketGroup: @unchecked Sendable {
                     guard !Task.isCancelled else { return (false, lastErr) }
                     do {
                         let response = try await coordinator.client.post(endpoint: endpoint, fingerprint: target, bearer: pin, route: "challenge", fastConnect: true)
+                        if wake && !response.flag("wake") { return (true, nil) }
                         let nonce = response.string("nonce")
-                        guard valid(nonce), known(target) else { continue }
+                        guard !Task.isCancelled, coordinator.store.automatic, !coordinator.store.needsReview,
+                              !coordinator.store.contains(target), known(target) else { return (false, nil) }
+                        guard valid(nonce) else { continue }
                         let (_, _, identity, cert) = try ListenerIdentity.load()
                         var key: SecKey?
                         guard SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key,
                             let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, proof(pin, target, nonce) as CFData, nil) as Data? else { continue }
+                        if wake {
+                            _ = try await coordinator.client.post(endpoint: endpoint, fingerprint: target, bearer: pin, route: "wake",
+                                body: ["cert": cert.base64EncodedString(), "signature": signature.base64EncodedString(), "endpoints": endpoints], fastConnect: true)
+                            return (true, nil)
+                        }
                         let result = try await coordinator.client.post(endpoint: endpoint, fingerprint: target, bearer: pin, route: "member",
                             body: ["cert": cert.base64EncodedString(), "signature": signature.base64EncodedString()])
-                        guard !Task.isCancelled, known(target), valid(result.string("token")) else { continue }
+                        guard !Task.isCancelled, coordinator.store.automatic, !coordinator.store.needsReview,
+                              known(target), !coordinator.store.contains(target), valid(result.string("token")) else { return (false, nil) }
                         try coordinator.store.add(fingerprint: target, bearer: result.string("token"), endpoint: endpoint, selectNew: false)
                         lock.withLock { unlinkedSince[target] = nil }
                         return (true, nil)
@@ -244,7 +271,7 @@ nonisolated final class PocketGroup: @unchecked Sendable {
             }
             var seen = Set<String>()
             let cached = (nearby(target) + routes).filter { seen.insert($0).inserted }
-            var attempt = await tryEndpoints(cached)
+            var attempt = await tryEndpoints(coordinator.client.allowLoopback ? cached : PocketNet.reconnectRoutes(cached))
             if !attempt.connected && !Task.isCancelled && !coordinator.client.allowLoopback {
                 let fresh = await Self.discoverPin(target, timeoutSeconds: 1.5)
                 if !fresh.isEmpty {
@@ -256,7 +283,7 @@ nonisolated final class PocketGroup: @unchecked Sendable {
                 }
             }
             if attempt.connected {
-                added = true
+                if !wake { added = true }
             } else if let err = attempt.lastError {
                 onError?(err)
             }
