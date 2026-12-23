@@ -302,8 +302,9 @@ struct CompanionBar: View {
                     Button {
                         app.open(.stage, chat: true)
                     } label: {
-                        Label("打开对话", systemImage: "bubble.left").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        Label("打开对话", systemImage: "bubble.left").labelStyle(.iconOnly)
                     }
+                    .tooltipIcon("打开对话", systemImage: "bubble.left")
                 }
                 Menu {
                     Button("对话", systemImage: "bubble.left") { app.open(.stage, chat: true) }
@@ -312,8 +313,9 @@ struct CompanionBar: View {
                     Button("切换为悬浮角色", systemImage: "rectangle.on.rectangle") { floating = true }
                     Button("隐藏", systemImage: "eye.slash") { hidden = true }
                 } label: {
-                    Label("更多陪伴操作", systemImage: "ellipsis").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    Label("更多陪伴操作", systemImage: "ellipsis").labelStyle(.iconOnly)
                 }
+                .tooltipIcon("更多陪伴操作", systemImage: "ellipsis")
             }.buttonStyle(.plain).padding(.horizontal, 12).frame(maxWidth: 760)
         }
     }

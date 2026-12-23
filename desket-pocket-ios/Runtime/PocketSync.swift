@@ -310,7 +310,7 @@ nonisolated enum SyncProtocol {
             let budget = Int(value.number("budget", 2400))
             let titles = entries.prefix(5).map { $0.string("title") }.filter { !$0.isEmpty }
             let preview = titles.isEmpty ? "" : "\n条目：" + titles.joined(separator: "、")
-            return "状态：\(enabled ? "启用" : "停用") · 预算 \(budget) 字 · 共 \(entries.count) 条\(preview)"
+            return "状态：\(enabled ? "启用" : "停用")，预算 \(budget) 字，共 \(entries.count) 条\(preview)"
         case .model:
             let base = value.string("baseUrl")
             let model = value.string("model")
@@ -329,12 +329,12 @@ nonisolated enum SyncProtocol {
             let rows = value.rows("rows")
             return "共 \(rows.count) 条会话摘要"
         case .care:
-            return "饱腹 \(Int(value.number("hunger"))) · 精力 \(Int(value.number("energy"))) · 洁净 \(Int(value.number("cleanliness")))"
+            return "饱腹 \(Int(value.number("hunger"))) / 精力 \(Int(value.number("energy"))) / 洁净 \(Int(value.number("cleanliness")))"
         case .wardrobe:
             let outfit = value.string("outfit")
             let pose = value.string("pose")
             let expr = value.string("expression")
-            return "服饰：\(outfit) · 姿态：\(pose)" + (expr.isEmpty ? "" : " · 表情：\(expr)")
+            return "服饰：\(outfit)，姿态：\(pose)" + (expr.isEmpty ? "" : "，表情：\(expr)")
         default:
             return kind.label
         }
@@ -624,7 +624,7 @@ nonisolated final class SyncCoordinator: Sendable {
             }
             return hit
         }
-        throw PeerError(kind: .network, message: "无法连接组内设备，请确认对方已开启同步且在同一网络。")
+        throw PeerError(kind: .network, message: "无法连接组内设备，请确认对方已开启同步且在同一网络")
     }
 
     func verifyAndSaveEndpoint(_ endpoint: String) async throws -> HelloResult {
@@ -801,7 +801,7 @@ nonisolated final class SyncCoordinator: Sendable {
                         }
                     }
                     if !alreadyDone {
-                        onProgress?("下载资源包 · \(item.id)", Double(resumeOffset) / Double(max(1, totalSize)))
+                        onProgress?("下载资源包：\(item.id)", Double(resumeOffset) / Double(max(1, totalSize)))
                         let finalBytes = try await client.downloadFile(
                             endpoint: endpoint,
                             fingerprint: creds.fingerprint,
@@ -813,7 +813,7 @@ nonisolated final class SyncCoordinator: Sendable {
                             totalSize: totalSize,
                             resumeDataURL: resumeURL
                         ) { received in
-                            onProgress?("下载资源包 · \(item.id)", Double(received) / Double(max(1, totalSize)))
+                            onProgress?("下载资源包：\(item.id)", Double(received) / Double(max(1, totalSize)))
                         }
                         guard finalBytes == totalSize else {
                             throw PocketError("资源包下载未完成，稍后将继续续传")
@@ -840,7 +840,7 @@ nonisolated final class SyncCoordinator: Sendable {
                     try fh.truncate(atOffset: UInt64(aligned))
                     try fh.seekToEnd()
                     var offset = aligned
-                    onProgress?("下载资源包 · \(item.id)", Double(offset) / Double(max(1, totalSize)))
+                    onProgress?("下载资源包：\(item.id)", Double(offset) / Double(max(1, totalSize)))
                     while offset < totalSize {
                         try Task.checkCancellation()
                         let chunkResp = try await request(route: "resources", body: [
@@ -851,7 +851,7 @@ nonisolated final class SyncCoordinator: Sendable {
                         }
                         try fh.write(contentsOf: data)
                         offset += Int64(data.count)
-                        onProgress?("下载资源包 · \(item.id)", Double(offset) / Double(max(1, totalSize)))
+                        onProgress?("下载资源包：\(item.id)", Double(offset) / Double(max(1, totalSize)))
                     }
                 }
 
@@ -928,7 +928,7 @@ nonisolated final class SyncCoordinator: Sendable {
                             try Task.checkCancellation()
                             attempts += 1
                             do {
-                                onProgress?("上传资源包 · \(pack.identity)", Double(serverWritten) / Double(max(1, size)))
+                                onProgress?("上传资源包：\(pack.identity)", Double(serverWritten) / Double(max(1, size)))
                                 serverWritten = try await client.uploadFile(
                                     endpoint: endpoint,
                                     fingerprint: creds.fingerprint,
@@ -939,7 +939,7 @@ nonisolated final class SyncCoordinator: Sendable {
                                     totalSize: size,
                                     scratchDir: cacheDir
                                 ) { sent in
-                                    onProgress?("上传资源包 · \(pack.identity)", Double(sent) / Double(max(1, size)))
+                                    onProgress?("上传资源包：\(pack.identity)", Double(sent) / Double(max(1, size)))
                                 }
                             } catch let mismatch as UploadOffsetMismatchError {
                                 if attempts >= 2 { throw PocketError("上传偏移不一致，请重试") }
@@ -952,7 +952,7 @@ nonisolated final class SyncCoordinator: Sendable {
                         defer { try? fh.close() }
                         try fh.seek(toOffset: UInt64(serverWritten))
                         var offset = serverWritten
-                        onProgress?("上传资源包 · \(pack.identity)", Double(offset) / Double(max(1, size)))
+                        onProgress?("上传资源包：\(pack.identity)", Double(offset) / Double(max(1, size)))
                         while offset < size {
                             try Task.checkCancellation()
                             guard let chunk = try fh.read(upToCount: SyncProtocol.chunkSize), !chunk.isEmpty else { break }
@@ -961,7 +961,7 @@ nonisolated final class SyncCoordinator: Sendable {
                                 "data": chunk.base64EncodedString(),
                             ])
                             offset += Int64(chunk.count)
-                            onProgress?("上传资源包 · \(pack.identity)", Double(offset) / Double(max(1, size)))
+                            onProgress?("上传资源包：\(pack.identity)", Double(offset) / Double(max(1, size)))
                         }
                     }
                 }

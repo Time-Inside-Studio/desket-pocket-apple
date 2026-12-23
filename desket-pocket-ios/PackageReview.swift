@@ -4,11 +4,11 @@ import UniformTypeIdentifiers
 private extension SignatureStatus {
     var title: LocalizedStringKey {
         switch self {
-        case .verified: "签名已验证"
-        case .signed: "已签名，发布者待确认"
-        case .missingKey: "已附签名，需要公钥核验"
+        case .verified: "已验证来源"
+        case .signed: "作者待确认"
+        case .missingKey: "缺少验证密钥"
         case .unsigned: "未签名"
-        case .invalid: "签名失效或已撤销"
+        case .invalid: "验证未通过"
         }
     }
     var symbol: String {
@@ -42,7 +42,7 @@ private struct PublisherFingerprint: View {
     let key: PublisherKey
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("公钥指纹（SHA-256）").font(.caption).foregroundStyle(.secondary)
+            Text("作者指纹").font(.caption).foregroundStyle(.secondary)
             Text(key.fingerprint).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
         }
         .accessibilityElement(children: .combine)
@@ -63,7 +63,7 @@ struct PackageReview: View {
                 Section("请核对来源与版本") {
                     LabeledContent("名称", value: item.pack.name)
                     LabeledContent("类型") {
-                        if item.pack.isCollection { Text("集合包") } else { Text("角色包") }
+                        if item.pack.isCollection { Text("合集包") } else { Text("角色包") }
                     }
                     LabeledContent("版本", value: item.pack.version)
                     LabeledContent("发布者声明", value: item.pack.outer.string("publisherId"))
@@ -104,7 +104,7 @@ struct PackageReview: View {
                         case .invalid: break
                         }
                     } label: {
-                        if item.trust.status == .missingKey { Text("选择公钥 JSON") }
+                        if item.trust.status == .missingKey { Text("选择作者验证文件") }
                         else if reviewing && item.trust.status == .signed { Text("信任并安装") }
                         else if reviewing { Text("仅安装这一次") }
                         else { Text("确认安装") }

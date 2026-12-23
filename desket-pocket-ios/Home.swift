@@ -29,8 +29,8 @@ struct StartPrompt: View {
                         .font(.title2.bold())
                     Text(
                         first
-                            ? "导入 .petpkg 角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装。"
-                            : "从角色库选择伙伴，继续上次的陪伴与对话。"
+                            ? "导入 .petpkg 角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装"
+                            : "从角色库选择伙伴，继续上次的陪伴与对话"
                     )
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -40,11 +40,11 @@ struct StartPrompt: View {
 
                 if first {
                     VStack(alignment: .leading, spacing: 12) {
-                        stepRow(number: "1", title: "导入或同步角色包", detail: "支持从“文件”选取 v4 .petpkg，或连接电脑端自动补齐。")
+                        stepRow(number: "1", title: "导入或同步角色包", detail: "支持从“文件”选取 v4 .petpkg，或连接电脑端自动补齐")
                         Divider()
-                        stepRow(number: "2", title: "启动角色开始陪伴", detail: "轻触立绘互动、换装试穿，离线也能使用包内本地台词。")
+                        stepRow(number: "2", title: "启动角色开始陪伴", detail: "轻触立绘互动、换装试穿，离线也能使用包内本地台词")
                         Divider()
-                        stepRow(number: "3", title: "按需接入模型与同步", detail: "配置 HTTPS 模型解锁流式长聊、主动关心与记忆总结。")
+                        stepRow(number: "3", title: "按需接入模型与同步", detail: "配置 AI 聊天服务解锁逐字回复、主动关心与长期记忆")
                     }
                     .padding(16)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
@@ -196,21 +196,21 @@ struct Home: View {
                             app.open(.wardrobe)
                         }
                         quickCard(
-                            title: "记忆总结",
+                            title: "长期记忆",
                             subtitle: "\(app.view.rows("memories").count) 条记忆",
                             symbol: Page.memory.symbol, tint: .purple
                         ) {
                             app.open(.memory)
                         }
                         quickCard(
-                            title: "重要事件",
+                            title: "重要日程",
                             subtitle: "\(app.view.rows("events").count) 项日程",
                             symbol: Page.events.symbol, tint: .orange
                         ) {
                             app.open(.events)
                         }
                         quickCard(
-                            title: "个人世界书",
+                            title: "背景资料",
                             subtitle: "\(app.view.object("book").rows("entries").count) 条设定",
                             symbol: Page.book.symbol, tint: .teal
                         ) {
@@ -255,7 +255,7 @@ struct Home: View {
                         .fill(syncDotColor)
                         .frame(width: 10, height: 10)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("设备组 · \(app.syncOnlineCount)/\(max(1, app.syncTotalCount)) 台在线")
+                        Text("设备组：\(app.syncOnlineCount)/\(max(1, app.syncTotalCount)) 台在线")
                             .font(.subheadline.weight(.semibold))
                         Text(
                             app.sync.running

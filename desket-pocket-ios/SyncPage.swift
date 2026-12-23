@@ -15,7 +15,7 @@ private func deviceDisplayName(rawLabel: String, platform: String) -> String {
         if rawLabel.hasPrefix("iOS") { return "iPhone / iPad" }
         if rawLabel.hasPrefix("Android") { return "Android 手机" }
         if rawLabel.contains(":") { return "组内设备" }
-        return rawLabel.components(separatedBy: " · ").first ?? "组内设备"
+        return rawLabel.components(separatedBy: " - ").first?.components(separatedBy: "\u{00B7}").first?.trimmingCharacters(in: .whitespaces) ?? "组内设备"
     }
 }
 
@@ -114,7 +114,7 @@ struct SyncPage: View {
                 removingTarget = nil
             }
         } message: { item in
-            Text("将「\(item.title)」移出设备组后将停止同步，已同步的角色与聊天记录都会保留。")
+            Text("将「\(item.title)」移出设备组后将停止同步，已同步的角色与聊天记录都会保留")
         }
         .confirmationDialog("发送新密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
             Button("确认发送到组内设备") {
@@ -123,7 +123,7 @@ struct SyncPage: View {
                 Task { await sync.shareCredentials(apiKey: key, app: app) }
             }
         } message: {
-            Text("新密钥将立即保存到本机 Keychain，并在对方设备确认后更新。")
+            Text("新密钥将立即保存到本机安全凭据库，并在对方设备确认后更新")
         }
     }
 
@@ -151,7 +151,7 @@ struct SyncPage: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         } footer: {
-            Text("连接同一 Wi-Fi 或 Tailscale。扫电脑或其他手机的配对码即可加入同一个设备组。")
+            Text("同一网络下扫码即可加入设备组")
         }
     }
 
@@ -161,9 +161,15 @@ struct SyncPage: View {
                 VStack(spacing: 18) {
                     if !receiver.invitation.isEmpty {
                         BoundCodeDisplayView(invite: receiver.invitation)
-                        Text("同一局域网会自动发现设备（mDNS）。配对码 15 分钟内有效，使用一次或关闭后失效。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Text("同一局域网会自动发现设备，配对码 15 分钟内有效")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            InfoTip(
+                                title: "自动发现",
+                                detail: "同一 Wi-Fi 下通过局域网 mDNS 自动发现附近设备；跨网络可使用 Tailscale 或手动填写地址"
+                            )
+                        }
                         if receiver.endpoints.count > 1 {
                             DisclosureGroup("连不上？手动选择网络地址", isExpanded: $showAddresses) {
                                 ForEach(receiver.endpoints, id: \.self) { host in
@@ -217,8 +223,8 @@ struct SyncPage: View {
                         removingTarget = (kind: "out", id: id, title: title)
                     } label: {
                         Image(systemName: "trash")
-                            .accessibilityLabel("移出 \(title)")
                     }
+                    .tooltipIcon("移出 \(title)", systemImage: "trash")
                     .buttonStyle(.borderless)
                     .disabled(!canEditSettings)
                 }
@@ -241,8 +247,8 @@ struct SyncPage: View {
                         removingTarget = (kind: "in", id: id, title: title)
                     } label: {
                         Image(systemName: "trash")
-                            .accessibilityLabel("移出 \(title)")
                     }
+                    .tooltipIcon("移出 \(title)", systemImage: "trash")
                     .buttonStyle(.borderless)
                     .disabled(!canEditSettings)
                 }
@@ -268,15 +274,21 @@ struct SyncPage: View {
                 .disabled(actionLocked || sync.scopes.isEmpty)
             }
         } header: {
-            Text("我的设备组 · \(app.syncOnlineCount)/\(app.syncTotalCount) 台在线")
+            HStack(spacing: 4) {
+                Text("我的设备（\(app.syncOnlineCount)/\(app.syncTotalCount) 台在线）")
+                InfoTip(
+                    title: "我的设备",
+                    detail: "前台通过实时连接即时同步，后台或待机时按计划自动同步，冲突自动合并"
+                )
+            }
         } footer: {
-            Text("前台通过实时长连接即时同步，后台或待机时按计划自动同步，所有冲突自动合并。")
+            Text("前台即时同步，冲突自动合并")
         }
     }
 
     private var pendingSection: some View {
         Section("等待对方确认模型密钥") {
-            Text("请在对方设备的「设备同步」页面确认保存新密钥。")
+            Text("请在对方设备的「设备同步」页面确认保存新密钥")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -326,21 +338,27 @@ struct SyncPage: View {
     private var scopesSection: some View {
         Section {
             if sync.needsReview {
-                Text("请核对同步内容，确认后即可开始自动同步。")
+                Text("请核对同步内容，确认后即可开始自动同步")
                 Button("确认同步设置") { save(sync.scopes, automatic: sync.automatic, confirm: true) }
             }
-            Toggle("实时自动同步", isOn: Binding(get: { sync.automatic }, set: { save(sync.scopes, automatic: $0) }))
+            Toggle("自动同步", isOn: Binding(get: { sync.automatic }, set: { save(sync.scopes, automatic: $0) }))
             Toggle("全部同步", isOn: Binding(get: { sync.scopes == SyncScopeKind.defaults }, set: {
                 save($0 ? SyncScopeKind.defaults : [], automatic: sync.automatic)
             }))
-            scopeGroup("角色与集合", icon: "shippingbox", kinds: [.characters, .collections])
-            scopeGroup("相处与养成", icon: "heart", kinds: [.preferences, .wardrobe, .care, .events])
+            scopeGroup("角色与合集", icon: "shippingbox", kinds: [.characters, .collections])
+            scopeGroup("相处与照顾", icon: "heart", kinds: [.preferences, .wardrobe, .care, .events])
             scopeGroup("聊天与记忆", icon: "bubble.left.and.bubble.right", kinds: [.messages, .groups, .summaries, .memories, .worldbook])
             scopeGroup("模型与服务", icon: "slider.horizontal.3", kinds: [.model, .credentials])
         } header: {
-            Text("同步内容 · \(sync.scopes.count)/\(SyncScopeKind.allCases.count)")
+            HStack(spacing: 4) {
+                Text("同步内容（\(sync.scopes.count)/\(SyncScopeKind.allCases.count)）")
+                InfoTip(
+                    title: "同步内容",
+                    detail: "随时可调整并立即生效。仅同步两端都开启的项目，冲突自动合并；访问密钥需在接收端手动确认"
+                )
+            }
         } footer: {
-            Text("随时可调整，更改立即生效。仅同步双方开启的项目，冲突自动合并。模型密钥仍需手动发送确认。")
+            Text("仅同步双方开启项，访问密钥需确认后保存")
         }
         .disabled(!canEditSettings)
     }
@@ -373,12 +391,12 @@ struct SyncPage: View {
                             Text("服务：\(app.service.base)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            SecureField("输入新的 API Key", text: $sharedKeyInput)
+                            SecureField("输入新的访问密钥", text: $sharedKeyInput)
                             Button("发送到组内设备") { confirmShareKey = true }
                                 .buttonStyle(.bordered)
                                 .disabled(sharedKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
                         } else {
-                            Text("请先在「链接与模型」保存 HTTPS 服务地址。")
+                            Text("请先在「设置 → 聊天与智能 → AI 聊天服务」保存服务地址")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -502,15 +520,21 @@ private struct BoundCodeDisplayView: View {
                 }
             }
 
-            Text(showQr ? "兼容二维码 · 请用另一台手机扫码" : "Desket Bound Code · 请用另一台手机扫码")
+            Text(showQr ? "通用二维码，请用另一台手机扫码" : "圆环配对码，请用另一台手机扫码")
                 .font(.headline)
 
             if marks != nil {
-                Button(compatQr ? "切换回 Desket Bound Code" : "切换为普通二维码") {
-                    compatQr.toggle()
+                HStack(spacing: 4) {
+                    Button(compatQr ? "切换为圆环配对码" : "切换为通用二维码") {
+                        compatQr.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    InfoTip(
+                        title: "配对码样式",
+                        detail: "默认展示 Desket 专用圆环配对码（Desket Bound Code），识别更稳；老旧设备可切换为通用二维码"
+                    )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
         }
     }

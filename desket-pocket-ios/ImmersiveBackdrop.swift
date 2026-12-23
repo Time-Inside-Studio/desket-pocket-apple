@@ -411,7 +411,7 @@ struct BackdropSettingsSection: View {
 
     var body: some View {
         Section {
-            Picker("沉浸背景", selection: $modeRaw) {
+            Picker("应用背景", selection: $modeRaw) {
                 ForEach(BackdropMode.allCases) { item in
                     Text(item.rawValue).tag(item.rawValue)
                 }
@@ -455,11 +455,17 @@ struct BackdropSettingsSection: View {
                     }
                 }
             }
-            Toggle("集合主题对话配色", isOn: $usePalette)
+            HStack {
+                Toggle("合集主题对话配色", isOn: $usePalette)
+                InfoTip(
+                    title: "合集主题对话配色",
+                    detail: "开启后，归属于合集的角色会应用合集定义的专属气泡主题色"
+                )
+            }
         } header: {
-            Text("视觉与主题")
+            Text("应用背景")
         } footer: {
-            Text("柔和光晕会提取当前角色或集合的配色与氛围。开启对话配色后，归属于集合的角色会应用专属气泡主题色。")
+            Text("提取角色或合集配色作为背景光晕")
         }
     }
 }

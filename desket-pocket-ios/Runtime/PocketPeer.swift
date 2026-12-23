@@ -261,7 +261,7 @@ nonisolated final class PeerStore: @unchecked Sendable {
         let key = namespace(id)
         let endpoint = defaults.string(forKey: key + "address") ?? ""
         let fingerprint = defaults.string(forKey: key + "fingerprint") ?? id
-        return endpoint + " · " + String(fingerprint.prefix(6))
+        return endpoint + " (" + String(fingerprint.prefix(6)) + ")"
     }
     // Background exchanges must never change the device targeted by manual actions.
     func forMember(_ id: String) -> PeerStore {

@@ -7,55 +7,223 @@ import UserNotifications
 
 struct SettingsPage: View {
     @Environment(Pocket.self) private var app
-    @AppStorage("muteVoice") private var mute = false
-    @AppStorage("voiceVolume") private var volume = 0.45
-    @AppStorage("eventReminders") private var reminders = false
-    @AppStorage("meters") private var meters = false
+    @AppStorage("miniEnabled") private var mini = false
+    @AppStorage("miniHidden") private var hidden = false
+    @AppStorage("motionFPS") private var fps = 24
+    @AppStorage("immersiveBgMode") private var backdropModeRaw = BackdropMode.recent.rawValue
+
+    private var performanceLabel: String {
+        switch fps {
+        case 30: "流畅"
+        case 15: "省电"
+        default: "均衡"
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section("外观与显示") {
+                NavigationLink {
+                    ThemeAccentSettingsPage()
+                } label: {
+                    HStack {
+                        Label("主题与颜色", systemImage: "paintpalette")
+                        Spacer()
+                        Text(ThemeAccentStore.label(for: app.themeAccent))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink {
+                    BackdropSettingsPage()
+                } label: {
+                    HStack {
+                        Label("应用背景", systemImage: "photo")
+                        Spacer()
+                        Text(backdropModeRaw)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section("陪伴与交互") {
+                NavigationLink {
+                    MiniCompanionSettingsPage()
+                } label: {
+                    HStack {
+                        Label("应用内迷你陪伴", systemImage: "rectangle.on.rectangle")
+                        Spacer()
+                        Text(mini ? (hidden ? "已隐藏" : "已开启") : "未开启")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink {
+                    DisplayPerformanceSettingsPage()
+                } label: {
+                    HStack {
+                        Label("画面与流畅度", systemImage: "speedometer")
+                        Spacer()
+                        Text(performanceLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink {
+                    SoundRemindersSettingsPage()
+                } label: {
+                    Label("声音与提醒", systemImage: "speaker.wave.2")
+                }
+                #if os(iOS)
+                    NavigationLink {
+                        ExternalCompanionSettingsPage()
+                    } label: {
+                        Label("小组件与限时陪伴", systemImage: "timer")
+                    }
+                #endif
+            }
+
+            Section("聊天与智能") {
+                links([.model, .assist, .usage])
+            }
+
+            Section("内容与多设备") {
+                links([.sync, .resources])
+            }
+
+            Section("帮助与关于") {
+                links([.feedback])
+                NavigationLink(value: Page.about) {
+                    HStack {
+                        Label(Page.about.rawValue, systemImage: Page.about.symbol)
+                        Spacer()
+                        Text("\(AppVersionInfo.shortVersion)（构建号 \(AppVersionInfo.buildNumber)）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+    }
+}
+
+private struct ThemeAccentSettingsPage: View {
+    var body: some View {
+        Form {
+            ThemeAccentSettingsSection()
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("主题与颜色")
+        .compactTitle()
+    }
+}
+
+private struct BackdropSettingsPage: View {
+    var body: some View {
+        Form {
+            BackdropSettingsSection()
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("应用背景")
+        .compactTitle()
+    }
+}
+
+private struct MiniCompanionSettingsPage: View {
     @AppStorage("miniEnabled") private var mini = false
     @AppStorage("miniHidden") private var hidden = false
     @AppStorage("floatingMini") private var floating = false
     @AppStorage("miniLocked") private var locked = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("应用内迷你陪伴", isOn: $mini).onChange(of: mini) { if mini { hidden = false } }
+                if mini {
+                    HStack {
+                        Picker("显示方式", selection: $floating) {
+                            Text("底部陪伴栏").tag(false)
+                            Text("悬浮角色").tag(true)
+                        }
+                        if floating {
+                            InfoTip(
+                                title: "悬浮角色手势",
+                                detail: "拖向左右边缘可贴边探头，推至底边可坐下；长按打开快捷菜单，双击隐藏，解锁后可双指缩放"
+                            )
+                        }
+                    }
+                    if floating { Toggle("锁定位置和大小", isOn: $locked) }
+                    Button(hidden ? "恢复显示" : "暂时隐藏") { hidden.toggle() }
+                }
+            } header: {
+                Text("应用内迷你陪伴")
+            } footer: {
+                Text(
+                    floating
+                        ? "支持贴边探头、底边坐下与长按快捷菜单"
+                        : "轻点陪伴栏返回角色，切换应用时暂停"
+                )
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("应用内迷你陪伴")
+        .compactTitle()
+    }
+}
+
+private struct DisplayPerformanceSettingsPage: View {
+    @AppStorage("meters") private var meters = false
     @AppStorage("opacity") private var opacity = 0.72
     @AppStorage("limitScale") private var limit = false
     @AppStorage("motionFPS") private var fps = 24
 
     var body: some View {
         Form {
-            ThemeAccentSettingsSection()
-            BackdropSettingsSection()
-
-            Section("陪伴画布") {
+            Section("画面显示") {
                 Toggle("显示状态条", isOn: $meters)
-                Toggle("限制立绘放大", isOn: $limit)
+                HStack {
+                    Toggle("防止立绘模糊放大", isOn: $limit)
+                    InfoTip(
+                        title: "防止立绘模糊放大",
+                        detail: "开启后立绘最高按原图 1:1 像素尺寸显示，画面更清晰但尺寸可能偏小"
+                    )
+                }
                 LabeledContent("对话背景不透明度", value: opacity.formatted(.percent.precision(.fractionLength(0))))
                 Slider(value: $opacity, in: 0...1, step: 0.01).accessibilityLabel("对话背景不透明度")
-                Picker("动画帧率", selection: $fps) {
-                    Text("30 帧（流畅）").tag(30)
-                    Text("24 帧（均衡）").tag(24)
-                    Text("15 帧（省电）").tag(15)
-                }
             }
 
             Section {
-                Toggle("应用内迷你陪伴", isOn: $mini).onChange(of: mini) { if mini { hidden = false } }
-                if mini {
-                    Picker("显示方式", selection: $floating) {
-                        Text("底部陪伴栏").tag(false)
-                        Text("悬浮角色").tag(true)
+                HStack {
+                    Picker("省电与流畅度", selection: $fps) {
+                        Text("流畅").tag(30)
+                        Text("均衡").tag(24)
+                        Text("省电").tag(15)
                     }
-                    if floating { Toggle("锁定位置和大小", isOn: $locked) }
-                    Button(hidden ? "恢复显示" : "暂时隐藏") { hidden.toggle() }
+                    InfoTip(
+                        title: "省电与流畅度",
+                        detail: "流畅（30 帧，动作更顺滑）、均衡（24 帧，推荐日常使用）、省电（15 帧，降低绘制功耗以节省电量）"
+                    )
                 }
-            } header: {
-                Text("迷你陪伴")
             } footer: {
-                Text(
-                    floating
-                        ? "拖向左右边缘可贴边探头，推至底边可坐下；长按打开快捷菜单，双击隐藏，解锁后可双指缩放。"
-                        : "在其他页面轻点陪伴栏返回角色，用对话按钮继续聊天。切到其他应用时暂停。"
-                )
+                Text("降低帧率可显著减少前台陪伴时的电量消耗")
             }
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("画面与流畅度")
+        .compactTitle()
+    }
+}
 
+private struct SoundRemindersSettingsPage: View {
+    @Environment(Pocket.self) private var app
+    @AppStorage("muteVoice") private var mute = false
+    @AppStorage("voiceVolume") private var volume = 0.45
+    @AppStorage("eventReminders") private var reminders = false
+
+    var body: some View {
+        Form {
             Section {
                 Toggle(
                     "角色短语音",
@@ -69,56 +237,57 @@ struct SettingsPage: View {
                     LabeledContent("音量", value: volume.formatted(.percent.precision(.fractionLength(0))))
                     Slider(value: $volume, in: 0...1, step: 0.01).accessibilityLabel("音量")
                 }
-                Toggle("重要事件提醒", isOn: $reminders).onChange(of: reminders) {
-                    if !reminders {
-                        app.refreshReminders(force: true)
-                        return
-                    }
-                    Task {
-                        do {
-                            if try await UNUserNotificationCenter.current().requestAuthorization(options: [
-                                .alert, .sound,
-                            ]) {
-                                app.refreshReminders(force: true)
-                            } else {
+                HStack {
+                    Toggle("重要日程提醒", isOn: $reminders).onChange(of: reminders) {
+                        if !reminders {
+                            app.refreshReminders(force: true)
+                            return
+                        }
+                        Task {
+                            do {
+                                if try await UNUserNotificationCenter.current().requestAuthorization(options: [
+                                    .alert, .sound,
+                                ]) {
+                                    app.refreshReminders(force: true)
+                                } else {
+                                    reminders = false
+                                    app.failure = "请在系统设置中允许通知"
+                                }
+                            } catch {
                                 reminders = false
-                                app.failure = "请在系统设置中允许通知"
+                                app.failure = error.localizedDescription
                             }
-                        } catch {
-                            reminders = false
-                            app.failure = error.localizedDescription
                         }
                     }
+                    InfoTip(
+                        title: "重要日程提醒",
+                        detail: "为当前陪伴角色安排最近 60 个提醒，支持在通知中直接回复；切换或停止陪伴时会撤销之前的提醒"
+                    )
                 }
             } header: {
-                Text("声音与通知")
+                Text("声音与提醒")
             } footer: {
-                Text("为当前陪伴角色安排最近 60 个提醒，支持在通知中直接回复伙伴。切换或停止陪伴时会撤销之前的提醒。")
-            }
-
-            #if os(iOS)
-                ExternalSettings()
-            #endif
-
-            Section("服务、同步与诊断") {
-                links([.sync, .model, .assist, .care, .resources, .usage, .feedback])
-            }
-
-            Section("关于") {
-                NavigationLink(value: Page.about) {
-                    HStack {
-                        Label(Page.about.rawValue, systemImage: Page.about.symbol)
-                        Spacer()
-                        Text("\(AppVersionInfo.shortVersion) · 构建号 \(AppVersionInfo.buildNumber)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text("支持在通知中直接回复，仅对当前陪伴角色生效")
             }
         }
         .scrollContentBackground(.hidden)
+        .navigationTitle("声音与提醒")
+        .compactTitle()
     }
 }
+
+#if os(iOS)
+    private struct ExternalCompanionSettingsPage: View {
+        var body: some View {
+            Form {
+                ExternalSettings()
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("小组件与限时陪伴")
+            .compactTitle()
+        }
+    }
+#endif
 
 struct ModelPage: View {
     @Environment(Pocket.self) private var app
@@ -135,12 +304,24 @@ struct ModelPage: View {
 
     var body: some View {
         Form {
-            Section("HTTPS 服务") {
-                TextField("HTTPS 接口地址（含 /v1 等路径）", text: $service.base).autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never).keyboardType(.URL)
-                    #endif
-                SecureField(service.hasKey ? "已保存密钥，留空保持不变" : "API Key", text: $key).disabled(clear)
+            Section("AI 聊天服务") {
+                HStack {
+                    TextField("服务地址", text: $service.base).autocorrectionDisabled()
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never).keyboardType(.URL)
+                        #endif
+                    InfoTip(
+                        title: "服务地址",
+                        detail: "填写服务商提供的 https:// 接口网址，通常包含 /v1 路径（例如 https://api.example.com/v1）"
+                    )
+                }
+                HStack {
+                    SecureField(service.hasKey ? "已保存访问密钥，留空保持不变" : "访问密钥", text: $key).disabled(clear)
+                    InfoTip(
+                        title: "访问密钥",
+                        detail: "用于验证身份的服务商 API Key，仅加密保存在本机安全凭据库（Keychain），不会写入日志或诊断报告"
+                    )
+                }
                 if service.hasKey { Toggle("清除已保存密钥", isOn: $clear) }
                 Button {
                     fetchModelList()
@@ -155,7 +336,13 @@ struct ModelPage: View {
             }
 
             Section {
-                Toggle("在线文字聊天", isOn: $service.enabled)
+                HStack {
+                    Toggle("在线聊天", isOn: $service.enabled)
+                    InfoTip(
+                        title: "在线聊天",
+                        detail: "开启后，当前消息、角色资料、可用搭配和相关记忆会发送给所选模型服务"
+                    )
+                }
                 HStack {
                     TextField("文字聊天模型", text: $service.model)
                         .autocorrectionDisabled()
@@ -170,9 +357,15 @@ struct ModelPage: View {
                         }
                     }
                 }
-                Toggle("流式回复", isOn: $service.streaming)
                 HStack {
-                    TextField("记忆总结模型（可选）", text: $service.memory)
+                    Toggle("逐字显示回复", isOn: $service.streaming)
+                    InfoTip(
+                        title: "逐字显示回复",
+                        detail: "回复边生成边显示，减少等待感。底层启用流式传输（Streaming），若所选接口不支持可关闭"
+                    )
+                }
+                HStack {
+                    TextField("记忆整理模型（可选）", text: $service.memory)
                         .autocorrectionDisabled()
                         #if os(iOS)
                             .textInputAutocapitalization(.never)
@@ -187,9 +380,9 @@ struct ModelPage: View {
                     }
                 }
             } header: {
-                Text("用途与模型配置")
+                Text("模型用途")
             } footer: {
-                Text("在线对话会将消息、角色资料、可用搭配和相关记忆发送给所选服务。请先保存地址后再检索模型列表或测试接口。")
+                Text("先保存地址后再获取模型或测试接口")
             }
 
             Section("接口连通性测试") {
@@ -205,7 +398,7 @@ struct ModelPage: View {
                 .disabled(testing || app.service.model.isEmpty || app.service.base.isEmpty)
 
                 if !app.service.memory.isEmpty {
-                    Button("测试记忆总结模型", systemImage: "brain.head.profile") {
+                    Button("测试记忆整理模型", systemImage: "brain.head.profile") {
                         confirmTestMemory = true
                     }
                     .disabled(testing || app.service.base.isEmpty)
@@ -218,7 +411,7 @@ struct ModelPage: View {
                 }
             }
 
-            Section("高级智能功能") {
+            Section("更多智能设置") {
                 links([.assist, .care, .usage])
             }
         }
@@ -239,7 +432,7 @@ struct ModelPage: View {
                 runTest(memory: isMemory)
             }
         } message: { isMemory in
-            Text("将向已保存的\(isMemory ? "记忆总结" : "文字聊天")模型发送一条简短请求并记录本次用量与耗时。")
+            Text("将向已保存的\(isMemory ? "记忆整理" : "文字聊天")模型发送一条简短请求并记录本次用量与耗时")
         }
     }
 
@@ -274,9 +467,9 @@ struct ModelPage: View {
                 let list = try await svc.listModels()
                 fetchedModels = list
                 if list.isEmpty {
-                    testStatus = "服务返回了空的模型列表。"
+                    testStatus = "服务返回了空的模型列表"
                 } else {
-                    testStatus = "已获取 \(list.count) 个可用模型，可在上方选择。"
+                    testStatus = "已获取 \(list.count) 个可用模型，可在上方选择"
                 }
             } catch {
                 testStatus = error.localizedDescription
@@ -293,7 +486,7 @@ struct ModelPage: View {
             defer { testing = false }
             do {
                 let ms = try await svc.test(memory: memory)
-                testStatus = "测试成功 · \(ms) ms"
+                testStatus = "测试成功（\(ms) ms）"
             } catch {
                 testStatus = "测试失败：\(error.localizedDescription)"
                 app.recordIssue("model.test", error: error)
@@ -334,10 +527,10 @@ struct Profile: View {
                     TextField("口头禅", text: field("catchphrase"))
                     TextField("备注", text: field("notes"), axis: .vertical).lineLimit(2...6)
                 } header: {
-                    Text("相处方式与设定")
+                    Text("相处设定")
                 } footer: {
                     if app.inspectedPack != nil {
-                        Text("修改将直接写入该角色的本机存档，不影响当前陪伴中的伙伴。")
+                        Text("修改将直接写入该角色的本机存档，不影响当前陪伴中的伙伴")
                     }
                 }
             } else {
@@ -357,7 +550,7 @@ struct Profile: View {
                 }
 
                 if !docs.isEmpty {
-                    Section("随包文档（\(docs.count)）") {
+                    Section("随包资料（\(docs.count)）") {
                         if docs.count > 4 {
                             TextField("搜索文档名或路径", text: $docQuery)
                         }
@@ -458,14 +651,30 @@ struct Records: View {
         let items = entries
         List {
             if page == .book {
-                Section("检索设置") {
-                    Toggle(
-                        "启用个人世界书",
-                        isOn: Binding(
-                            get: { app.view.object("book").flag("enabled") },
-                            set: { app.command("book.settings", ["enabled": $0]) }))
+                Section("触发设置") {
+                    HStack {
+                        Toggle(
+                            "启用背景资料",
+                            isOn: Binding(
+                                get: { app.view.object("book").flag("enabled") },
+                                set: { app.command("book.settings", ["enabled": $0]) }))
+                        InfoTip(
+                            title: "背景资料",
+                            detail: "俗称「世界书」：勾选「始终生效」的条目每轮对话都会带入，其余条目在聊到关键词时按优先级触发"
+                        )
+                    }
                     VStack(alignment: .leading, spacing: 6) {
-                        LabeledContent("检索预算", value: "\(Int(bookBudget)) 字")
+                        HStack {
+                            Text("单次带入字数上限")
+                            InfoTip(
+                                title: "单次带入字数上限",
+                                detail: "字数上限越高，角色一次能参考的设定越多，但也会增加模型单次输入用量"
+                            )
+                            Spacer()
+                            Text("\(Int(bookBudget)) 字")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                         Slider(value: $bookBudget, in: 400...8000, step: 200) { editing in
                             if !editing {
                                 app.command("book.settings", ["budget": Int(bookBudget)])
@@ -482,7 +691,7 @@ struct Records: View {
                     TextField("搜索记忆关键词", text: $query)
                         .onSubmit { app.command("memory.list", ["query": query]) }
                     Toggle(
-                        "自动整理对话记忆",
+                        "自动记录长期记忆",
                         isOn: Binding(
                             get: { memSettings.flag("automatic") },
                             set: { app.command("memory.settings", ["enabled": $0]) }))
@@ -510,7 +719,7 @@ struct Records: View {
             }
 
             if items.isEmpty {
-                ContentUnavailableView("暂无" + page.rawValue, systemImage: page.symbol, description: Text("轻点右上角加号新建。"))
+                ContentUnavailableView("暂无" + page.rawValue, systemImage: page.symbol, description: Text("轻点右上角加号新建"))
                     .listRowBackground(Color.clear)
             }
 
@@ -538,13 +747,13 @@ struct Records: View {
                                     .foregroundStyle(.tint)
                             }
                             if page == .events {
-                                Text(row.string("when").replacingOccurrences(of: "T", with: " ") + " · 北京时间")
+                                Text(row.string("when").replacingOccurrences(of: "T", with: " ") + " 北京时间")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             if page == .sessions {
                                 Text(
-                                    (row.flag("archived") ? "已归档 · " : "") + String(Int(row.number("messageCount")))
+                                    (row.flag("archived") ? "已归档 / " : "") + String(Int(row.number("messageCount")))
                                         + " 条消息"
                                 ).font(.caption).foregroundStyle(.secondary)
                             }
@@ -568,8 +777,9 @@ struct Records: View {
                         Button("编辑", systemImage: "pencil") { edit(row) }
                         Button("删除", systemImage: "trash", role: .destructive) { deleting = id }
                     } label: {
-                        Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                     }
+                    .tooltipIcon("更多操作", systemImage: "ellipsis.circle")
                 }
                 .swipeActions(allowsFullSwipe: false) {
                     Button("删除", systemImage: "trash", role: .destructive) { deleting = id }
@@ -587,7 +797,10 @@ struct Records: View {
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("新建", systemImage: "plus") { editor = RecordDraft([:]) }.disabled(app.busy)
+                Button("新建", systemImage: "plus") { editor = RecordDraft([:]) }
+                    .disabled(app.busy)
+                    .help("新建")
+                    .accessibilityLabel("新建")
             }
         }
         .sheet(item: $editor) { draft in
@@ -615,7 +828,7 @@ struct Records: View {
 
     private func edit(_ row: JSON) {
         if page == .events && EventTime.read(row.string("when")) == nil {
-            app.failure = "事件日期无效，请核对原始记录。"
+            app.failure = "事件日期无效，请核对原始记录"
             return
         }
         if page == .book {
@@ -663,7 +876,13 @@ private struct RecordEditor: View {
                     TextField("会话摘要", text: $draft.content, axis: .vertical)
                     Toggle("置顶", isOn: $draft.pinned)
                     Toggle("归档", isOn: $draft.archived)
-                    Toggle("隔离记忆", isOn: $draft.isolated)
+                    HStack {
+                        Toggle("独立记忆（隔离）", isOn: $draft.isolated)
+                        InfoTip(
+                            title: "记忆范围",
+                            detail: "关闭时为顺延（时间线）：仅参考此会话时间点之前的记忆。开启后为独立（隔离）：不读取其他会话的记忆，也不对外共享"
+                        )
+                    }
                 }
                 if page == .events {
                     DatePicker("北京时间", selection: $draft.date)
@@ -675,7 +894,7 @@ private struct RecordEditor: View {
                                 .keyboardType(.numberPad)
                             #endif
                     }
-                    if !validLead { Text("请输入 0 到 43,200 之间的整数。").foregroundStyle(.red) }
+                    if !validLead { Text("请输入 0 到 43,200 之间的整数").foregroundStyle(.red) }
                     Toggle("每年重复", isOn: $draft.annual)
                     Toggle("启用", isOn: $draft.enabled)
                 }
@@ -684,7 +903,7 @@ private struct RecordEditor: View {
                 }
                 if page == .book {
                     TextField("关键词，用逗号分隔", text: $draft.keywords)
-                    Toggle("常驻", isOn: $draft.always)
+                    Toggle("始终生效", isOn: $draft.always)
                     Toggle("启用", isOn: $draft.enabled)
                 }
                 if page == .memory { Toggle("置顶", isOn: $draft.pinned) }

@@ -19,9 +19,9 @@ enum Assistance: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .title: "默认命名的会话完成首轮对话后自动总结标题，也可在会话列表手动刷新。"
-        case .suggest: "新会话或角色回复后，在输入框上方生成至多 3 条推荐回复。"
-        case .complete: "输入草稿停顿约 1.2 秒后预测续写，点击即可填入并继续编辑。"
+        case .title: "首轮对话后自动起名，也可手动刷新"
+        case .suggest: "角色回复后提供最多 3 条推荐回复"
+        case .complete: "停顿后预测续写，点击即可填入编辑"
         }
     }
     var icon: String {
@@ -33,9 +33,9 @@ enum Assistance: String, CaseIterable, Identifiable {
     }
     var notice: String {
         switch self {
-        case .title: "将向所选模型发送角色资料、摘要和近期对话，并替换当前会话标题。可能产生费用。"
-        case .suggest: "将向所选模型发送角色资料、摘要和近期对话。选择的回复会放入草稿。可能产生费用。"
-        case .complete: "将向所选模型发送这段未发送的草稿、角色资料、摘要和近期对话。确认后才会添加补全文字。可能产生费用。"
+        case .title: "将向所选模型发送角色资料、摘要和近期对话，并替换当前会话标题。可能产生费用"
+        case .suggest: "将向所选模型发送角色资料、摘要和近期对话。选择的回复会放入草稿。可能产生费用"
+        case .complete: "将向所选模型发送这段未发送的草稿、角色资料、摘要和近期对话。确认后才会添加补全文字。可能产生费用"
         }
     }
 }
@@ -281,25 +281,33 @@ struct AssistSettingsPage: View {
         Form {
             Section {
                 if !app.service.enabled {
-                    Label("请先开启在线文字聊天以使用对话辅助。", systemImage: "exclamationmark.triangle")
+                    Label("请先开启在线聊天以使用对话辅助", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
-                Text("每项辅助默认跟随当前文字聊天模型，也可指定同一 HTTPS 服务下的其他模型。")
+                Text("默认跟随聊天模型，也可单独指定")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
             ForEach(Assistance.allCases) { kind in
                 Section {
-                    Toggle(kind.shortLabel, isOn: Binding(
-                        get: { settings[kind].enabled },
-                        set: { val in
-                            settings[kind].enabled = val
-                            settings.save()
-                            app.assistSettings = settings
-                            app.clearAssistSuggestions()
+                    HStack {
+                        Toggle(kind.shortLabel, isOn: Binding(
+                            get: { settings[kind].enabled },
+                            set: { val in
+                                settings[kind].enabled = val
+                                settings.save()
+                                app.assistSettings = settings
+                                app.clearAssistSuggestions()
+                            }
+                        ))
+                        if kind == .complete {
+                            InfoTip(
+                                title: "输入补全隐私提示",
+                                detail: "停顿约 1.2 秒后预测续写。开启后，尚未发送的草稿会实时发给所选模型，并产生额外用量"
+                            )
                         }
-                    ))
+                    }
                     TextField("模型（留空跟随聊天模型）", text: Binding(
                         get: { settings[kind].model },
                         set: { val in
@@ -379,7 +387,7 @@ private struct PromptEditorSheet: View {
                 } header: {
                     Text("全局补充提示词")
                 } footer: {
-                    Text("\(globalText.count) / 2000 字 · 适用于所有角色。")
+                    Text("\(globalText.count) / 2000 字，适用于所有角色")
                 }
 
                 if let name = characterName {
@@ -389,11 +397,11 @@ private struct PromptEditorSheet: View {
                     } header: {
                         Text("\(name) 专属补充")
                     } footer: {
-                        Text("\(roleText.count) / 2000 字 · 追加在全局补充之后。")
+                        Text("\(roleText.count) / 2000 字，追加在全局补充之后")
                     }
                 }
             }
-            .navigationTitle("\(kind.shortLabel) · 提示词")
+            .navigationTitle("\(kind.shortLabel) 提示词")
             .compactTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

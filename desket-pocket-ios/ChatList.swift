@@ -57,7 +57,7 @@ struct ChatList: View {
                 Picker("筛选", selection: $filter) {
                     Text("全部").tag(0)
                     Text("单聊").tag(1)
-                    Text("多人").tag(2)
+                    Text("群聊").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
@@ -118,7 +118,7 @@ struct ChatList: View {
                         ContentUnavailableView {
                             Label("还没有角色", systemImage: "bubble.left.and.bubble.right")
                         } description: {
-                            Text("导入角色包后，即可随时开启文字或沉浸对话。")
+                            Text("导入角色包后，即可随时开启文字或沉浸对话")
                         } actions: {
                             Button("导入角色包") { app.importing = true }.buttonStyle(.borderedProminent)
                         }
@@ -128,12 +128,12 @@ struct ChatList: View {
             }
 
             if filter != 1 {
-                Section("多人一起聊天") {
+                Section("群聊") {
                     Button {
                         if app.groups.task == nil { app.groups.current = "" }
                         app.open(.groups)
                     } label: {
-                        Label("发起新的一起聊天", systemImage: "person.3.fill")
+                        Label("发起群聊", systemImage: "person.3.fill")
                             .font(.subheadline.weight(.medium))
                     }
                     ForEach(filteredGroups.indices, id: \.self) { index in
@@ -189,6 +189,8 @@ struct ChatList: View {
                     if app.groups.task == nil { app.groups.current = "" }
                     app.open(.groups)
                 }
+                .help("发起群聊")
+                .accessibilityLabel("发起群聊")
             }
         }
         .task(id: other?.id) {

@@ -125,15 +125,21 @@ struct ProactiveCarePage: View {
         Form {
             if app.current == nil {
                 Section {
-                    ContentUnavailableView("请先启动角色", systemImage: "heart.text.square", description: Text("主动关心按当前角色单独设置。"))
+                    ContentUnavailableView("请先启动角色", systemImage: "heart.text.square", description: Text("主动关心按当前角色单独设置"))
                 }
             } else {
                 Section {
                     if !app.service.enabled {
-                        Label("请先在「链接与模型」开启在线文字聊天。", systemImage: "exclamationmark.triangle")
+                        Label("请先在「设置 → 聊天与智能 → AI 聊天服务」开启在线聊天", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
                     }
-                    Toggle("启用主动关心", isOn: $enabled)
+                    HStack {
+                        Toggle("启用主动关心", isOn: $enabled)
+                        InfoTip(
+                            title: "主动关心",
+                            detail: "每次主动关心会调用聊天模型。发消息后冷却 30 分钟，电脑端负责时自动避让，可设免打扰时段与等待上限"
+                        )
+                    }
                     Toggle("后台关心通知", isOn: $careNotifications)
                         .onChange(of: careNotifications) { _, on in
                             guard on else { return }
@@ -141,14 +147,14 @@ struct ProactiveCarePage: View {
                                 let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
                                 if !granted {
                                     careNotifications = false
-                                    app.failure = "请在系统设置中允许通知以接收主动关心。"
+                                    app.failure = "请在系统设置中允许通知以接收主动关心"
                                 }
                             }
                         }
                 } header: {
                     Text(app.current?.name ?? "主动关心")
                 } footer: {
-                    Text("开启后，角色会依据近期对话、状态、记忆与世界书择机主动搭话。每日最多尝试 3 次，用户发消息后冷却 30 分钟；电脑端正在负责时会自动避让。")
+                    Text("依据对话与记忆择机搭话，每日最多 3 次")
                 }
 
                 Section("触发间隔（小时）") {
@@ -179,7 +185,7 @@ struct ProactiveCarePage: View {
                 } header: {
                     Text("免打扰时段")
                 } footer: {
-                    Text(quietStart == quietEnd ? "起止时间相同表示全天静默。" : "免打扰与每日次数均按北京时间（UTC+8）计算。")
+                    Text(quietStart == quietEnd ? "起止时间相同表示全天静默" : "免打扰与每日次数均按北京时间（UTC+8）计算")
                 }
 
                 Section("当前排期状态") {

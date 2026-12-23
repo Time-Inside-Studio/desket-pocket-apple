@@ -168,7 +168,7 @@ final class CompanionEffects {
             for entry in upcoming.prefix(60) {
                 guard !Task.isCancelled else { return }
                 let content = UNMutableNotificationContent()
-                content.title = view.string("name") + " · 重要事件"
+                content.title = view.string("name") + " — 重要事件"
                 content.body = entry.string("title")
                 content.sound = .default
                 content.categoryIdentifier = NotificationCoordinator.eventCategory

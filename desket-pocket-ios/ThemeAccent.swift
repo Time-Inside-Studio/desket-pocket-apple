@@ -182,7 +182,7 @@ struct ThemeAccentSettingsSection: View {
         } header: {
             Text("主题色")
         } footer: {
-            Text("提供 Desket 默认色及 Tailwind / shadcn 官方深浅配色方案；自定义取色支持按算法自动推算另一深浅模式颜色，或手动分别设定。")
+            Text("可选择内置配色或自定义深浅色")
         }
         .onAppear { syncDrafts() }
         .onChange(of: resolvedPair) { _, _ in syncDrafts() }
@@ -191,26 +191,32 @@ struct ThemeAccentSettingsSection: View {
     @ViewBuilder
     private var customColorEditor: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker(
-                "配对方式",
-                selection: Binding(
-                    get: { settings.customAutoPair },
-                    set: { auto in
-                        var next = settings
-                        next.customAutoPair = auto
-                        if !auto {
-                            let pair = resolvedPair
-                            next.customLightHex = pair.lightHex
-                            next.customDarkHex = pair.darkHex
+            HStack(spacing: 4) {
+                Picker(
+                    "配对方式",
+                    selection: Binding(
+                        get: { settings.customAutoPair },
+                        set: { auto in
+                            var next = settings
+                            next.customAutoPair = auto
+                            if !auto {
+                                let pair = resolvedPair
+                                next.customLightHex = pair.lightHex
+                                next.customDarkHex = pair.darkHex
+                            }
+                            app.updateThemeAccent(next)
                         }
-                        app.updateThemeAccent(next)
-                    }
+                    )
+                ) {
+                    Text("自动适配深浅色").tag(true)
+                    Text("分别设置深浅色").tag(false)
+                }
+                .pickerStyle(.segmented)
+                InfoTip(
+                    title: "配对方式",
+                    detail: "自定义配色支持输入 #RRGGBB 十六进制色值，并可按感知亮度算法自动推算另一模式的高对比度配色"
                 )
-            ) {
-                Text("算法推算另一模式").tag(true)
-                Text("手动分别设置").tag(false)
             }
-            .pickerStyle(.segmented)
 
             if settings.customAutoPair {
                 Picker(

@@ -306,7 +306,7 @@ private struct StatusWidget: Widget {
                 }
             }.containerBackground(.fill.tertiary, for: .widget).widgetURL(CompanionSnapshot.link)
         }.contentMarginsDisabled()
-            .configurationDisplayName("陪伴状态").description("查看角色最近一次更新的状态，轻点回到陪伴。")
+            .configurationDisplayName("陪伴状态").description("查看角色最近一次更新的状态，轻点回到陪伴")
             .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

@@ -23,10 +23,10 @@ enum AppVersionInfo {
         let coreSha = (object["coreSha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let commit = (object["coreCommit"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !snapshot.isEmpty, !coreSha.isEmpty {
-            return "\(base) · dev-\(String(coreSha.prefix(7)))"
+            return "\(base) (dev-\(String(coreSha.prefix(7))))"
         }
         if !commit.isEmpty {
-            return "\(base) · \(String(commit.prefix(7)))"
+            return "\(base) (\(String(commit.prefix(7))))"
         }
         return base
     }

@@ -57,8 +57,8 @@ struct Library: View {
                         }
                     }
                 }
-                Section("发布者与授权") {
-                    Button("导入发布者公钥", systemImage: "key") { choosingKey = true }
+                Section {
+                    Button("导入作者验证文件", systemImage: "key") { choosingKey = true }
                     ForEach(app.publishers) { key in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(key.publisherID).font(.headline)
@@ -67,6 +67,14 @@ struct Library: View {
                             Button("撤销信任", role: .destructive) { revoking = key }.buttonStyle(.borderless)
                         }
                     }
+                } header: {
+                    HStack(spacing: 4) {
+                        Text("受信任的发布者")
+                        InfoTip(
+                            title: "来源验证",
+                            detail: "底层使用 Ed25519 数字签名与 SHA-256 指纹校验资源包真实性与完整性。首次信任作者时建议通过作者官方发布页核对作者指纹"
+                        )
+                    }
                 }
             }
             if resources && !app.packages.isEmpty {
@@ -74,7 +82,7 @@ struct Library: View {
                     Picker("资源类型", selection: $kind) {
                         Text("全部").tag(0)
                         Text("角色").tag(1)
-                        Text("集合").tag(2)
+                        Text("合集").tag(2)
                     }
                     .pickerStyle(.segmented)
                     .listRowBackground(Color.clear)
@@ -87,7 +95,7 @@ struct Library: View {
                     ContentUnavailableView {
                         Label(resources ? "暂无匹配的资源包" : "还没有角色", systemImage: resources ? "shippingbox" : "person.2")
                     } description: {
-                        Text("从“文件”选择 .petpkg 资源包，或连接电脑同步资源包。")
+                        Text("从“文件”选择资源包，或连接电脑同步资源包")
                     } actions: {
                         Button("选择资源包") { app.importing = true }.buttonStyle(.borderedProminent)
                         Button("设备同步") { app.open(.sync) }.buttonStyle(.bordered)
@@ -107,7 +115,7 @@ struct Library: View {
                                 Button {
                                     app.inspect(representative, open: .relations)
                                 } label: {
-                                    Label("查看 \(group.name) 人物关系网", systemImage: Page.relations.symbol)
+                                    Label("查看 \(group.name) 人物关系", systemImage: Page.relations.symbol)
                                         .font(.subheadline)
                                 }
                             }
@@ -137,7 +145,10 @@ struct Library: View {
         .searchable(text: $query, prompt: "名称、版本或标识符")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("导入资源包", systemImage: "plus") { app.importing = true }.disabled(app.busy)
+                Button("导入资源包", systemImage: "plus") { app.importing = true }
+                    .disabled(app.busy)
+                    .help("导入资源包")
+                    .accessibilityLabel("导入资源包")
             }
         }
         .disabled(app.busy)
@@ -161,7 +172,7 @@ struct Library: View {
         ) { item in
             Button("卸载 \(item.name) \(item.version)", role: .destructive) { app.uninstall(item) }
         } message: { _ in
-            Text("将保留本机存档、聊天记录和其他版本，且同步不会自动回装此已卸载版本。")
+            Text("将保留本机存档、聊天记录和其他版本，且同步不会自动回装此已卸载版本")
         }
     }
 
@@ -201,7 +212,7 @@ struct Library: View {
                             .background(.pink.opacity(0.12), in: Capsule())
                     }
                 }
-                Text((pack.isCollection ? "集合包 · " : "角色包 · ") + pack.version)
+                Text((pack.isCollection ? "合集包 " : "角色包 ") + pack.version)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if resources {
@@ -216,7 +227,7 @@ struct Library: View {
             Menu {
                 if !pack.isCollection {
                     Button("角色档案", systemImage: Page.profile.symbol) { app.inspect(pack, open: .profile) }
-                    Button("相处设置", systemImage: Page.preferences.symbol) { app.inspect(pack, open: .preferences) }
+                    Button("相处设定", systemImage: Page.preferences.symbol) { app.inspect(pack, open: .preferences) }
                     Button("人物关系", systemImage: Page.relations.symbol) { app.inspect(pack, open: .relations) }
                     Divider()
                 }
@@ -224,8 +235,8 @@ struct Library: View {
             } label: {
                 Label("管理" + pack.name, systemImage: "ellipsis.circle")
                     .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
             }
+            .tooltipIcon("管理" + pack.name, systemImage: "ellipsis.circle")
             .buttonStyle(.borderless)
         }
         .swipeActions(allowsFullSwipe: false) {
@@ -290,21 +301,27 @@ private struct CollectionOptions: View {
         }
         if active?.id == pack.id {
             Toggle(
-                "集合世界书",
+                "合集背景资料",
                 isOn: Binding(
                     get: { !disabled },
                     set: {
                         disabled = !$0
                         app.reloadCollection()
                     }))
-            Toggle(
-                "显示剧透资料",
-                isOn: Binding(
-                    get: { spoilers },
-                    set: {
-                        spoilers = $0
-                        app.reloadCollection()
-                    }))
+            HStack {
+                Toggle(
+                    "显示剧透内容",
+                    isOn: Binding(
+                        get: { spoilers },
+                        set: {
+                            spoilers = $0
+                            app.reloadCollection()
+                        }))
+                InfoTip(
+                    title: "显示剧透内容",
+                    detail: "关闭后将隐藏标记为剧透的设定与剧情条目，避免提前看到关键情节"
+                )
+            }
         } else {
             Button("启用此版本") {
                 selected = pack.id

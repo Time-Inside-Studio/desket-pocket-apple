@@ -8,19 +8,19 @@ enum Page: String, Hashable, CaseIterable {
     case manage = "管理"
     case resources = "资源包"
     case settings = "设置"
-    case model = "链接与模型"
+    case model = "AI 聊天服务"
     case assist = "对话辅助"
     case care = "主动关心"
     case sync = "设备同步"
-    case usage = "用量明细"
+    case usage = "使用统计"
     case feedback = "问题反馈与诊断"
     case about = "关于 Desket Pocket"
     case menu = "陪伴菜单"
     case wardrobe = "衣柜"
-    case memory = "记忆总结"
-    case events = "重要事件"
-    case book = "个人世界书"
-    case groups = "一起聊天"
+    case memory = "长期记忆"
+    case events = "重要日程"
+    case book = "背景资料"
+    case groups = "群聊"
     case direct = "对话"
     case relations = "人物关系"
     case profile = "角色档案"
@@ -194,7 +194,7 @@ enum Page: String, Hashable, CaseIterable {
             status = String(describing: type(of: error))
         }
         let stamp = Date().formatted(date: .omitted, time: .standard)
-        recentIssues.append("\(stamp) · \(method) · \(status)")
+        recentIssues.append("\(stamp) | \(method) | \(status)")
         if recentIssues.count > 5 { recentIssues.removeFirst(recentIssues.count - 5) }
     }
 

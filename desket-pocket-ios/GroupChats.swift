@@ -276,7 +276,7 @@ struct GroupPage: View {
                             }
                         } label: {
                             HStack {
-                                Text(pack.name + " · " + pack.version)
+                                Text(pack.name + " " + pack.version)
                                 Spacer()
                                 if let index = selected.firstIndex(of: pack.id) { Text(String(index + 1)) }
                             }
@@ -357,7 +357,7 @@ struct GroupPage: View {
                 ForEach(people.indices, id: \.self) { i in
                     let person = people[i]
                     let done = confirmed.contains(person.string("characterId"))
-                    Button(person.string("name") + (done ? " · 已写入" : " · 写入长期记忆")) { recipient = person }.disabled(
+                    Button(person.string("name") + (done ? "（已写入）" : " - 写入长期记忆")) { recipient = person }.disabled(
                         done || summary.isEmpty)
                 }
             }

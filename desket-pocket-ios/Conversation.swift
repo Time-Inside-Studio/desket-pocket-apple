@@ -282,12 +282,11 @@ struct Stage: View {
                 } label: {
                     Image(systemName: "bubble.left.and.text.bubble.right")
                         .font(.body.weight(.medium))
-                        .frame(width: 36, height: 34)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .disabled(app.busy)
-                .accessibilityLabel("管理会话")
+                .tooltipIcon("管理会话", systemImage: "bubble.left.and.text.bubble.right")
 
                 HStack(spacing: 6) {
                     Text(app.view.object("session").string("title"))
@@ -423,6 +422,7 @@ private struct Composer: View {
                     }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
+                    .tooltipIcon("忽略补全", systemImage: "xmark.circle.fill")
                 }
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -432,12 +432,13 @@ private struct Composer: View {
                     Image(systemName: "figure.walk")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField("描述实际行动（如：递上一杯热茶）", text: $app.action, axis: .vertical).lineLimit(1...3)
-                    Button("移除行动", systemImage: "xmark.circle.fill") {
+                    TextField("描述附加动作（如：递上一杯热茶）", text: $app.action, axis: .vertical).lineLimit(1...3)
+                    Button("移除动作", systemImage: "xmark.circle.fill") {
                         app.action = ""
                         addingAction = false
                     }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    .labelStyle(.iconOnly)
+                    .tooltipIcon("移除动作", systemImage: "xmark.circle.fill")
                 }
                 .padding(.leading, 14)
                 .disabled(app.busy)
@@ -446,12 +447,13 @@ private struct Composer: View {
 
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
-                    Button("添加实际行动", systemImage: "figure.walk") { addingAction = true }
+                    Button("添加附加动作", systemImage: "figure.walk") { addingAction = true }
                     AssistanceMenu(selection: $assist)
                     Button("会话管理", systemImage: "bubble.left.and.text.bubble.right", action: sessions)
                 } label: {
-                    Label("对话选项", systemImage: "plus").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                    Label("对话选项", systemImage: "plus").labelStyle(.iconOnly)
                 }
+                .tooltipIcon("对话选项", systemImage: "plus")
                 .disabled(app.busy).glassEffect(.regular.interactive(), in: .circle)
                 .modifier(AssistanceDialogs(selection: $assist))
 
@@ -482,6 +484,7 @@ private struct Composer: View {
                                 width: 44, height: 44)
                         }
                     }
+                    .tooltipIcon("发送", systemImage: "arrow.up.circle.fill", minTouchTarget: false)
                     .disabled(
                         app.busy || (app.draft + app.action).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.glassEffect(.regular, in: .rect(cornerRadius: 23))
@@ -533,10 +536,10 @@ struct Conversation: View {
                 }
                 if let close {
                     Button(action: close) {
-                        Label("收起对话", systemImage: "xmark.circle.fill").labelStyle(.iconOnly).font(.title2).frame(
-                            width: 44, height: 44)
+                        Label("收起对话", systemImage: "xmark.circle.fill").labelStyle(.iconOnly).font(.title2)
                     }
                     .foregroundStyle(.secondary)
+                    .tooltipIcon("收起对话", systemImage: "xmark.circle.fill")
                 }
             }
             .padding(.horizontal, 16)
@@ -613,7 +616,7 @@ private struct TranscriptView: View {
                                 .foregroundStyle(.secondary)
                             Text("和 \(app.view.string("name")) 聊聊吧")
                                 .font(.subheadline.weight(.medium))
-                            Text("拖动抽屉上沿调整高度，点 + 可添加实际行动。")
+                            Text("拖动抽屉上沿调整高度，点 + 可添加附加动作")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

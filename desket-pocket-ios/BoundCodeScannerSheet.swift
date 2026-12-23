@@ -263,11 +263,11 @@ import SwiftUI
                     Image(systemName: "xmark")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
+                        .frame(width: 44, height: 44)
                         .background(.ultraThinMaterial, in: Circle())
                         .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
                 }
-                .accessibilityLabel("关闭扫码")
+                .tooltipIcon("关闭扫码", systemImage: "xmark", minTouchTarget: false)
 
                 Spacer()
 
@@ -275,7 +275,7 @@ import SwiftUI
                     Text("扫码加入设备组")
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Desket Bound Code · 二维码")
+                    Text("圆环配对码（兼容二维码）")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.white.opacity(0.72))
                 }
@@ -294,7 +294,7 @@ import SwiftUI
                         Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(torchOn ? Color.black : Color.white)
-                            .frame(width: 42, height: 42)
+                            .frame(width: 44, height: 44)
                             .background(
                                 torchOn ? AnyShapeStyle(Color.yellow.opacity(0.92)) : AnyShapeStyle(.ultraThinMaterial),
                                 in: Circle()
@@ -302,9 +302,9 @@ import SwiftUI
                             .overlay(Circle().strokeBorder(.white.opacity(torchOn ? 0.4 : 0.18), lineWidth: 0.75))
                     }
                     .disabled(matched)
-                    .accessibilityLabel(torchOn ? "关闭补光" : "打开补光")
+                    .tooltipIcon(torchOn ? "关闭补光" : "打开补光", systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill", minTouchTarget: false)
                 } else {
-                    Color.clear.frame(width: 42, height: 42)
+                    Color.clear.frame(width: 44, height: 44)
                 }
             }
         }
@@ -420,7 +420,7 @@ import SwiftUI
             fallbackContainer(
                 symbol: "camera.fill",
                 title: "需要相机权限",
-                description: "请在系统设置中允许 Desket Pocket 访问相机，以扫描对方设备的 Desket Bound Code 或兼容二维码。"
+                description: "请在系统设置中允许 Desket Pocket 访问相机，以扫描对方设备的圆环配对码或兼容二维码"
             ) {
                 Button("前往系统设置") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -441,7 +441,7 @@ import SwiftUI
             fallbackContainer(
                 symbol: "video.slash.fill",
                 title: "当前设备无法使用后置相机",
-                description: "可以直接从对方设备「设备同步」复制邀请链接进行配对。"
+                description: "可以直接从对方设备「设备同步」复制邀请链接进行配对"
             ) {
                 Button("粘贴配对邀请") { showManual = true }
                     .buttonStyle(.borderedProminent)
@@ -470,9 +470,10 @@ import SwiftUI
                             Image(systemName: "xmark")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
+                                .frame(width: 44, height: 44)
                                 .background(.ultraThinMaterial, in: Circle())
                         }
+                        .tooltipIcon("关闭扫码", systemImage: "xmark", minTouchTarget: false)
                         Spacer()
                     }
                     .padding(.horizontal, 20)
@@ -534,13 +535,13 @@ import SwiftUI
                         Text("配对邀请")
                     } footer: {
                         if let parsed {
-                            Label("邀请格式有效，包含 \(parsed.endpoints.count) 个可用连接地址。", systemImage: "checkmark.circle.fill")
+                            Label("邀请格式有效，包含 \(parsed.endpoints.count) 个可用连接地址", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                         } else if !trimmed.isEmpty {
-                            Label("格式不完整，请在对方设备「设备同步」重新复制完整邀请。", systemImage: "exclamationmark.triangle.fill")
+                            Label("格式不完整，请在对方设备「设备同步」重新复制完整邀请", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                         } else {
-                            Text("在对方设备「设备同步」页面复制完整配对邀请并粘贴到此处。")
+                            Text("在对方设备「设备同步」页面复制完整配对邀请并粘贴到此处")
                         }
                     }
                 }

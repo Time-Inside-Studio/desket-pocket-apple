@@ -154,12 +154,16 @@ struct ContentView: View {
                         Button("返回", systemImage: "chevron.backward") {
                             app.leaveStage()
                         }
+                        .help("返回")
+                        .accessibilityLabel("返回")
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button("陪伴菜单", systemImage: Page.menu.symbol) {
                             app.showingConversation = false
                             app.open(.menu)
                         }
+                        .help("陪伴菜单")
+                        .accessibilityLabel("陪伴菜单")
                     }
                 }
                 .navigationDestination(for: Page.self) { page in
@@ -184,6 +188,8 @@ struct ContentView: View {
                 if tab == .home {
                     ToolbarItem(placement: .primaryAction) {
                         Button("设置", systemImage: Page.settings.symbol) { app.open(.settings) }
+                            .help("设置")
+                            .accessibilityLabel("设置")
                     }
                 }
             }
@@ -202,7 +208,7 @@ struct ContentView: View {
     private func destinationTitle(for page: Page) -> String {
         if page == .direct { return app.current?.name ?? "对话" }
         if page == .profile, let inspected = app.inspectedPack { return inspected.name }
-        if page == .preferences, let inspected = app.inspectedPack { return inspected.name + " · 设置" }
+        if page == .preferences, let inspected = app.inspectedPack { return inspected.name + " 设置" }
         return page.rawValue
     }
 

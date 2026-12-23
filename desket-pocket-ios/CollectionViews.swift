@@ -297,7 +297,7 @@ struct Relationships: View {
                         }
                     } footer: {
                         if !peers.isEmpty {
-                            Text("轻点图上节点查看详情，再次轻点可将其设为中心人物。")
+                            Text("轻点图上节点查看详情，再次轻点可将其设为中心人物")
                         }
                     }
 

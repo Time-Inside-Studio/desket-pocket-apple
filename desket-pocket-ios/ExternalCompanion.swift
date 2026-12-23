@@ -67,7 +67,7 @@
             publishToken += 1
             let token = publishToken
             guard let file = CompanionSnapshot.file else {
-                if enabled { onError?(PocketError("无法访问小组件共享空间，请检查 App Group 签名。")) }
+                if enabled { onError?(PocketError("无法访问小组件共享空间，请检查 App Group 签名")) }
                 return
             }
             guard enabled, let pack else {
@@ -123,7 +123,7 @@
 
         func start(_ pack: ResourcePack, minutes: Int, accentHex: String? = nil) throws {
             guard deadline == nil else { return }
-            guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw PocketError("请在系统设置中允许实时活动。") }
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw PocketError("请在系统设置中允许实时活动") }
             let start = Date.now
             let end = start.addingTimeInterval(Double(minutes * 60))
             let avatarFile = prepareAvatarFile(for: pack)
@@ -269,11 +269,17 @@
         @AppStorage("widgetSharing") private var sharing = false
         var body: some View {
             Section {
-                Toggle("共享陪伴状态", isOn: $sharing).onChange(of: sharing) { app.updateWidget() }
+                HStack {
+                    Toggle("共享陪伴状态", isOn: $sharing).onChange(of: sharing) { app.updateWidget() }
+                    InfoTip(
+                        title: "主屏幕小组件",
+                        detail: "开启后，应用会把角色名、头像和状态同步给系统小组件，刷新频率由系统决定"
+                    )
+                }
             } header: {
                 Text("主屏幕小组件")
             } footer: {
-                Text("开启后，将当前角色的名称、头像、三项状态和更新时间共享给小组件。长按主屏幕添加 Desket Pocket。系统决定刷新时间。")
+                Text("长按主屏幕添加 Desket Pocket 即可查看")
             }
             TimerControls()
         }
@@ -288,26 +294,33 @@
                     LabeledContent("结束时间") { Text(deadline, style: .time) }
                     Button("结束计时", role: .destructive) { app.external.end() }
                 } else if let pack = app.current {
-                    Button("开始限时陪伴", systemImage: "timer") { choosing = true }
-                        .confirmationDialog("选择陪伴时长", isPresented: $choosing, titleVisibility: .visible) {
-                            ForEach([30, 60], id: \.self) { minutes in
-                                Button("\(minutes) 分钟") {
-                                    do {
-                                        try app.external.start(
-                                            pack, minutes: minutes, accentHex: app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex)
-                                    } catch {
-                                        app.failure = error.localizedDescription
+                    HStack {
+                        Button("开始限时陪伴", systemImage: "timer") { choosing = true }
+                            .confirmationDialog("选择陪伴时长", isPresented: $choosing, titleVisibility: .visible) {
+                                ForEach([30, 60], id: \.self) { minutes in
+                                    Button("\(minutes) 分钟") {
+                                        do {
+                                            try app.external.start(
+                                                pack, minutes: minutes, accentHex: app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex)
+                                        } catch {
+                                            app.failure = error.localizedDescription
+                                        }
                                     }
                                 }
                             }
-                        }
+                        Spacer(minLength: 0)
+                        InfoTip(
+                            title: "限时陪伴",
+                            detail: "开启 30 或 60 分钟专注倒计时，角色将在锁屏与灵动岛（实时活动）安静陪伴。计时结束后系统可能暂时保留卡片"
+                        )
+                    }
                 } else {
                     Text("启动角色后可开始限时陪伴").foregroundStyle(.secondary)
                 }
             } header: {
-                Text("实时活动")
+                Text("限时陪伴")
             } footer: {
-                Text("在锁屏和支持的灵动岛上显示角色名和倒计时。计时结束后，系统可能暂时保留卡片。")
+                Text("在锁屏和灵动岛显示倒计时")
             }
         }
     }

@@ -67,7 +67,7 @@ import SwiftUI
         if member.wsConnected { return "实时在线" }
         if !member.supportsWs && !member.activeCursor.isEmpty { return "在线" }
         if member.coordinator.store.failures > 0 && automatic { return "等待重试" }
-        return member.lastSync.isEmpty ? "" : "上次同步 · " + member.lastSync
+        return member.lastSync.isEmpty ? "" : "上次同步：" + member.lastSync
     }
 
     func memberOnline(_ id: String) -> Bool {
@@ -478,7 +478,7 @@ import SwiftUI
             let hello = try await coordinator.verifyAndSaveEndpoint(endpoint)
             activeCursor = hello.cursor
             reloadFromStore()
-            message = "地址验证成功，已更新连接。"
+            message = "地址验证成功，已更新连接"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.endpoint", error: error)
@@ -502,7 +502,7 @@ import SwiftUI
         pendingID = nil
         pendingScope = nil
         pendingSentHash = nil
-        message = "已将设备移出设备组。"
+        message = "已将设备移出设备组"
         #if os(iOS)
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgSyncIdentifier)
         #endif
@@ -623,7 +623,7 @@ import SwiftUI
             else { stopChangeWatcher() }
 
             if hello.desktopNeedsReview {
-                message = "请在对方设备确认同步范围后完成配对。"
+                message = "请在对方设备确认同步范围后完成配对"
                 #if os(iOS)
                     if syncLiveShown { app.external.endProgress(kind: .sync) }
                 #endif
@@ -650,7 +650,7 @@ import SwiftUI
             }
             changeHint = nil
             if effective.isEmpty {
-                message = "双方尚未开启共同的同步范围。"
+                message = "双方尚未开启共同的同步范围"
                 #if os(iOS)
                     if syncLiveShown { app.external.endProgress(kind: .sync) }
                 #endif
@@ -798,11 +798,11 @@ import SwiftUI
             let timeStr = Date().formatted(date: .omitted, time: .shortened)
             let statusText: String
             if !conflicts.isEmpty {
-                statusText = "\(timeStr) · 发现 \(conflicts.count) 项冲突待选择"
+                statusText = "\(timeStr) 发现 \(conflicts.count) 项冲突待选择"
             } else if updatedCount > 0 {
-                statusText = "\(timeStr) · 已同步 \(updatedCount) 项变更"
+                statusText = "\(timeStr) 已同步 \(updatedCount) 项变更"
             } else {
-                statusText = "\(timeStr) · 已是最新"
+                statusText = "\(timeStr) 已是最新"
             }
             coordinator.store.lastSyncSummary = statusText
             lastSync = statusText
@@ -831,7 +831,7 @@ import SwiftUI
             stopChangeWatcher()
             coordinator.store.failures += 1
             syncFailures += 1
-            message = "对方设备已取消配对或授权失效，请重新配对。"
+            message = "对方设备已取消配对或授权失效，请重新配对"
             app.recordIssue("sync.forbidden." + String(selection.prefix(8)), error: err)
         } catch {
             #if os(iOS)
@@ -852,7 +852,7 @@ import SwiftUI
     func pullPreview(kind: SyncScopeKind, app: Pocket) async {
         guard paired, !running, scopes.contains(kind.rawValue) else { return }
         guard let ref = makeScopeRef(kind: kind, app: app) else {
-            message = "请先启动角色后再同步角色数据。"
+            message = "请先启动角色后再同步角色数据"
             return
         }
         guard let localVal = readLocalScope(ref, app: app) else { return }
@@ -886,12 +886,12 @@ import SwiftUI
                 SyncProtocol.canonicalHash(localVal) == preview.localRevision
             else {
                 self.preview = nil
-                throw PocketError("手机端内容已发生变化，请重新获取预览。")
+                throw PocketError("手机端内容已发生变化，请重新获取预览")
             }
             let revResp = try await coordinator.request(route: "revision", body: ["scope": preview.scope.json])
             guard revResp.string("revision") == preview.remoteRevision else {
                 self.preview = nil
-                throw PocketError("对方设备内容已发生变化，请重新获取预览。")
+                throw PocketError("对方设备内容已发生变化，请重新获取预览")
             }
             let remoteVal = try preview.value()
             try applyLocalScope(preview.scope, value: remoteVal, app: app)
@@ -903,7 +903,7 @@ import SwiftUI
             }
             conflicts.remove(preview.scope.kind)
             self.preview = nil
-            message = "已用对方设备上的「\(preview.scope.kind.label)」替换本机内容。"
+            message = "已用对方设备上的「\(preview.scope.kind.label)」替换本机内容"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.apply", error: error)
@@ -913,7 +913,7 @@ import SwiftUI
     func pushManual(kind: SyncScopeKind, app: Pocket) async {
         guard paired, !running, scopes.contains(kind.rawValue) else { return }
         guard let ref = makeScopeRef(kind: kind, app: app) else {
-            message = "请先启动角色后再发送到对方设备。"
+            message = "请先启动角色后再发送到对方设备"
             return
         }
         guard let localVal = readLocalScope(ref, app: app) else { return }
@@ -931,7 +931,7 @@ import SwiftUI
             pendingID = id
             pendingScope = ref
             pendingSentHash = SyncProtocol.canonicalHash(localVal)
-            message = "已发送到对方设备，请在对方设备确认替换。"
+            message = "已发送到对方设备，请在对方设备确认替换"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.push", error: error)
@@ -942,11 +942,11 @@ import SwiftUI
         guard paired, !running, scopes.contains("credentials") else { return }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 4000, !trimmed.contains(where: { $0.isNewline }) else {
-            message = "请输入有效的模型 API Key。"
+            message = "请输入有效的模型 API Key"
             return
         }
         guard app.service.base.hasPrefix("https://") else {
-            message = "请先在「链接与模型」保存 HTTPS 接口地址。"
+            message = "请先在「链接与模型」保存 HTTPS 接口地址"
             return
         }
         running = true
@@ -964,7 +964,7 @@ import SwiftUI
             pendingID = id
             pendingScope = SyncScopeRef(kind: .credentials)
             pendingSentHash = nil
-            message = "新密钥已保存到本机，请在电脑端确认保存。"
+            message = "新密钥已保存到本机，请在电脑端确认保存"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.credentials", error: error)
@@ -986,19 +986,19 @@ import SwiftUI
                 pendingID = nil
                 pendingScope = nil
                 pendingSentHash = nil
-                message = "对方设备已确认并应用变更。"
+                message = "对方设备已确认并应用变更"
             case "rejected":
                 pendingID = nil
                 pendingScope = nil
                 pendingSentHash = nil
-                message = "对方设备已拒绝本次替换请求。"
+                message = "对方设备已拒绝本次替换请求"
             case "pending":
                 message = "对方设备仍在等待确认…"
             default:
                 pendingID = nil
                 pendingScope = nil
                 pendingSentHash = nil
-                message = "该确认请求已过期。"
+                message = "该确认请求已过期"
             }
         } catch {
             message = error.localizedDescription
@@ -1013,7 +1013,7 @@ import SwiftUI
         pendingScope = nil
         pendingSentHash = nil
         preview = nil
-        message = "已取消操作。"
+        message = "已取消操作"
     }
 
     // MARK: - Local Scope Bridges
@@ -1054,7 +1054,7 @@ import SwiftUI
                 let oldO = try? ModelService.origin(of: next.base)
                 let newO = try? ModelService.origin(of: newBase)
                 guard let oldO, let newO, oldO.host == newO.host, oldO.port == newO.port else {
-                    throw PocketError("手机已保存其他域名的密钥，已阻止覆盖接口地址。")
+                    throw PocketError("手机已保存其他域名的密钥，已阻止覆盖接口地址")
                 }
             }
             next.base = newBase

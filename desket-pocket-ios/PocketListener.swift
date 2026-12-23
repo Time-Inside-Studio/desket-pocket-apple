@@ -82,7 +82,7 @@ import Security
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(900)) } catch { return }
             self?.cancelInvitation()
-            self?.status = "二维码已过期，请重新展码。"
+            self?.status = "二维码已过期，请重新展码"
         }
     }
 
@@ -176,7 +176,7 @@ import Security
         do {
             hosts = PocketNet.listenerAddresses()
             guard !hosts.isEmpty else {
-                throw PocketError("请先连接 Wi-Fi 或有线局域网，再展码。")
+                throw PocketError("请先连接 Wi-Fi 或有线局域网，再展码")
             }
             let (identity, fingerprint, _, _) = try ListenerIdentity.load()
             group.pin = fingerprint
@@ -228,7 +228,7 @@ import Security
                         inviting = invite
                         let next = port == PocketNet.servicePort ? PocketNet.alternatePort : PocketNet.servicePort
                         listen(app: app, port: next, retry: false)
-                    } else { status = "同步端口被占用，请稍后重试。" }
+                    } else { status = "同步端口被占用，请稍后重试" }
                 case .failed(let error): stop(); status = error.localizedDescription
                 default: break
                 }
@@ -434,7 +434,7 @@ import Security
                 send(connection, ["ok": true])
                 return true
             }
-            let member = devices.first { group.link($0) == bearer } ?? "Desket · " + String(bearer.prefix(8))
+            let member = devices.first { group.link($0) == bearer } ?? "Desket - " + String(bearer.prefix(8))
             let secret = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
             trusted[member] = urlToken(Data(SHA256.hash(data: Data(secret.utf8))))
             group.link(member, bearer)
@@ -448,7 +448,7 @@ import Security
             let secret = urlToken(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
             let platform = body.string("platform")
             let label = ["PC", "Android", "iOS"].contains(platform) ? platform : "Pocket"
-            let member = label + " · " + String(UUID().uuidString.prefix(8))
+            let member = label + " - " + String(UUID().uuidString.prefix(8))
             try group.receive(body.object("mesh"), owner: member, joining: true)
             trusted[member] = urlToken(Data(SHA256.hash(data: Data(secret.utf8))))
             UserDefaults.standard.set(trusted, forKey: storeKey)
@@ -526,7 +526,7 @@ import Security
             let id = UUID().uuidString
             pendingOwner = owner
             pending = ["id": id, "body": body]
-            preview = owner + " · " + kind.label + " " + scope.string("characterId") + "\n" + SyncProtocol.summary(kind: kind, value: body.object("value"))
+            preview = owner + " / " + kind.label + " " + scope.string("characterId") + "\n" + SyncProtocol.summary(kind: kind, value: body.object("value"))
             send(connection, ["id": id])
         case "status", "cancel":
             let id = body.string("id")

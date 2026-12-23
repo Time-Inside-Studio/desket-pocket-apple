@@ -51,25 +51,31 @@ struct UsagePage: View {
                     }
                     let incomplete = records.filter { $0.input == nil || $0.output == nil }.count
                     if incomplete > 0 {
-                        Text("其中 \(incomplete) 次请求缺少服务返回的完整 Token 用量。")
+                        Text("其中 \(incomplete) 次请求缺少服务返回的完整 Token 用量")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     if hasUnsaved {
-                        Label("部分请求暂存于内存，请检查存储空间。", systemImage: "exclamationmark.triangle")
+                        Label("部分请求暂存于内存，请检查存储空间", systemImage: "exclamationmark.triangle")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
                 }
                 .padding(.vertical, 6)
             } header: {
-                Text("本机用量总览")
+                HStack(spacing: 4) {
+                    Text("本机用量总览")
+                    InfoTip(
+                        title: "本机用量总览",
+                        detail: "仅记录服务域名、模型名、功能类别、耗时与字符/Token 统计，不保存对话原文或访问密钥"
+                    )
+                }
             } footer: {
-                Text("仅记录服务域名、模型名、功能类别、耗时与字符/Token 统计，不保存对话原文或密钥。")
+                Text("仅统计耗时与 Token 用量，不保存对话或密钥")
             }
 
             ForEach(groupedByProvider, id: \.provider) { group in
-                Section("\(group.provider) · \(totalTokens(group.items).formatted()) Token") {
+                Section("\(group.provider) — \(totalTokens(group.items).formatted()) Token") {
                     let byModel = Dictionary(grouping: group.items, by: \.model)
                         .map { ($0.key, $0.value) }
                         .sorted { totalTokens($0.1) > totalTokens($1.1) }
@@ -84,7 +90,7 @@ struct UsagePage: View {
                                     .foregroundStyle(.tint)
                             }
                             Text(
-                                "输入 \(sum(items, \.input).formatted()) · 输出 \(sum(items, \.output).formatted()) · \(items.count) 次 · 均耗时 \(averageMs(items)) ms"
+                                "输入 \(sum(items, \.input).formatted()) / 输出 \(sum(items, \.output).formatted())，\(items.count) 次，均耗时 \(averageMs(items)) ms"
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -125,12 +131,12 @@ struct UsagePage: View {
                                     )
                                     .foregroundStyle(row.status == "success" ? .green : (row.status == "cancelled" ? .orange : .red))
                             }
-                            Text("\(row.model) · \(row.provider) · \(row.durationMs) ms")
+                            Text("\(row.model) / \(row.provider) / \(row.durationMs) ms")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             let date = Date(timeIntervalSince1970: Double(row.time) / 1000)
                             Text(
-                                "\(date.formatted(date: .abbreviated, time: .shortened)) · 输入 \(row.inputLength) 字 / 输出 \(row.outputLength) 字 · ↑ \(row.input.map { $0.formatted() } ?? "—") ↓ \(row.output.map { $0.formatted() } ?? "—")"
+                                "\(date.formatted(date: .abbreviated, time: .shortened))，输入 \(row.inputLength) 字 / 输出 \(row.outputLength) 字，↑ \(row.input.map { $0.formatted() } ?? "—") ↓ \(row.output.map { $0.formatted() } ?? "—")"
                             )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -140,7 +146,7 @@ struct UsagePage: View {
                 }
             } else {
                 Section {
-                    ContentUnavailableView("暂无模型请求记录", systemImage: "chart.bar", description: Text("使用在线对话、对话辅助、连接测试或记忆整理后，这里会统计用量明细。"))
+                    ContentUnavailableView("暂无模型请求记录", systemImage: "chart.bar", description: Text("发起在线聊天或测试后显示统计"))
                         .listRowBackground(Color.clear)
                 }
             }
@@ -150,14 +156,18 @@ struct UsagePage: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("刷新", systemImage: "arrow.clockwise") { reload() }
+                    .help("刷新")
+                    .accessibilityLabel("刷新")
             }
             if !records.isEmpty {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("清空记录", systemImage: "trash", role: .destructive) { confirmClear = true }
+                        .help("清空记录")
+                        .accessibilityLabel("清空记录")
                 }
             }
         }
-        .confirmationDialog("清空所有本机用量明细？", isPresented: $confirmClear, titleVisibility: .visible) {
+        .confirmationDialog("清空所有本机使用统计？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
                 UsageJournal.shared.clear()
                 reload()
@@ -198,7 +208,7 @@ struct FeedbackPage: View {
     private var fullReport: String {
         guard !diagnostics.isEmpty else { return "" }
         let body = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(topic) · \(frequency)\n" + (body.isEmpty ? "" : "\(body)\n") + diagnostics
+        return "\(topic) / \(frequency)\n" + (body.isEmpty ? "" : "\(body)\n") + diagnostics
     }
 
     var body: some View {
@@ -232,7 +242,7 @@ struct FeedbackPage: View {
             } header: {
                 Text("快速调查与诊断")
             } footer: {
-                Text("自动检查本机脱敏状态并生成排查建议。不会包含 API 密钥、接口地址、聊天内容或电脑地址。")
+                Text("自动排查本机状态，不含密钥与聊天内容")
             }
 
             if !diagnostics.isEmpty {
@@ -260,9 +270,9 @@ struct FeedbackPage: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } header: {
-                    Text("脱敏报告预览")
+                    Text("诊断报告预览（已隐藏隐私）")
                 } footer: {
-                    Text("请核对上方手动填写的描述中是否包含个人信息，确认后再分享。")
+                    Text("分享前请确认手动描述不含隐私信息")
                 }
             }
         }
@@ -276,45 +286,45 @@ struct FeedbackPage: View {
         switch topic {
         case "对话与模型":
             if app.service.base.isEmpty {
-                suggestion = "在「链接与模型」填写 HTTPS 服务地址并保存。"
+                suggestion = "在「设置 → 聊天与智能 → AI 聊天服务」填写服务地址并保存"
             } else if !app.service.enabled {
-                suggestion = "在「链接与模型」开启在线文字聊天。"
+                suggestion = "在「设置 → 聊天与智能 → AI 聊天服务」开启在线聊天"
             } else {
-                suggestion = "在「链接与模型」点击「测试连接」，核对服务返回状态与模型名。"
+                suggestion = "在「设置 → 聊天与智能 → AI 聊天服务」点击「测试文字聊天模型」，核对服务返回状态与模型名"
             }
         case "迷你陪伴与小组件":
             if !miniEnabled && !widgetSharing {
-                suggestion = "在「设置」中开启「应用内迷你陪伴」或「共享陪伴状态」。"
+                suggestion = "在「设置 → 陪伴与交互」中开启「应用内迷你陪伴」或「共享陪伴状态」"
             } else if miniHidden {
-                suggestion = "在「设置」中点击「恢复显示」重新呼出迷你陪伴。"
+                suggestion = "在「设置 → 陪伴与交互 → 应用内迷你陪伴」中点击「恢复显示」重新呼出迷你陪伴"
             } else if app.current == nil {
-                suggestion = "从角色库启动角色后，迷你陪伴、小组件与实时活动才会展示状态。"
+                suggestion = "从角色库启动角色后，迷你陪伴、小组件与限时陪伴才会展示状态"
             } else {
-                suggestion = "检查系统小组件刷新预算与实时活动系统权限。"
+                suggestion = "检查系统小组件刷新预算与限时陪伴（实时活动）系统权限"
             }
         case "耗电与动作":
-            suggestion = "可在「设置 → 陪伴」将动画帧率调整为 15 帧以降低前台绘制功耗。"
+            suggestion = "可在「设置 → 陪伴与交互 → 画面与流畅度」将省电与流畅度调整为「省电」以降低功耗"
         case "设备同步":
             if !app.hasSyncGroup {
-                suggestion = "在组内设备打开「设备同步」并展码，使用这台手机扫码入组。"
+                suggestion = "在组内设备打开「设备同步」并展示配对码，使用这台手机扫码加入"
             } else if !app.sync.conflicts.isEmpty {
-                suggestion = "在「设备同步」查看冲突项并选择保留手机或电脑的版本。"
+                suggestion = "在「设备同步」查看冲突项并选择保留手机或电脑的版本"
             } else {
-                suggestion = "核对两端同时开启的同步范围，在「设备同步」点「立即同步」。"
+                suggestion = "核对两端同时开启的同步内容，在「设备同步」点「立即同步」"
             }
         case "资源与立绘":
-            suggestion = "在「资源包」核对已安装的 v4 角色包和集合包版本，确认未卸载所需依赖。"
+            suggestion = "在「资源包」核对已安装的角色包和合集包版本，确认未卸载所需依赖"
         default:
-            suggestion = "记录触发问题的具体操作步骤与时间，结合近期脱敏错误核对。"
+            suggestion = "记录触发问题的具体操作步骤与时间，结合近期错误记录核对"
         }
 
         var lines: [String] = [
-            "Desket Pocket \(ver) (\(build)) · \(osVer)",
-            "角色：\(app.current == nil ? "待启动" : "运行中") · 已安装 \(app.characters.count) 个角色 / \(app.packages.filter(\.isCollection).count) 个集合",
-            "在线对话：\(app.service.enabled ? "开启" : "关闭") · 流式：\(app.service.streaming ? "开启" : "关闭")",
-            "迷你陪伴：\(miniEnabled ? (miniHidden ? "已隐藏" : "开启") : "关闭") · 小组件共享：\(widgetSharing ? "开启" : "关闭")",
-            "设备同步：\(app.hasSyncGroup ? "已加入设备组" : "未加入设备组") · 冲突 \(app.sync.conflicts.count) 项 · 核对 \(app.sync.syncAttempts) 次（失败 \(app.sync.syncFailures) 次）",
-            "动画帧率：\(fps) FPS",
+            "Desket Pocket \(ver) (\(build)) / \(osVer)",
+            "角色：\(app.current == nil ? "待启动" : "运行中")，已安装 \(app.characters.count) 个角色 / \(app.packages.filter(\.isCollection).count) 个合集",
+            "在线聊天：\(app.service.enabled ? "开启" : "关闭")，逐字显示：\(app.service.streaming ? "开启" : "关闭")",
+            "迷你陪伴：\(miniEnabled ? (miniHidden ? "已隐藏" : "开启") : "关闭")，小组件共享：\(widgetSharing ? "开启" : "关闭")",
+            "设备同步：\(app.hasSyncGroup ? "已加入设备组" : "未加入设备组")，冲突 \(app.sync.conflicts.count) 项，核对 \(app.sync.syncAttempts) 次（失败 \(app.sync.syncFailures) 次）",
+            "省电与流畅度：\(fps == 30 ? "流畅" : (fps == 15 ? "省电" : "均衡"))（\(fps) FPS）",
             "建议：\(suggestion)",
         ]
         if !app.recentIssues.isEmpty {
