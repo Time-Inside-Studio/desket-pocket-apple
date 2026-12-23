@@ -18,10 +18,10 @@ actor ReceivingPackages {
     private var busy = false
     private var closed = false
 
-    init(library: PackageLibrary) throws {
+    init(library: PackageLibrary, directory: URL? = nil) throws {
         self.library = library
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
     }
 
     func close() {
@@ -97,14 +97,20 @@ actor ReceivingPackages {
             let staged = uploads.filter { enabled($0.value.type) && $0.value.preview != nil }
             try library.validateDependencies(staged: staged.values.compactMap { $0.preview?.pack })
             var added = 0
-            for (key, item) in staged {
+            var pending = 0
+            let needsReview = staged.values.contains { $0.preview?.trust.status != .verified }
+            for (key, item) in staged.sorted(by: { $0.value.type < $1.value.type }) {
                 guard let preview = item.preview else { continue }
                 if library.isRemoved(type: item.type, packageID: preview.pack.packageID, version: preview.pack.version) { preview.discard() }
-                else { _ = try library.install(preview); added += 1 }
+                else if needsReview {
+                    try library.queueReview(preview, archive: item.file)
+                    preview.discard()
+                    pending += 1
+                } else { _ = try library.install(preview); added += 1 }
                 uploads[key] = nil
                 try? FileManager.default.removeItem(at: item.file)
             }
-            return ["added": added]
+            return ["added": added, "pending": pending]
         default: throw invalid
         }
     }

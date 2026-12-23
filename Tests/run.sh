@@ -19,10 +19,24 @@ for kind in character collection; do
         bun tools/manage-packages.cts pack --project="$work/$kind.json" --output="$work/$kind.petpkg"
     )
 done
+signed_archives=()
+for index in {1..5}; do
+    DESKET_TEST_SIGNING_KEY="$work/test-key-$index.pem" bun -e '
+        import { generateKeyPairSync } from "node:crypto";
+        const { privateKey } = generateKeyPairSync("ed25519");
+        await Bun.write(process.env.DESKET_TEST_SIGNING_KEY, privateKey.export({ format: "pem", type: "pkcs8" }));'
+    (
+        cd "$desktop"
+        bun tools/manage-packages.cts pack --project="$work/character.json" --output="$work/signed-$index.petpkg" --key="$work/test-key-$index.pem" --key-id=example.key > /dev/null
+    )
+    signed_archives+=("$work/signed-$index.petpkg")
+done
 xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/main.swift -o "$work/check"
-"$work/check" "$work/character.petpkg" "$work/collection.petpkg"
+"$work/check" "$work/character.petpkg" "$work/collection.petpkg" "${signed_archives[@]}"
+xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/PackageReceiving.swift -o "$work/receiving"
+"$work/receiving" "$work/character.petpkg" "$work/collection.petpkg"
 if [[ -f "$desktop/dist/runtime/platform/pocket-sync.cjs" ]]; then
     mkdir "$work/desktop"
     xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/Loopback.swift -o "$work/loopback"
-    "$work/loopback" "$desktop" "$work/desktop"
+    "$work/loopback" "$desktop" "$work/desktop" "${signed_archives[0]}" "$work/collection.petpkg"
 fi

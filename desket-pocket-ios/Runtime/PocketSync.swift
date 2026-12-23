@@ -741,6 +741,7 @@ nonisolated final class SyncCoordinator: Sendable {
 
         // 1. Download missing packages from desktop (skip tombstoned ones) with HTTP Range resume
         var staged: [PackageLibrary.Preview] = []
+        var stagedArchives: [String: URL] = [:]
         do {
             for item in remoteItems {
                 try Task.checkCancellation()
@@ -863,7 +864,7 @@ nonisolated final class SyncCoordinator: Sendable {
                     throw PocketError("同步资源包摘要不匹配")
                 }
                 staged.append(preview)
-                try? fm.removeItem(at: partURL)
+                stagedArchives[preview.pack.id] = partURL
                 try? fm.removeItem(at: metaURL)
                 try? fm.removeItem(at: resumeURL)
                 _ = try? await request(route: "resources", body: [
@@ -872,7 +873,17 @@ nonisolated final class SyncCoordinator: Sendable {
             }
             if !staged.isEmpty {
                 try library.validateDependencies(staged: staged.map(\.pack))
-                for item in staged { _ = try library.install(item) }
+                let needsReview = staged.contains { $0.trust.status != .verified }
+                for item in staged.sorted(by: { $0.pack.packageType < $1.pack.packageType }) {
+                    guard let archive = stagedArchives[item.pack.id] else { throw packageError("待确认资源包缺失") }
+                    if needsReview {
+                        try library.queueReview(item, archive: archive)
+                        item.discard()
+                    } else {
+                        _ = try library.install(item)
+                    }
+                    try? fm.removeItem(at: archive)
+                }
             }
         } catch {
             for item in staged { item.discard() }
@@ -966,7 +977,7 @@ nonisolated final class SyncCoordinator: Sendable {
             uploadedCount = Int(committed.number("added"))
         }
 
-        if uploadedCount == 0 && !remoteRevision.isEmpty {
+        if uploadedCount == 0 && staged.isEmpty && !remoteRevision.isEmpty {
             let refreshed = try library.installed().filter {
                 ($0.isCollection && sortedCats.contains("collections"))
                     || (!$0.isCollection && sortedCats.contains("characters"))

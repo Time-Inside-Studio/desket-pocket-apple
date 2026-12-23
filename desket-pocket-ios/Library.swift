@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Library: View {
     @Environment(Pocket.self) private var app
@@ -6,6 +7,8 @@ struct Library: View {
     @State private var removing: ResourcePack?
     @State private var query = ""
     @State private var kind = 0
+    @State private var choosingKey = false
+    @State private var revoking: PublisherKey?
 
     private var matches: [ResourcePack] {
         (resources ? app.packages : app.characters).filter { item in
@@ -39,6 +42,33 @@ struct Library: View {
 
     var body: some View {
         List {
+            if resources {
+                if !app.pendingPackages.isEmpty {
+                    Section("待确认的同步资源包") {
+                        ForEach(app.pendingPackages, id: \.self) { id in
+                            HStack {
+                                Button { app.importPending(id) } label: {
+                                    Text("查看 \(String(id.prefix(12)))…")
+                                }
+                                Spacer()
+                                Button("移除", role: .destructive) { app.ignorePending(id) }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+                Section("发布者与授权") {
+                    Button("导入发布者公钥", systemImage: "key") { choosingKey = true }
+                    ForEach(app.publishers) { key in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(key.publisherID).font(.headline)
+                            Text(key.keyID).font(.caption).foregroundStyle(.secondary)
+                            Text(key.fingerprint).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                            Button("撤销信任", role: .destructive) { revoking = key }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
             if resources && !app.packages.isEmpty {
                 Section {
                     Picker("资源类型", selection: $kind) {
@@ -111,6 +141,20 @@ struct Library: View {
             }
         }
         .disabled(app.busy)
+        .fileImporter(isPresented: $choosingKey, allowedContentTypes: [.json, .data]) { result in
+            switch result {
+            case .success(let url): app.importPublisher(url)
+            case .failure(let error): app.failure = error.localizedDescription
+            }
+        }
+        .sheet(item: Binding(get: { app.publisherPreview }, set: { app.publisherPreview = $0 })) { key in
+            PublisherReview(key: key).environment(app)
+        }
+        .confirmationDialog("撤销发布者信任？", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }), presenting: revoking) { key in
+            Button("撤销信任", role: .destructive) { app.revokePublisher(key); revoking = nil }
+        } message: { _ in
+            Text("撤销后，本机会拦截使用此密钥的资源包。当前陪伴将先停止")
+        }
         .confirmationDialog(
             "卸载资源包？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
@@ -165,6 +209,7 @@ struct Library: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                    if let status = app.signatures[pack.id] { SignatureBadge(status: status) }
                 }
             }
             Spacer()

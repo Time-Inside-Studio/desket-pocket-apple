@@ -14,6 +14,7 @@ nonisolated struct ResourcePack: Identifiable {
     let outer: JSON
     let manifest: JSON
     let base: URL
+    private let publisherSource: PublisherSource
     var isCollection: Bool { outer.string("packageType") == "collection" }
     var packageType: String { outer.string("packageType") }
     var packageID: String { outer.string("packageId") }
@@ -99,8 +100,9 @@ nonisolated struct ResourcePack: Identifiable {
         return try? resource(file)
     }
 
-    init(_ folder: URL, key: String? = nil) throws {
+    init(_ folder: URL, key: String? = nil, publisherSource: PublisherSource = PublisherSource()) throws {
         self.folder = folder
+        self.publisherSource = publisherSource
         id = key ?? folder.lastPathComponent
         outer = try Self.document(folder.appendingPathComponent("manifest.json"))
         let path = try PackageArchive.path(outer.string("contentManifest"))
@@ -124,6 +126,7 @@ nonisolated struct ResourcePack: Identifiable {
     }
 
     func documents(checkImages: Bool = false) throws -> JSON {
+        try checkInstalledTrust()
         var pack: JSON = ["manifest": manifest]
         let entries = manifest.object("entrypoints")
         let common = ["appearance", "profile", "persona", "behavior", "interactionRules", "appearanceRules"]
@@ -161,6 +164,7 @@ nonisolated struct ResourcePack: Identifiable {
     }
 
     func collection(enabled: Bool, spoilers: Bool) throws -> JSON {
+        try checkInstalledTrust()
         let entries = manifest.object("entrypoints")
         let members = manifest.rows("members").map { $0.string("characterId") }
         guard isCollection, manifest.string("format") == "desket-collection-package", manifest.number("version") == 1,
@@ -212,23 +216,89 @@ nonisolated struct ResourcePack: Identifiable {
         }
         return result
     }
+
+    private func checkInstalledTrust() throws {
+        // Staged packages are checked by PackageLibrary before they can be installed.
+        guard folder.lastPathComponent.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              FileManager.default.fileExists(atPath: folder.appendingPathComponent("signature.json").path) else { return }
+        guard try PackagePublishers(root: folder.deletingLastPathComponent(), source: publisherSource).inspect(folder).status == .verified else {
+            throw packageError("请在资源包中核对发布者公钥并重新导入")
+        }
+    }
 }
 
 nonisolated struct PackageLibrary {
     let root: URL
+    var publisherSource = PublisherSource()
     private let files = FileManager.default
+    private static let installLock = NSRecursiveLock()
     struct Preview: Identifiable {
         let pack: ResourcePack
         let count: Int
-        var id: String { pack.id }
+        let trust: PackageTrust
+        let token: String
+        var id: String { token }
         func discard() { try? FileManager.default.removeItem(at: pack.folder) }
+    }
+
+    private func publishers() throws -> PackagePublishers { try PackagePublishers(root: root, source: publisherSource) }
+
+    func trustedPublishers() throws -> [PublisherKey] { try publishers().active() }
+    func signatureStatus(_ pack: ResourcePack) -> SignatureStatus {
+        (try? publishers().inspect(pack.folder).status) ?? .invalid
+    }
+    func trustPublisher(_ key: PublisherKey) throws {
+        Self.installLock.lock(); defer { Self.installLock.unlock() }
+        var store = try publishers(); try store.trust(key)
+    }
+    func revokePublisher(_ keyID: String) throws {
+        Self.installLock.lock(); defer { Self.installLock.unlock() }
+        var store = try publishers(); try store.revoke(keyID)
+    }
+    func supplyKey(_ preview: Preview, key: PublisherKey) throws -> Preview {
+        guard preview.trust.status == .missingKey else { throw packageError("请重新预览资源包") }
+        let trust = try publishers().inspect(preview.pack.folder, supplied: key)
+        return Preview(pack: preview.pack, count: preview.count, trust: trust, token: UUID().uuidString)
+    }
+    func pendingFile(_ id: String) throws -> URL {
+        guard id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { throw packageError("待确认资源包标识无效") }
+        return root.appendingPathComponent(".pending-" + id + ".petpkg")
+    }
+    func pendingKeys() throws -> [String] {
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        return try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
+            .filter { $0.lastPathComponent.range(of: "^[.]pending-[a-f0-9]{64}[.]petpkg$", options: .regularExpression) != nil }
+            .sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+                < ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+            .map { String($0.lastPathComponent.dropFirst(".pending-".count).dropLast(".petpkg".count)) }
+    }
+    func queueReview(_ preview: Preview, archive: URL) throws {
+        Self.installLock.lock(); defer { Self.installLock.unlock() }
+        let target = try pendingFile(preview.pack.id)
+        if files.fileExists(atPath: target.path) { return }
+        let keys = try pendingKeys()
+        let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let queuedSize = try keys.reduce(0) { total, id in
+            total + (try pendingFile(id).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        }
+        guard keys.count < 64, size > 0, queuedSize + size <= 512 * 1024 * 1024 else {
+            throw packageError("请先处理资源包中的待确认项目")
+        }
+        let temporary = root.appendingPathComponent(".pending-stage-" + UUID().uuidString)
+        defer { try? files.removeItem(at: temporary) }
+        try files.copyItem(at: archive, to: temporary)
+        try files.moveItem(at: temporary, to: target)
+    }
+    func ignorePending(_ id: String) throws {
+        Self.installLock.lock(); defer { Self.installLock.unlock() }
+        try files.removeItem(at: pendingFile(id))
     }
 
     func installed() throws -> [ResourcePack] {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         return try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
             .filter { $0.lastPathComponent.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil }
-            .map { try ResourcePack($0) }.sorted {
+            .map { try ResourcePack($0, publisherSource: publisherSource) }.sorted {
                 $0.name == $1.name
                     ? $0.version.localizedStandardCompare($1.version) == .orderedDescending : $0.name < $1.name
             }
@@ -241,7 +311,8 @@ nonisolated struct PackageLibrary {
             let paths = try PackageArchive(url).extract(to: stage)
             let metadata = try Data(contentsOf: stage.appendingPathComponent("manifest.json"))
             let index = try Data(contentsOf: stage.appendingPathComponent("files.json"))
-            let pack = try ResourcePack(stage, key: (metadata + index).digest)
+            guard try strictPackageJSON(metadata) is JSON else { throw packageError("资源包清单格式无效") }
+            let pack = try ResourcePack(stage, key: (metadata + index).digest, publisherSource: publisherSource)
             let outer = pack.outer
             let type = outer.string("packageType")
             func valid(_ id: String, group: Bool = false) -> Bool {
@@ -256,13 +327,15 @@ nonisolated struct PackageLibrary {
                     $0.range(of: "^[0-9A-Za-z.+-]{1,80}$", options: .regularExpression) != nil
                 }),
                 let dependencies = outer["dependencies"] as? [JSON],
+                dependencies.count <= 64,
                 dependencies.allSatisfy({
                     $0.flag("optional") || (pack.isCollection && $0.string("packageType") == "character")
                 })
             else { throw PocketError("请选择受支持的 v4 角色包或集合包") }
-            guard outer.object("fileIndex").string("path") == "files.json",
+            guard Set(outer.object("fileIndex").keys) == Set(["path", "sha256"]),
+                outer.object("fileIndex").string("path") == "files.json",
                 index.digest == outer.object("fileIndex").string("sha256"),
-                let rows = try JSONSerialization.jsonObject(with: index) as? [JSON]
+                let rows = try strictPackageJSON(index) as? [JSON], (1...10_000).contains(rows.count)
             else { throw PocketError("文件索引校验失败") }
             var remaining = paths.filter { $0.hasPrefix("payload/") }
             for row in rows {
@@ -270,7 +343,8 @@ nonisolated struct PackageLibrary {
                 let path = try PackageArchive.path(row.string("path"))
                 guard remaining.remove(path) != nil else { throw PocketError("索引路径重复或文件缺失") }
                 let data = try Data(contentsOf: stage.appendingPathComponent(path), options: .mappedIfSafe)
-                guard row["bytes"] as? Int == data.count, row.string("sha256") == data.digest else {
+                guard Set(row.keys) == Set(["path", "bytes", "sha256"]),
+                      strictPackageInteger(row["bytes"]) == Int64(data.count), row.string("sha256") == data.digest else {
                     throw PocketError("文件摘要不匹配：" + path)
                 }
             }
@@ -280,25 +354,55 @@ nonisolated struct PackageLibrary {
             } else {
                 _ = try pack.documents(checkImages: true)
             }
-            return Preview(pack: pack, count: rows.count)
+            let trust = try publishers().inspect(stage)
+            return Preview(pack: pack, count: rows.count, trust: trust, token: UUID().uuidString)
         } catch {
             try? files.removeItem(at: stage)
             throw error
         }
     }
 
-    func install(_ preview: Preview) throws -> ResourcePack {
+    func install(_ preview: Preview, approval: String? = nil) throws -> ResourcePack {
+        Self.installLock.lock(); defer { Self.installLock.unlock() }
         let pack = preview.pack
-        if let previous = try installed().first(where: { $0.installation == pack.installation }) {
+        guard pack.folder.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
+              pack.folder.lastPathComponent.hasPrefix(".preview-") else { throw packageError("请重新预览资源包") }
+        var store = try publishers()
+        let trust = try store.inspect(pack.folder, supplied: preview.trust.key)
+        guard trust == preview.trust, trust.status != .missingKey else { throw packageError("签名状态已变化，请重新预览") }
+        guard trust.status == .verified || approval == preview.token else { throw packageError("请再次确认信任和安装风险") }
+        let manifest = try Data(contentsOf: pack.folder.appendingPathComponent("manifest.json"))
+        let index = try Data(contentsOf: pack.folder.appendingPathComponent("files.json"))
+        guard (manifest + index).digest == pack.id, let rows = try strictPackageJSON(index) as? [JSON] else { throw packageError("预览内容已变化") }
+        for row in rows {
+            let path = try PackageArchive.path(row.string("path"))
+            let data = try Data(contentsOf: pack.folder.appendingPathComponent(path), options: .mappedIfSafe)
+            guard strictPackageInteger(row["bytes"]) == Int64(data.count), data.digest == row.string("sha256") else { throw packageError("资源包内容已变化") }
+        }
+        let existing = try installed()
+        for previous in existing where previous.packageType == pack.packageType && previous.packageID == pack.packageID {
+            guard previous.outer.string("publisherId") == pack.outer.string("publisherId") else { throw packageError("已安装包的发布者不同") }
+        }
+        if let previous = existing.first(where: { $0.installation == pack.installation }) {
             guard previous.id == pack.id else { throw PocketError("同版本已安装且内容有差异，请核对版本") }
+            if trust.status == .signed, let key = trust.key { try store.trust(key) }
+            try? files.removeItem(at: pendingFile(pack.id))
             preview.discard()
             clearRemoved(type: pack.packageType, packageID: pack.packageID, version: pack.version)
             return previous
         }
+        try validateDependencies(staged: [pack])
         let target = root.appendingPathComponent(pack.id)
         try files.moveItem(at: pack.folder, to: target)
+        do {
+            if trust.status == .signed, let key = trust.key { try store.trust(key) }
+        } catch {
+            try files.moveItem(at: target, to: pack.folder)
+            throw error
+        }
+        try? files.removeItem(at: pendingFile(pack.id))
         clearRemoved(type: pack.packageType, packageID: pack.packageID, version: pack.version)
-        return try ResourcePack(target)
+        return try ResourcePack(target, publisherSource: publisherSource)
     }
 
     private func tombstoneURL(type: String, packageID: String, version: String) -> URL {

@@ -47,6 +47,12 @@ struct SyncPage: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            if !app.pendingPackages.isEmpty {
+                Section("待确认的同步资源包") {
+                    Text("收到的资源包需要核对来源后才能安装")
+                    Button("前往资源包审核") { app.open(.resources) }
+                }
+            }
             if !receiver.preview.isEmpty {
                 Section("收到确认请求") {
                     Text(receiver.preview)

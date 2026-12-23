@@ -473,7 +473,7 @@ import Security
                 guard connections[key] != nil else { return }
                 do {
                     let response = try await packages.request(body, allowed: allowed)
-                    if response.number("added") > 0 { app.reloadPackagesFromDisk(); relay() }
+                    if response.number("added") > 0 || response.number("pending") > 0 { app.reloadPackagesFromDisk(); relay() }
                     send(connection, response)
                 } catch { send(connection, ["error": error.localizedDescription]) }
             }

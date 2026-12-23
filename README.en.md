@@ -18,7 +18,7 @@ Native Apple client for Desket Pocket (SwiftUI + JavaScriptCore), currently targ
 
 Prepare a v4 character package (`.petpkg`) stored in the system **Files** app. To build and run from source, see [Development](#development).
 
-1. **Import a package**. On the home screen, tap import from Files, pick a `.petpkg` archive, verify the preview details, and install it.
+1. **Import a package**. On the home screen, tap import from Files, pick a `.petpkg` archive, and review its source, version, and signature before installing. When trusting a publisher for the first time, verify the public key fingerprint through an independent channel.
 2. **Launch a character**. Open the character library, select an installed character, and launch it. Tap the character artwork to trigger built-in lines, and use the top-right companion menu for wardrobe, backgrounds, and daily interactions.
 3. **Configure online chat (optional)**. Open **Manage → Connections & Models**, enter an HTTPS API endpoint and API key, and save. Enable online text chat, fetch or enter a model name, save, and run the model test before chatting.
 

@@ -70,6 +70,11 @@ enum Page: String, Hashable, CaseIterable {
     var homePortraitVisible = true
     var importing = false
     var preview: PackageLibrary.Preview?
+    var publisherPreview: PublisherKey?
+    var publishers: [PublisherKey] = []
+    var pendingPackages: [String] = []
+    var signatures: [String: SignatureStatus] = [:]
+    private var trustRefreshVersion = 0
     var failure: String?
     var packages: [ResourcePack] = []
     var current: ResourcePack?
@@ -225,6 +230,7 @@ enum Page: String, Hashable, CaseIterable {
                 return LoadedStartup(packages: installed, active: active)
             }.value
             packages = loaded.packages
+            refreshPackageTrust()
             if let pack = loaded.active {
                 await startAsync(pack, show: false)
             }
@@ -255,6 +261,7 @@ enum Page: String, Hashable, CaseIterable {
     func reloadPackagesFromDisk() {
         do {
             packages = try packageLibrary.installed()
+            refreshPackageTrust()
             reloadCollection()
         } catch {
             failure = error.localizedDescription
@@ -354,6 +361,7 @@ enum Page: String, Hashable, CaseIterable {
 
     func importPackage(_ url: URL) {
         guard !busy else { return }
+        failure = nil
         busy = true
         let library = packageLibrary
         Task {
@@ -374,26 +382,116 @@ enum Page: String, Hashable, CaseIterable {
         }
     }
 
-    func install(_ item: PackageLibrary.Preview) {
-        defer {
-            item.discard()
-            preview = nil
-        }
-        do {
-            let pack = try packageLibrary.install(item)
-            packages = try packageLibrary.installed()
-            if receiver.active { receiver.changed() }
-            sync.scheduleMutationSync(immediate: true, app: self)
-            if pack.isCollection {
-                reloadCollection()
-                open(.manage)
-                open(.resources)
-            } else {
-                open(.characters)
+    func refreshPackageTrust() {
+        trustRefreshVersion += 1
+        let version = trustRefreshVersion
+        let library = packageLibrary
+        let snapshot = packages
+        Task {
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    (try library.trustedPublishers(), try library.pendingKeys(),
+                     Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, library.signatureStatus($0)) }))
+                }.value
+                guard version == trustRefreshVersion else { return }
+                (publishers, pendingPackages, signatures) = result
+            } catch {
+                guard version == trustRefreshVersion else { return }
+                failure = error.localizedDescription
             }
-        } catch {
-            failure = error.localizedDescription
-            recordIssue("package.install", error: error)
+        }
+    }
+
+    func importPending(_ id: String) {
+        do { importPackage(try packageLibrary.pendingFile(id)) }
+        catch { failure = error.localizedDescription }
+    }
+
+    func ignorePending(_ id: String) {
+        do { try packageLibrary.ignorePending(id); refreshPackageTrust() }
+        catch { failure = error.localizedDescription }
+    }
+
+    func importPublisher(_ url: URL, previewToken: String? = nil) {
+        guard !busy else { return }
+        failure = nil
+        busy = true
+        let library = packageLibrary
+        let item = preview
+        Task {
+            defer { busy = false; syncActivity() }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { () throws -> (PublisherKey, PackageLibrary.Preview?) in
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let bytes = try handle.read(upToCount: 16_385) ?? Data()
+                    guard bytes.count < 16_385 else { throw packageError("公钥文件过大") }
+                    let key = try PublisherKey(bytes)
+                    if let previewToken {
+                        guard let item, item.token == previewToken else { throw packageError("请重新预览资源包") }
+                        return (key, try library.supplyKey(item, key: key))
+                    }
+                    return (key, nil)
+                }.value
+                let (key, updated) = result
+                if let previewToken {
+                    guard preview?.token == previewToken else { return }
+                    preview = updated
+                } else { publisherPreview = key }
+            } catch { failure = error.localizedDescription }
+        }
+    }
+
+    func trustPublisher(_ key: PublisherKey) {
+        do {
+            guard publisherPreview == key else { throw packageError("请重新核对公钥") }
+            try packageLibrary.trustPublisher(key)
+            publisherPreview = nil
+            refreshPackageTrust()
+        } catch { failure = error.localizedDescription }
+    }
+
+    func revokePublisher(_ key: PublisherKey) {
+        guard !busy else { return }
+        if current != nil && !stop() { return }
+        do {
+            try packageLibrary.revokePublisher(key.keyID)
+            clearInspection()
+            refreshPackageTrust()
+            reloadCollection()
+        } catch { failure = error.localizedDescription }
+    }
+
+    func install(_ item: PackageLibrary.Preview, confirmed: Bool = false) {
+        guard !busy, preview?.token == item.token else { return }
+        failure = nil
+        busy = true
+        let library = packageLibrary
+        Task {
+            defer { busy = false; syncActivity() }
+            do {
+                let pack = try await Task.detached(priority: .userInitiated) {
+                    try library.install(item, approval: confirmed ? item.token : nil)
+                }.value
+                guard preview?.token == item.token else { return }
+                preview = nil
+                packages = try library.installed()
+                refreshPackageTrust()
+                if receiver.active { receiver.changed() }
+                sync.scheduleMutationSync(immediate: true, app: self)
+                if pack.isCollection {
+                    reloadCollection()
+                    open(.manage)
+                    open(.resources)
+                } else {
+                    open(.characters)
+                }
+            } catch {
+                failure = error.localizedDescription
+                recordIssue("package.install", error: error)
+            }
         }
     }
 

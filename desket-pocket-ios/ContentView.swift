@@ -89,31 +89,7 @@ struct ContentView: View {
             }
         }
         .sheet(item: $app.preview) { item in
-            NavigationStack {
-                Form {
-                    Section("请核对来源与版本") {
-                        LabeledContent("名称", value: item.pack.name)
-                        LabeledContent("类型", value: item.pack.isCollection ? "集合包" : "角色包")
-                        LabeledContent("版本", value: item.pack.version)
-                        LabeledContent("发布者声明", value: item.pack.outer.string("publisherId"))
-                        LabeledContent("内容文件", value: String(item.count))
-                    }
-                    Section {
-                        Label("文件摘要与索引校验通过", systemImage: "checkmark.shield.fill")
-                            .foregroundStyle(.green)
-                    } footer: {
-                        Text("发布者身份未经验证，请仅安装可信来源的资源包。")
-                    }
-                }.navigationTitle("安装资源包").compactTitle().toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("安装") { app.install(item) } }
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") {
-                            item.discard()
-                            app.preview = nil
-                        }
-                    }
-                }
-            }.presentationDetents([.medium, .large]).interactiveDismissDisabled()
+            PackageReview(item: item).environment(app).presentationDetents([.medium, .large])
         }
         .alert(
             "Desket Pocket", isPresented: Binding(get: { app.failure != nil }, set: { if !$0 { app.failure = nil } })
