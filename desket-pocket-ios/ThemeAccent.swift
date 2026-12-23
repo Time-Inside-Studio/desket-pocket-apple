@@ -73,7 +73,7 @@ enum ThemeAccentStore {
         switch settings.mode {
         case .custom: return "自定义"
         case .preset:
-            return themeAccentPresets.first { $0.id == settings.presetId }?.label ?? "Desket 靛蓝"
+            return themeAccentPresets.first { $0.id == settings.presetId }?.label ?? "暖碳石墨"
         }
     }
 }
@@ -181,8 +181,6 @@ struct ThemeAccentSettingsSection: View {
             .padding(.vertical, 4)
         } header: {
             Text("主题色")
-        } footer: {
-            Text("可选择内置配色或自定义深浅色")
         }
         .onAppear { syncDrafts() }
         .onChange(of: resolvedPair) { _, _ in syncDrafts() }

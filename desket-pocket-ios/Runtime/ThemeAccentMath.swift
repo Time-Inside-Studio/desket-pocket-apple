@@ -1,7 +1,7 @@
 import Foundation
 
-public nonisolated let defaultThemeAccentLightHex = "#4849CD"
-public nonisolated let defaultThemeAccentDarkHex = "#A6ACFF"
+public nonisolated let defaultThemeAccentLightHex = "#3B322C"
+public nonisolated let defaultThemeAccentDarkHex = "#DDD2C4"
 
 public nonisolated enum ThemeAccentMode: String, Codable, CaseIterable, Sendable {
     case preset
@@ -65,7 +65,9 @@ public nonisolated struct ThemeAccentSettings: Equatable, Codable, Sendable {
 }
 
 public nonisolated let themeAccentPresets: [ThemeAccentPreset] = [
-    ThemeAccentPreset(id: "default", label: "Desket 靛蓝", source: "Desket 默认", lightHex: "#4849CD", darkHex: "#A6ACFF"),
+    ThemeAccentPreset(id: "default", label: "暖碳石墨", source: "Desket", lightHex: "#3B322C", darkHex: "#DDD2C4"),
+    ThemeAccentPreset(id: "desket-caramel", label: "暖棕", source: "Desket", lightHex: "#9B5722", darkHex: "#E4A972"),
+    ThemeAccentPreset(id: "desket-indigo", label: "靛蓝", source: "Desket", lightHex: "#4849CD", darkHex: "#A6ACFF"),
     ThemeAccentPreset(id: "tailwind-blue", label: "晴空蓝", source: "Tailwind Blue", lightHex: "#2563EB", darkHex: "#60A5FA"),
     ThemeAccentPreset(id: "tailwind-sky", label: "天青", source: "Tailwind Sky", lightHex: "#0369A1", darkHex: "#38BDF8"),
     ThemeAccentPreset(id: "tailwind-teal", label: "青碧", source: "Tailwind Teal", lightHex: "#0F766E", darkHex: "#2DD4BF"),
@@ -117,7 +119,7 @@ public nonisolated enum ThemeAccentColorMath {
 
     public static func parseRGB(_ hex: String) -> RGB {
         let clean = normalizeHex(hex) ?? defaultThemeAccentLightHex
-        let value = UInt32(clean.dropFirst(), radix: 16) ?? 0x4849CD
+        let value = UInt32(clean.dropFirst(), radix: 16) ?? 0x3B322C
         return RGB(
             r: Double((value >> 16) & 0xFF) / 255.0,
             g: Double((value >> 8) & 0xFF) / 255.0,

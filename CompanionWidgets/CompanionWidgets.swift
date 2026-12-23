@@ -312,8 +312,8 @@ private struct StatusWidget: Widget {
 }
 
 private func liveAccentColor(_ hex: String?) -> Color {
-    // Default follows the App's AccentColor dark appearance (#A6ACFF).
-    let defaultAccent = Color(red: 0.650, green: 0.675, blue: 1.000)
+    // Default follows the App's AccentColor dark appearance (#DDD2C4).
+    let defaultAccent = Color(red: 0.867, green: 0.824, blue: 0.769)
     guard let hex else { return defaultAccent }
     let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
     guard trimmed.hasPrefix("#"), trimmed.count == 7,

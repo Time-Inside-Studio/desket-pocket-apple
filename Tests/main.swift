@@ -773,7 +773,7 @@ print("PASS · Keyframe tracks, UsageJournal redaction/stats, proactive care and
 // ThemeAccentMath verification
 do {
     let defaultPair = ThemeAccentColorMath.resolvePair(for: ThemeAccentSettings())
-    precondition(defaultPair.lightHex == "#4849CD" && defaultPair.darkHex == "#A6ACFF")
+    precondition(defaultPair.lightHex == "#3B322C" && defaultPair.darkHex == "#DDD2C4")
     for preset in themeAccentPresets {
         let lightContrast = ThemeAccentColorMath.contrastRatio(
             ThemeAccentColorMath.parseRGB(preset.lightHex),
