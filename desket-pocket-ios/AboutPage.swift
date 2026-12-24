@@ -411,6 +411,18 @@ struct AboutPage: View {
                     .monospacedDigit()
             }
 
+            Section("开源协议") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("MITNC（MIT 非商业协议）")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("本项目采用 MITNC 协议，仅限个人学习、研究及非商业用途，未经授权禁止商用。参考、引用或修改本项目时，须明确提及 Desket 与 Time Inside Studio 并附原仓库链接")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+
             Section("仓库地址") {
                 ForEach(AboutCredits.repositories) { repo in
                     Link(destination: repo.url) {
