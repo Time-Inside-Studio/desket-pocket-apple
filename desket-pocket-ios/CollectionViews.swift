@@ -51,65 +51,94 @@ struct SceneBackground: View {
 
 // MARK: - Collection Hero Banner (Theme Background + Layered Members)
 
+private enum SceneHitMask {
+    static let width = 240
+    static let height = 135
+    static let byteCount = 4050
+
+    static func hit(layers: [(member: ResourcePack, image: CGImage, mask: Data?)], x: Double, y: Double) -> ResourcePack? {
+        guard x >= 0, y >= 0, x < 1, y < 1 else { return nil }
+        let index = Int(floor(y * Double(height))) * width + Int(floor(x * Double(width)))
+        let byteIdx = index >> 3
+        let bit = UInt8(1 << (index & 7))
+        for layer in layers.reversed() {
+            if let mask = layer.mask, mask.count == byteCount, byteIdx < mask.count {
+                if (mask[byteIdx] & bit) != 0 {
+                    return layer.member
+                }
+            }
+        }
+        return nil
+    }
+}
+
 struct CollectionHeroBanner: View {
     let group: ResourcePack
     let members: [ResourcePack]
+    var onLaunch: ((ResourcePack) -> Void)? = nil
     @Environment(\.themeAccent) private var themeAccent
     @Environment(\.themeAccentForeground) private var themeAccentForeground
     @State private var background: CGImage?
-    @State private var overlays: [CGImage] = []
+    @State private var overlays: [(member: ResourcePack, image: CGImage, mask: Data?)] = []
 
     var body: some View {
         let palette = ConversationPalette.from(collection: group)
-        ZStack(alignment: .bottomLeading) {
-            if let background {
-                Image(decorative: background, scale: 1)
-                    .resizable()
-                    .scaledToFill()
-            } else {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                if let background {
+                    Image(decorative: background, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    LinearGradient(
+                        colors: [
+                            (palette?.accent?.color ?? themeAccent).opacity(0.28),
+                            (palette?.background?.color ?? .teal).opacity(0.18),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+
+                ForEach(overlays.indices, id: \.self) { idx in
+                    Image(decorative: overlays[idx].image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
                 LinearGradient(
-                    colors: [
-                        (palette?.accent?.color ?? themeAccent).opacity(0.28),
-                        (palette?.background?.color ?? .teal).opacity(0.18),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    colors: [.clear, .black.opacity(0.55)],
+                    startPoint: .center,
+                    endPoint: .bottom
                 )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.name)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                }
+                .padding(14)
             }
-
-            ForEach(overlays.indices, id: \.self) { idx in
-                Image(decorative: overlays[idx], scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.55)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(group.name)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                let desc = group.manifest.string("description")
-                if !desc.isEmpty {
-                    Text(desc)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.86))
-                        .lineLimit(2)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .onTapGesture { location in
+                guard let onLaunch, geo.size.width > 0, geo.size.height > 0 else { return }
+                let x = location.x / geo.size.width
+                let y = location.y / geo.size.height
+                if let target = SceneHitMask.hit(layers: overlays, x: x, y: y) {
+                    onLaunch(target)
                 }
             }
-            .padding(14)
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(onLaunch != nil ? "轻点图上人物可启动对应角色" : "")
         .task(id: group.id + String(members.count)) {
             let groupCopy = group
             let membersCopy = members
-            let loaded = await Task.detached(priority: .utility) { () -> (CGImage?, [CGImage]) in
+            let loaded = await Task.detached(priority: .utility) { () -> (CGImage?, [(member: ResourcePack, image: CGImage, mask: Data?)]) in
                 let bgURL = (try? groupCopy.backgrounds())?.first?.url
                 let bgImg = bgURL.flatMap { Textures.decode($0, maxSize: 1024) }
 
@@ -120,15 +149,15 @@ struct CollectionHeroBanner: View {
                     let ib = order.firstIndex(of: b.identity) ?? Int.max
                     return ia == ib ? a.name < b.name : ia < ib
                 }
-                var imgs: [CGImage] = []
+                var items: [(member: ResourcePack, image: CGImage, mask: Data?)] = []
                 for m in sorted.prefix(12) {
-                    if let layerURL = m.collectionLayerURL(for: groupCopy),
-                        let img = Textures.decode(layerURL, maxSize: 720)
+                    if let data = m.collectionLayerData(for: groupCopy),
+                        let img = Textures.decode(data.url, maxSize: 720)
                     {
-                        imgs.append(img)
+                        items.append((member: m, image: img, mask: data.mask))
                     }
                 }
-                return (bgImg, imgs)
+                return (bgImg, items)
             }.value
             if !Task.isCancelled {
                 background = loaded.0

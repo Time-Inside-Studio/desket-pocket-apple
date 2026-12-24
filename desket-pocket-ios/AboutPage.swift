@@ -67,19 +67,19 @@ private enum AboutCredits {
         ),
         AboutRepository(
             id: "pc",
-            label: "Desket PC",
+            label: "Desket (for Windows / macOS)",
             display: "Time-Inside-Studio/desket",
             url: URL(string: "https://github.com/Time-Inside-Studio/desket")!
         ),
         AboutRepository(
             id: "pocket-android",
-            label: "Desket Pocket (Android)",
+            label: "Desket Pocket (for Android)",
             display: "Time-Inside-Studio/desket-pocket-android",
             url: URL(string: "https://github.com/Time-Inside-Studio/desket-pocket-android")!
         ),
         AboutRepository(
             id: "pocket-apple",
-            label: "Desket Pocket (Apple)",
+            label: "Desket Pocket (for iOS / iPadOS)",
             display: "Time-Inside-Studio/desket-pocket-apple",
             url: URL(string: "https://github.com/Time-Inside-Studio/desket-pocket-apple")!
         ),

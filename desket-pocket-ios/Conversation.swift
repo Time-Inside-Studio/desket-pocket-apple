@@ -503,57 +503,178 @@ struct Conversation: View {
         if let sessions { sessions() } else { app.open(.sessions) }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button(action: manage) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "bubble.left.and.text.bubble.right")
-                            .font(.subheadline)
-                            .foregroundStyle(.tint)
-                        Text(app.view.object("session").string("title"))
-                            .lineLimit(1)
-                            .font(.headline)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
+    private var headerTitle: String {
+        let name = app.current?.name ?? app.view.string("name")
+        return name.isEmpty ? "对话" : name
+    }
+
+    private var headerSubtitle: String {
+        if app.busy && !app.sending.isEmpty { return "正在输入…" }
+        let title = app.view.object("session").string("title")
+        if !title.isEmpty { return title }
+        if !app.service.enabled { return "本地对话" }
+        return app.current != nil ? "陪伴中" : ""
+    }
+
+    private var headerAvatar: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let url = app.current?.avatar, let img = Textures.decode(url, maxSize: 108) {
+                Image(decorative: img, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 34, height: 34)
+                    .clipShape(Circle())
+            } else {
+                Circle()
+                    .fill(Color.secondary.opacity(0.2))
+                    .frame(width: 34, height: 34)
+                    .overlay {
+                        Text(String(headerTitle.prefix(1)))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(app.busy)
-                .accessibilityHint("管理会话")
+            }
+            if app.current != nil {
+                Circle()
+                    .fill(app.service.enabled ? Color.green : Color.accentColor)
+                    .frame(width: 10, height: 10)
+                    .overlay(Circle().stroke(Color.pocketBackground, lineWidth: 1.5))
+            }
+        }
+    }
 
-                Spacer()
-
-                if !app.service.enabled {
-                    Text("本地对话")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.secondary.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.secondary)
-                }
-                if let close {
-                    Button(action: close) {
-                        Label("收起对话", systemImage: "xmark.circle.fill").labelStyle(.iconOnly).font(.title2)
+    var body: some View {
+        TranscriptView()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom) {
+                Composer(sessions: manage).padding(.horizontal, 12).padding(.bottom, 6).frame(maxWidth: 680)
+            }
+            .frame(maxWidth: 800)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 10) {
+                        headerAvatar
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(headerTitle)
+                                .font(.headline)
+                                .lineLimit(1)
+                            if !headerSubtitle.isEmpty {
+                                Text(headerSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(app.busy && !app.sending.isEmpty ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                    .lineLimit(1)
+                            }
+                        }
                     }
-                    .foregroundStyle(.secondary)
-                    .tooltipIcon("收起对话", systemImage: "xmark.circle.fill")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    HStack(spacing: 4) {
+                        Button(action: manage) {
+                            Label("管理会话", systemImage: "bubble.left.and.text.bubble.right")
+                                .labelStyle(.iconOnly)
+                        }
+                        .tooltipIcon("管理会话", systemImage: "bubble.left.and.text.bubble.right")
+                        .disabled(app.busy)
+
+                        if let close {
+                            Button(action: close) {
+                                Label("收起对话", systemImage: "xmark.circle.fill")
+                                    .labelStyle(.iconOnly)
+                                    .font(.title3)
+                            }
+                            .foregroundStyle(.secondary)
+                            .tooltipIcon("收起对话", systemImage: "xmark.circle.fill")
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, sessions == nil ? 0 : 10)
-
-            TranscriptView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .safeAreaInset(edge: .bottom) {
-            Composer(sessions: manage).padding(.horizontal, 12).padding(.bottom, 6).frame(maxWidth: 680)
-        }
-        .frame(maxWidth: 800)
-        .onAppear { app.refreshAutoSuggestionsIfNeeded() }
+            .onAppear { app.refreshAutoSuggestionsIfNeeded() }
     }
+}
+
+private struct TranscriptDebugItem: Identifiable {
+    let id: String
+    let formattedText: String
+    let rawJSON: String
+}
+
+private struct TranscriptDebugMetrics {
+    let durationMs: Double?
+    let inputTokens: Int?
+    let outputTokens: Int?
+
+    var hasAny: Bool {
+        durationMs != nil || inputTokens != nil || outputTokens != nil
+    }
+
+    static func parse(from row: JSON) -> TranscriptDebugMetrics {
+        let debug = row.object("debug")
+        let usage = row.object("usage").isEmpty ? debug.object("usage") : row.object("usage")
+        let meta = row.object("meta")
+
+        func pickDouble(_ values: [Any?]) -> Double? {
+            for v in values {
+                if let n = v as? NSNumber { return n.doubleValue }
+                if let s = v as? String, let d = Double(s) { return d }
+            }
+            return nil
+        }
+
+        func pickInt(_ values: [Any?]) -> Int? {
+            for v in values {
+                if let n = v as? NSNumber { return n.intValue }
+                if let s = v as? String, let i = Int(s) { return i }
+            }
+            return nil
+        }
+
+        let duration = pickDouble([
+            row["durationMs"], row["elapsedMs"], row["latencyMs"],
+            debug["durationMs"], meta["durationMs"],
+        ])
+        let inTok = pickInt([
+            row["inputTokens"], row["promptTokens"],
+            usage["promptTokens"], usage["inputTokens"], usage["prompt_tokens"],
+        ])
+        let outTok = pickInt([
+            row["outputTokens"], row["completionTokens"],
+            usage["completionTokens"], usage["outputTokens"], usage["completion_tokens"],
+        ])
+        return TranscriptDebugMetrics(durationMs: duration, inputTokens: inTok, outputTokens: outTok)
+    }
+
+    var durationLabel: String? {
+        guard let durationMs else { return nil }
+        if durationMs >= 1000 {
+            return String(format: "%.1fs", durationMs / 1000.0)
+        }
+        return "\(Int(durationMs))ms"
+    }
+}
+
+private func formatImDividerTime(_ ms: Double) -> String {
+    guard ms > 0 else { return "" }
+    let date = Date(timeIntervalSince1970: ms / 1000.0)
+    let cal = Calendar.current
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "zh_CN")
+    if cal.isDateInToday(date) {
+        f.dateFormat = "HH:mm"
+    } else if cal.isDateInYesterday(date) {
+        f.dateFormat = "'昨天' HH:mm"
+    } else {
+        f.dateFormat = "M月d日 HH:mm"
+    }
+    return f.string(from: date)
+}
+
+private func prettyJSONString(_ row: JSON) -> String {
+    guard JSONSerialization.isValidJSONObject(row),
+          let data = try? JSONSerialization.data(withJSONObject: row, options: [.prettyPrinted, .sortedKeys]),
+          let text = String(data: data, encoding: .utf8) else {
+        return String(describing: row)
+    }
+    return text
 }
 
 private struct TranscriptView: View {
@@ -561,79 +682,206 @@ private struct TranscriptView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.themeAccent) private var themeAccent
     @AppStorage("useCollectionPalette") private var usePalette = true
+    @AppStorage("showChatDebugInfo") private var showChatDebugInfo = false
+    @State private var atBottom = true
+    @State private var debugItem: TranscriptDebugItem?
 
     var body: some View {
         let offset = Int(app.view.number("historyOffset"))
         let rows = app.view.rows(offset > 0 ? "historyPage" : "messages")
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    if offset + rows.count < Int(app.view.number("historyTotal")) {
-                        Button("查看更早消息", systemImage: "clock.arrow.circlepath") {
-                            app.command("session.history", ["offset": offset + rows.count])
-                        }
-                        .font(.caption)
-                        .buttonStyle(.bordered)
-                    }
-                    ForEach(rows.indices, id: \.self) { i in
-                        let row = rows[i]
-                        let isEvent = row.string("kind") == "event"
-                        message(row.string("text"), user: row.string("role") == "user", proactive: isEvent)
-                            .contextMenu {
-                                if row.string("role") == "user" && !app.service.memory.isEmpty {
-                                    Button("整理为记忆", systemImage: "brain.head.profile") {
-                                        app.command(
-                                            "memory.remember",
-                                            [
-                                                "sourceId": row.string("id"),
-                                                "sessionId": app.view.object("session").string("id"),
-                                            ])
-                                    }
-                                }
-                                Button("复制", systemImage: "doc.on.doc") {
-                                    #if os(iOS)
-                                        UIPasteboard.general.string = row.string("text")
-                                    #endif
-                                }
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        if offset + rows.count < Int(app.view.number("historyTotal")) {
+                            Button("查看更早消息", systemImage: "clock.arrow.circlepath") {
+                                app.command("session.history", ["offset": offset + rows.count])
                             }
-                    }
-                    if offset > 0 {
-                        Button("回到最新消息") { app.command("session.history", ["offset": 0]) }
                             .font(.caption)
                             .buttonStyle(.bordered)
-                    }
-                    if !app.sending.isEmpty { message(app.sending, user: true, proactive: false) }
-                    if !app.streaming.isEmpty {
-                        message(app.streaming, user: false, proactive: false)
-                    } else if app.busy && !app.sending.isEmpty {
-                        TypingIndicator()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if rows.isEmpty && app.sending.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "hand.wave")
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                            Text("和 \(app.view.string("name")) 聊聊吧")
-                                .font(.subheadline.weight(.medium))
-                            Text("拖动抽屉上沿调整高度，点 + 可添加附加动作")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 32)
+                        ForEach(rows.indices, id: \.self) { i in
+                            let row = rows[i]
+                            let isEvent = row.string("kind") == "event"
+                            let timeMs = row.number("time")
+                            let prevTimeMs = i > 0 ? rows[i - 1].number("time") : 0
+                            let showDivider = timeMs > 0 && (prevTimeMs <= 0 || timeMs - prevTimeMs >= 5 * 60 * 1000)
+                            let metrics = TranscriptDebugMetrics.parse(from: row)
+                            let isUser = row.string("role") == "user"
+
+                            VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+                                if showDivider {
+                                    Text(formatImDividerTime(timeMs))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 3)
+                                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                                        .frame(maxWidth: .infinity, alignment: .center)
+                                        .padding(.vertical, 4)
+                                }
+
+                                message(row.string("text"), user: isUser, proactive: isEvent)
+                                    .contextMenu {
+                                        if isUser && !app.service.memory.isEmpty {
+                                            Button("整理为记忆", systemImage: "brain.head.profile") {
+                                                app.command(
+                                                    "memory.remember",
+                                                    [
+                                                        "sourceId": row.string("id"),
+                                                        "sessionId": app.view.object("session").string("id"),
+                                                    ])
+                                            }
+                                        }
+                                        Button("复制", systemImage: "doc.on.doc") {
+                                            #if os(iOS)
+                                                UIPasteboard.general.string = row.string("text")
+                                            #endif
+                                        }
+                                        Button("显示调试信息", systemImage: "ladybug") {
+                                            debugItem = TranscriptDebugItem(
+                                                id: row.string("id"),
+                                                formattedText: row.string("text"),
+                                                rawJSON: prettyJSONString(row)
+                                            )
+                                        }
+                                    }
+
+                                if showChatDebugInfo && metrics.hasAny {
+                                    HStack(spacing: 8) {
+                                        if let durationLabel = metrics.durationLabel {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "clock")
+                                                Text(durationLabel)
+                                            }
+                                        }
+                                        if let inputTokens = metrics.inputTokens {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "arrow.up")
+                                                Text("\(inputTokens)")
+                                            }
+                                        }
+                                        if let outputTokens = metrics.outputTokens {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "arrow.down")
+                                                Text("\(outputTokens)")
+                                            }
+                                        }
+                                    }
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary.opacity(0.75))
+                                    .padding(.horizontal, 6)
+                                    .padding(isUser ? .leading : .trailing, 44)
+                                }
+                            }
+                        }
+                        if offset > 0 {
+                            Button("回到最新消息") { app.command("session.history", ["offset": 0]) }
+                                .font(.caption)
+                                .buttonStyle(.bordered)
+                        }
+                        if !app.sending.isEmpty { message(app.sending, user: true, proactive: false) }
+                        if !app.streaming.isEmpty {
+                            message(app.streaming, user: false, proactive: false)
+                        } else if app.busy && !app.sending.isEmpty {
+                            TypingIndicator()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if rows.isEmpty && app.sending.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "hand.wave")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                                Text("和 \(app.view.string("name")) 聊聊吧")
+                                    .font(.subheadline.weight(.medium))
+                                Text("发句话即可开始对话，点 + 可添加附加动作")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 32)
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                            .onAppear { atBottom = true }
+                            .onDisappear { atBottom = false }
                     }
-                    Color.clear.frame(height: 1).id("end")
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: app.view.rows("messages").last?.string("id")) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: app.streaming) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: app.busy) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: offset) { if offset == 0 { proxy.scrollTo("end", anchor: .bottom) } }
+
+                if !atBottom || offset > 0 {
+                    Button {
+                        if offset > 0 {
+                            app.command("session.history", ["offset": 0])
+                        }
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("end", anchor: .bottom)
+                        }
+                    } label: {
+                        Label("回到底部", systemImage: "arrow.down")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("回到底部")
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: app.view.rows("messages").last?.string("id")) { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: app.streaming) { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: app.busy) { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: offset) { if offset == 0 { proxy.scrollTo("end", anchor: .bottom) } }
+            .sheet(item: $debugItem) { item in
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("格式化内容")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(item.formattedText)
+                                    .font(.body)
+                                    .textSelection(.enabled)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("原始数据与模型返回")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(item.rawJSON)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .navigationTitle("消息调试信息")
+                    .compactTitle()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { debugItem = nil }
+                        }
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("复制原始") {
+                                #if os(iOS)
+                                    UIPasteboard.general.string = item.rawJSON
+                                #endif
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

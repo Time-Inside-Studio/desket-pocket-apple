@@ -13,7 +13,7 @@ enum Page: String, Hashable, CaseIterable {
     case care = "主动关心"
     case sync = "设备同步"
     case usage = "使用统计"
-    case feedback = "问题反馈与诊断"
+    case feedback = "日志与诊断"
     case about = "关于 Desket Pocket"
     case menu = "陪伴菜单"
     case wardrobe = "衣柜"
@@ -240,6 +240,12 @@ enum Page: String, Hashable, CaseIterable {
         } else {
             status = String(describing: type(of: error))
         }
+        DiagnosticLogger.shared.error(
+            module: "pocket.runtime",
+            code: method,
+            error: error,
+            details: ["status": status]
+        )
         let stamp = Date().formatted(date: .omitted, time: .standard)
         let sanitized = "\(stamp) | \(method) | \(status)"
         recentIssues.append(sanitized)
@@ -252,6 +258,7 @@ enum Page: String, Hashable, CaseIterable {
     private(set) var rawRecentIssues: [String] = []
 
     func clearRecentIssues() {
+        DiagnosticLogger.shared.clear()
         recentIssues.removeAll()
         rawRecentIssues.removeAll()
     }

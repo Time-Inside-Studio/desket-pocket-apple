@@ -11,6 +11,7 @@ struct SettingsPage: View {
     @AppStorage("miniHidden") private var hidden = false
     @AppStorage("motionFPS") private var fps = 24
     @AppStorage("immersiveBgMode") private var backdropModeRaw = BackdropMode.recent.rawValue
+    @AppStorage("showChatDebugInfo") private var showChatDebugInfo = false
 
     private var performanceLabel: String {
         switch fps {
@@ -86,6 +87,7 @@ struct SettingsPage: View {
 
             Section("聊天与智能") {
                 links([.model, .assist, .usage])
+                Toggle("显示聊天调试信息", isOn: $showChatDebugInfo)
             }
 
             Section("内容与多设备") {
@@ -111,10 +113,13 @@ struct SettingsPage: View {
 
 private struct ThemeAccentSettingsPage: View {
     var body: some View {
-        Form {
-            ThemeAccentSettingsSection()
+        ZStack {
+            ImmersiveBackdropLayer(page: .settings)
+            Form {
+                ThemeAccentSettingsSection()
+            }
+            .scrollContentBackground(.hidden)
         }
-        .scrollContentBackground(.hidden)
         .navigationTitle("主题与颜色")
         .compactTitle()
     }
@@ -122,10 +127,13 @@ private struct ThemeAccentSettingsPage: View {
 
 private struct BackdropSettingsPage: View {
     var body: some View {
-        Form {
-            BackdropSettingsSection()
+        ZStack {
+            ImmersiveBackdropLayer(page: .settings)
+            Form {
+                BackdropSettingsSection()
+            }
+            .scrollContentBackground(.hidden)
         }
-        .scrollContentBackground(.hidden)
         .navigationTitle("应用背景")
         .compactTitle()
     }
@@ -168,6 +176,7 @@ private struct MiniCompanionSettingsPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .background { ImmersiveBackdropLayer(page: .settings) }
         .navigationTitle("应用内迷你陪伴")
         .compactTitle()
     }
@@ -211,6 +220,7 @@ private struct DisplayPerformanceSettingsPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .background { ImmersiveBackdropLayer(page: .settings) }
         .navigationTitle("画面与流畅度")
         .compactTitle()
     }
@@ -271,6 +281,7 @@ private struct SoundRemindersSettingsPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .background { ImmersiveBackdropLayer(page: .settings) }
         .navigationTitle("声音与提醒")
         .compactTitle()
     }
@@ -283,6 +294,7 @@ private struct SoundRemindersSettingsPage: View {
                 ExternalSettings()
             }
             .scrollContentBackground(.hidden)
+            .background { ImmersiveBackdropLayer(page: .settings) }
             .navigationTitle("小组件与限时陪伴")
             .compactTitle()
         }

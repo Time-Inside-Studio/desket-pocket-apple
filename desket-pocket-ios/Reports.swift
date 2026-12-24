@@ -210,10 +210,10 @@ struct FeedbackPage: View {
         let syncAddr = app.sync.address.isEmpty
             ? "无"
             : (redact ? "[已隐藏]" : app.sync.address)
-        let issues = redact ? app.recentIssues : app.rawRecentIssues
+        let jsonl = DiagnosticLogger.shared.exportJSONL(redact: redact)
 
         var lines: [String] = [
-            "Desket Pocket Diagnostic Log",
+            "Desket Pocket Diagnostics (desket-diagnostics v\(DiagnosticLogger.schemaVersion))",
             "app=\(ver) (\(build))",
             "os=\(osVer)",
             "redacted=\(redact)",
@@ -223,16 +223,17 @@ struct FeedbackPage: View {
             "fps=\(fps)",
             "sync_group=\(app.hasSyncGroup) online=\(app.syncOnlineCount)/\(app.syncTotalCount) endpoint=\(syncAddr) conflicts=\(app.sync.conflicts.count)",
             "sync_attempts=\(app.sync.syncAttempts) sync_failures=\(app.sync.syncFailures)",
+            "logger_events=\(DiagnosticLogger.shared.totalCount) errors=\(DiagnosticLogger.shared.errorCount) warns=\(DiagnosticLogger.shared.warnCount) disk_bytes=\(DiagnosticLogger.shared.diskUsageBytes())",
         ]
         if !app.sync.message.isEmpty {
             lines.append("sync_message=\(redact ? "[已隐藏]" : app.sync.message)")
         }
         lines.append("")
-        lines.append("events (\(issues.count)):")
-        if issues.isEmpty {
-            lines.append("(无异常记录)")
+        lines.append("events.jsonl (\(DiagnosticLogger.shared.totalCount)):")
+        if jsonl.isEmpty {
+            lines.append("(无日志记录)")
         } else {
-            lines.append(contentsOf: issues)
+            lines.append(jsonl)
         }
         return lines.joined(separator: "\n")
     }
@@ -240,7 +241,7 @@ struct FeedbackPage: View {
     private func writeTempLog() -> URL? {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "desket-pocket-\(formatter.string(from: Date())).log"
+        let name = "desket-pocket-\(formatter.string(from: Date())).jsonl"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {
             try logContent.write(to: url, atomically: true, encoding: .utf8)
@@ -255,12 +256,14 @@ struct FeedbackPage: View {
             Section {
                 Toggle("隐藏隐私信息（推荐）", isOn: $redact)
                 LabeledContent("应用版本", value: "\(AppVersionInfo.shortVersion) (\(AppVersionInfo.buildNumber))")
-                LabeledContent("异常记录", value: "\(app.recentIssues.count) 条")
+                LabeledContent("日志格式", value: "desket-diagnostics v\(DiagnosticLogger.schemaVersion)")
+                LabeledContent("结构化事件", value: "\(DiagnosticLogger.shared.totalCount) 条（错误 \(DiagnosticLogger.shared.errorCount) / 警告 \(DiagnosticLogger.shared.warnCount)）")
+                LabeledContent("本地日志体积", value: ByteCountFormatter.string(fromByteCount: DiagnosticLogger.shared.diskUsageBytes(), countStyle: .file))
                 LabeledContent("同步状态", value: app.hasSyncGroup ? (app.syncRealtime || app.syncOnlineCount > 0 ? "已连接" : "未连接") : "未配置")
             } header: {
-                Text("导出诊断日志")
+                Text("导出日志与诊断")
             } footer: {
-                Text(redact ? "已自动隐藏服务地址、设备地址与详细错误内容，不含访问密钥和聊天记录" : "未开启脱敏，将包含服务地址、设备地址与原始错误信息，但仍不含访问密钥和聊天记录")
+                Text(redact ? "已按字段白名单隐藏服务地址、设备地址、密钥与聊天内容" : "未开启脱敏，将包含服务地址、设备地址与原始错误信息，但仍不含访问密钥和聊天记录")
             }
 
             Section {

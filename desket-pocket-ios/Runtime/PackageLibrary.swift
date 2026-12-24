@@ -65,8 +65,8 @@ nonisolated struct ResourcePack: Identifiable {
         return text
     }
 
-    /// Resolves character's collection theme overlay artwork URL when belonging to `group`.
-    func collectionLayerURL(for group: ResourcePack) -> URL? {
+    /// Resolves character's collection theme overlay artwork URL and optional 240x135 1-bit hit mask.
+    func collectionLayerData(for group: ResourcePack) -> (url: URL, mask: Data?)? {
         guard !isCollection, group.isCollection else { return nil }
         let uiPath = manifest.object("presentation").string("ui")
         guard !uiPath.isEmpty, let uiURL = try? resource(uiPath),
@@ -76,10 +76,18 @@ nonisolated struct ResourcePack: Identifiable {
         guard scope.string("characterId") == identity, scope.string("collectionId") == group.identity else {
             return nil
         }
-        let assetKey = doc.object("collectionLayer").string("asset")
+        let layer = doc.object("collectionLayer")
+        let assetKey = layer.string("asset")
         let file = doc.object("assets").object(assetKey).string("file")
-        guard !assetKey.isEmpty, !file.isEmpty else { return nil }
-        return try? resource(file)
+        guard !assetKey.isEmpty, !file.isEmpty, let url = try? resource(file) else { return nil }
+        let maskB64 = layer.string("mask")
+        let mask = Data(base64Encoded: maskB64).flatMap { $0.count == 4050 ? $0 : nil }
+        return (url, mask)
+    }
+
+    /// Resolves character's collection theme overlay artwork URL when belonging to `group`.
+    func collectionLayerURL(for group: ResourcePack) -> URL? {
+        collectionLayerData(for: group)?.url
     }
 
     /// Fallback portrait image URL (avatar or default standing body asset).

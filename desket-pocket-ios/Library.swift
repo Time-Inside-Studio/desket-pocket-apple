@@ -120,7 +120,9 @@ struct Library: View {
                     let bucket = groupedCharacters[idx]
                     Section {
                         if let group = bucket.group {
-                            CollectionHeroBanner(group: group, members: bucket.members)
+                            CollectionHeroBanner(group: group, members: bucket.members) { pack in
+                                if !app.busy { app.start(pack) }
+                            }
                                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                             if let representative = bucket.members.first {
                                 Button {

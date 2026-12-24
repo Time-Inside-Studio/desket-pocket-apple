@@ -1,5 +1,50 @@
 import SwiftUI
 
+struct CompanionEmptyPrompt: View {
+    @Environment(Pocket.self) private var app
+    @Environment(\.themeAccent) private var themeAccent
+
+    var body: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(themeAccent.opacity(0.18))
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(themeAccent)
+                }
+                .accessibilityHidden(true)
+
+                Text("选择一位伙伴")
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+
+                Text("从角色库选择伙伴，继续上次的陪伴与对话")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                Button("打开角色库") {
+                    app.open(.characters)
+                }
+                .buttonStyle(.themeProminent)
+                .controlSize(.large)
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 28)
+            .frame(maxWidth: .infinity)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
+            .padding(.horizontal, 20)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct StartPrompt: View {
     @Environment(Pocket.self) private var app
     @Environment(\.themeAccent) private var themeAccent
@@ -198,10 +243,6 @@ struct Home: View {
                     .padding(.vertical, 10)
                 }
 
-                if app.hasSyncGroup {
-                    syncStatusBanner
-                }
-
                 Section("快捷陪伴") {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                         quickCard(title: "衣柜试穿", subtitle: "搭配与表情", symbol: Page.wardrobe.symbol, tint: .pink) {
@@ -231,22 +272,47 @@ struct Home: View {
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
                     .listRowBackground(Color.clear)
+
+                    if app.hasSyncGroup {
+                        syncStatusRow
+                    }
                 }
 
                 Section("空间管理") {
                     Button {
                         app.open(.characters)
                     } label: {
-                        Label("切换角色", systemImage: Page.characters.symbol)
-                    }
-                    NavigationLink(value: Page.sync) {
-                        HStack {
-                            Label(Page.sync.rawValue, systemImage: Page.sync.symbol)
+                        HStack(spacing: 12) {
+                            Label("角色库", systemImage: Page.characters.symbol)
                             Spacer()
-                            syncStatusBadge
+                            if !app.characters.isEmpty {
+                                Text("\(app.characters.count)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
                     }
-                    links([.model, .resources, .usage])
+                    .buttonStyle(.plain)
+                    NavigationLink(value: Page.resources) {
+                        Label("资源包", systemImage: Page.resources.symbol)
+                    }
+                    NavigationLink(value: Page.model) {
+                        HStack {
+                            Label("AI 聊天服务", systemImage: Page.model.symbol)
+                            Spacer()
+                            if app.service.enabled {
+                                Text("已启用")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    NavigationLink(value: Page.settings) {
+                        Label("设置", systemImage: Page.settings.symbol)
+                    }
                 }
             }
             .grouped()
@@ -259,26 +325,24 @@ struct Home: View {
         }
     }
 
-    private var syncStatusBanner: some View {
-        Section {
-            NavigationLink(value: Page.sync) {
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(syncDotColor)
-                        .frame(width: 9, height: 9)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("设备同步")
-                            .font(.subheadline.weight(.semibold))
-                        Text(syncSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    syncStatusBadge
+    private var syncStatusRow: some View {
+        NavigationLink(value: Page.sync) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(syncDotColor)
+                    .frame(width: 9, height: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("设备同步")
+                        .font(.subheadline.weight(.semibold))
+                    Text(syncSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .padding(.vertical, 2)
+                Spacer()
+                syncStatusBadge
             }
+            .padding(.vertical, 2)
         }
     }
 

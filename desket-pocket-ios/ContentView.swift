@@ -36,10 +36,10 @@ struct ContentView: View {
         @Bindable var app = app
         ZStack {
             TabView(selection: $app.tab) {
-                Tab("空间", systemImage: Page.home.symbol, value: Page.home) { stack(.home) }
+                Tab("我的空间", systemImage: Page.home.symbol, value: Page.home) { stack(.home) }
                 Tab("陪伴", systemImage: Page.stage.symbol, value: Page.stage) { stack(.stage) }
                 Tab("聊天", systemImage: Page.chats.symbol, value: Page.chats) { stack(.chats) }
-                Tab("角色", systemImage: Page.characters.symbol, value: Page.characters) { stack(.characters) }
+                Tab("角色库", systemImage: Page.characters.symbol, value: Page.characters) { stack(.characters) }
                 Tab("管理", systemImage: Page.manage.symbol, value: Page.manage) { stack(.manage) }
             }
             .tabViewStyle(.sidebarAdaptable)
@@ -190,7 +190,7 @@ struct ContentView: View {
             }
             .navigationTitle(tab.rawValue)
             .toolbar {
-                if tab == .home {
+                if tab == .home || tab == .manage {
                     ToolbarItem(placement: .primaryAction) {
                         Button("设置", systemImage: Page.settings.symbol) { app.open(.settings) }
                             .help("设置")
@@ -224,48 +224,24 @@ struct ContentView: View {
         case .characters: Library(resources: false)
         case .manage:
             List {
-                Section("连接与同步") {
-                    NavigationLink(value: Page.sync) {
-                        HStack {
-                            Label(Page.sync.rawValue, systemImage: Page.sync.symbol)
-                            Spacer()
-                            if app.hasSyncGroup {
-                                Text(
-                                    app.sync.pendingID != nil || app.sync.needsReview
-                                        ? "待确认"
-                                        : (app.sync.running
-                                            ? "同步中…"
-                                            : (app.syncRealtime || app.syncOnlineCount > 0
-                                                ? "已连接"
-                                                : (app.sync.automatic ? "未连接" : "已暂停")))
-                                )
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(
-                                    app.sync.pendingID != nil || app.sync.needsReview
-                                        ? Color.orange
-                                        : (app.sync.running
-                                            ? Color.blue
-                                            : (app.syncRealtime || app.syncOnlineCount > 0 ? Color.green : Color.secondary))
-                                )
-                            }
-                        }
+                Section("角色与内容") {
+                    NavigationLink(value: Page.groups) {
+                        Label(Page.groups.rawValue, systemImage: Page.groups.symbol)
                     }
-                    links([.model, .assist, .care])
-                }
-                Section("内容与空间") {
-                    links([.resources, .groups])
+                    NavigationLink(value: Page.relations) {
+                        Label(Page.relations.rawValue, systemImage: Page.relations.symbol)
+                    }
+                    .disabled(app.current == nil)
                 }
                 if let pack = app.current {
                     Section(pack.name) {
-                        links([.profile, .preferences, .relations, .sessions, .memory, .events, .book])
+                        links([.profile, .preferences, .sessions, .memory, .events, .book])
                     }
-                }
-                Section("诊断与设置") {
-                    links([.usage, .feedback, .settings])
                 }
             }
             .grouped()
             .scrollContentBackground(.hidden)
+        case .stage: CompanionEmptyPrompt()
         default: StartPrompt()
         }
     }
@@ -303,8 +279,10 @@ extension View {
     func grouped() -> some View {
         #if os(iOS)
             listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
         #else
             listStyle(.inset)
+                .scrollContentBackground(.hidden)
         #endif
     }
     @ViewBuilder func hideTabBar(_ hidden: Bool) -> some View {

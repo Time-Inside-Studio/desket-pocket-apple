@@ -157,7 +157,7 @@ struct ImmersiveBackdropLayer: View {
     @Environment(Pocket.self) private var app
     @Environment(\.colorScheme) private var scheme
     @AppStorage("immersiveBgMode") private var modeRaw = BackdropMode.recent.rawValue
-    @AppStorage("immersiveBgScope") private var scopeRaw = BackdropScope.home.rawValue
+    @AppStorage("immersiveBgScope") private var scopeRaw = BackdropScope.all.rawValue
     @AppStorage("immersiveBgIntensity") private var intensityRaw = BackdropIntensity.standard.rawValue
     @AppStorage("immersiveBgCollection") private var selectedCollectionID = ""
     @AppStorage("immersiveBgStamp") private var customStamp = 0.0
@@ -234,26 +234,26 @@ struct ImmersiveBackdropLayer: View {
                             .resizable()
                             .scaledToFill()
                             .frame(width: geo.size.width * 1.12, height: geo.size.height * 1.12)
-                            .saturation(scheme == .dark ? 1.35 : 1.75)
-                            .brightness(scheme == .dark ? -0.18 : 0.05)
-                            .opacity((scheme == .dark ? 0.48 : 0.42) * strength)
-                            .blendMode(scheme == .dark ? .screen : .normal)
+                            .saturation(scheme == .dark ? 1.45 : 1.75)
+                            .brightness(scheme == .dark ? 0.0 : 0.05)
+                            .opacity((scheme == .dark ? 0.62 : 0.42) * strength)
+                            .blendMode(scheme == .dark ? .normal : .normal)
 
                         Image(decorative: art.depth, scale: 1)
                             .resizable()
                             .scaledToFill()
                             .frame(width: geo.size.width * 1.12, height: geo.size.height * 1.12)
-                            .saturation(1.15)
-                            .opacity((scheme == .dark ? 0.34 : 0.45) * strength)
+                            .saturation(1.2)
+                            .opacity((scheme == .dark ? 0.36 : 0.45) * strength)
                             .blendMode(.softLight)
 
                         LinearGradient(
                             stops: scheme == .dark
                                 ? [
-                                    .init(color: Color.black.opacity(0.18), location: 0),
-                                    .init(color: Color.pocketGroupedBackground.opacity(0.45), location: 0.45),
-                                    .init(color: Color.pocketGroupedBackground.opacity(0.84), location: 0.85),
-                                    .init(color: Color.pocketGroupedBackground.opacity(0.94), location: 1),
+                                    .init(color: Color.black.opacity(0.08), location: 0),
+                                    .init(color: Color.pocketGroupedBackground.opacity(0.32), location: 0.45),
+                                    .init(color: Color.pocketGroupedBackground.opacity(0.72), location: 0.85),
+                                    .init(color: Color.pocketGroupedBackground.opacity(0.88), location: 1),
                                 ]
                                 : [
                                     .init(color: Color.white.opacity(0.28), location: 0),
@@ -394,7 +394,7 @@ nonisolated struct ConversationPalette: Equatable, Sendable {
 struct BackdropSettingsSection: View {
     @Environment(Pocket.self) private var app
     @AppStorage("immersiveBgMode") private var modeRaw = BackdropMode.recent.rawValue
-    @AppStorage("immersiveBgScope") private var scopeRaw = BackdropScope.home.rawValue
+    @AppStorage("immersiveBgScope") private var scopeRaw = BackdropScope.all.rawValue
     @AppStorage("immersiveBgIntensity") private var intensityRaw = BackdropIntensity.standard.rawValue
     @AppStorage("immersiveBgCollection") private var selectedCollectionID = ""
     @AppStorage("useCollectionPalette") private var usePalette = true
