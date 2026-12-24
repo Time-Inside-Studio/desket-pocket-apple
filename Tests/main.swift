@@ -254,6 +254,7 @@ let edited = try standalone.call(
             as JSON,
     ])
 precondition(edited.view.object("session").string("title") == "相遇")
+precondition(edited.view.object("session").string("memoryPolicy") == "isolated")
 print("PASS · independent text-only chat, action, session edits")
 
 let midnight = EventTime.read("2027-01-01T00:00")!

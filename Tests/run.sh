@@ -9,6 +9,8 @@ trap 'rm -rf "$work"' EXIT
 for asset in desket-core.js pocket-host.js vendor.json; do
     cmp "$android/app/src/main/assets/$asset" "desket-pocket-ios/Runtime/$asset"
 done
+core_sha=$(plutil -extract coreSha256 raw -o - desket-pocket-ios/Runtime/vendor.json)
+printf '%s  %s\n' "$core_sha" desket-pocket-ios/Runtime/desket-core.js | shasum -a 256 -c -
 for kind in character collection; do
     (
         cd "$desktop"
