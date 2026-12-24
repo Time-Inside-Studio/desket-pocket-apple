@@ -2,6 +2,33 @@
 import Foundation
 import CryptoKit
 
+MainActor.assumeIsolated {
+    let events = DeviceEvents()
+    let lan = NSObject(), nearby = NSObject()
+    var frames: [JSON] = []
+    var fallback = 0
+    var received: [String] = []
+    events.onEvent = { received.append([$0, $1, $2].joined(separator: "/")) }
+    events.attach(nearby, peer: "peer", nearby: true, active: { true }, write: { _ in fallback += 1 })
+    events.attach(lan, peer: "peer", active: { true }, write: { frames.append($0) })
+    precondition(events.send(peer: "peer", topic: "gesture.wave", body: "你好", ttlMs: 5000))
+    precondition(frames.count == 1 && fallback == 0)
+    var frame = frames[0]
+    events.receive(lan, frame: frame)
+    events.receive(nearby, frame: frame)
+    frame["seq"] = true
+    events.receive(lan, frame: frame)
+    frame["seq"] = 2
+    frame["sentAt"] = 1
+    events.receive(lan, frame: frame)
+    precondition(received == ["peer/gesture.wave/你好"])
+    precondition(!events.send(peer: "peer", topic: "gesture.wave", body: String(repeating: "界", count: 800), ttlMs: 5000))
+    events.detach(lan)
+    precondition(events.send(peer: "peer", topic: "gesture.wave", body: "", ttlMs: 5000) && fallback == 1)
+    events.detach(nearby)
+    precondition(!events.send(peer: "peer", topic: "gesture.wave", body: "", ttlMs: 5000))
+}
+
 let args = CommandLine.arguments
 precondition(args.count >= 4, "Expected character.petpkg collection.petpkg signed.petpkg ...")
 let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

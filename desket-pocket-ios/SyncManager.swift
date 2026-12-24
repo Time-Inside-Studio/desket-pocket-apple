@@ -20,12 +20,18 @@ import SwiftUI
     private var meshTask: Task<Void, Never>?
     private var networkDebounce: Task<Void, Never>?
     private var activeCursor = ""
-    private var changeHint: (cursor: String, kind: String)?
-    private var localDirtyKind: String?
-    private var dirtyAll = false
+    private var lastNotifiedCursor = ""
+    @ObservationIgnored private weak var eventRegistry: DeviceEvents?
+    private var pendingKinds: Set<String>? = []
+    private var lastFullCheck: TimeInterval = 0
     private var supportsWs = false
     private var watchedEndpoint = ""
-    private var liveSocket: PocketPeerClient.LiveSocket?
+    private var liveSocket: PocketPeerClient.LiveSocket? {
+        willSet {
+            if let liveSocket { eventRegistry?.detach(liveSocket) }
+            lastNotifiedCursor = ""
+        }
+    }
     var wsConnected = false
     private var turnsEnabled = false
     private(set) var careActions = false
@@ -86,12 +92,6 @@ import SwiftUI
 
     var onlineCount: Int { devices.filter { memberOnline($0) }.count }
     var realtimeCount: Int { devices.filter { memberRealtime($0) }.count }
-
-    func notifyLiveChange(kind: String? = nil) {
-        let payload: JSON = kind.map { ["type": "change", "kind": $0] } ?? ["type": "change"]
-        liveSocket?.send(payload)
-        for member in members.values { member.liveSocket?.send(payload) }
-    }
 
     init(coordinator: SyncCoordinator = SyncCoordinator()) {
         self.coordinator = coordinator
@@ -244,19 +244,17 @@ import SwiftUI
         }
     }
 
-    func scheduleMutationSync(immediate: Bool = false, kind: String? = nil, notify: Bool = true, app: Pocket) {
-        if let kind, !dirtyAll {
-            if localDirtyKind == nil || localDirtyKind == kind {
-                localDirtyKind = kind
-            } else {
-                dirtyAll = true
-                localDirtyKind = nil
-            }
+    func scheduleMutationSync(immediate: Bool = false, kind: String? = nil, app: Pocket) {
+        scheduleMutationSync(immediate: immediate, kinds: kind.map { [$0] }, app: app)
+    }
+
+    private func scheduleMutationSync(immediate: Bool, kinds: [String]?, app: Pocket) {
+        if let kinds, !kinds.isEmpty, kinds.count <= SyncScopeKind.allCases.count,
+           kinds.allSatisfy({ SyncScopeKind(rawValue: $0) != nil }) {
+            pendingKinds?.formUnion(kinds)
         } else {
-            dirtyAll = true
-            localDirtyKind = nil
+            pendingKinds = nil
         }
-        if notify { notifyLiveChange(kind: kind) }
         guard automaticReady, preview == nil, pendingID == nil else { return }
         debounceTask?.cancel()
         debounceTask = Task { [weak self, weak app] in
@@ -312,30 +310,35 @@ import SwiftUI
                             endpoint: endpoint,
                             fingerprint: creds.fingerprint,
                             bearer: creds.bearer,
-                            onOpen: { [weak self] sock in
-                                Task { @MainActor [weak self] in
-                                    guard let self, self.watchVersion == version else { sock.close(); return }
-                                    self.liveSocket = sock
-                                    self.wsConnected = true
-                                    self.watchFailures = 0
-                                }
+                            onOpen: { [weak self, weak app] sock in
+                                guard let self, let app, self.watchVersion == version else { sock.close(); return }
+                                self.eventRegistry = app.deviceEvents
+                                self.liveSocket = sock
+                                self.wsConnected = true
+                                self.watchFailures = 0
+                                sock.send(DeviceEvents.ready)
                             },
                             onEvent: { [weak self, weak app] event in
-                                Task { @MainActor [weak self, weak app] in
-                                    guard let self, let app, self.watchVersion == version else { return }
-                                    if event.string("type") == "removed" {
-                                        app.handleRemoteRemoval(pin: creds.fingerprint)
-                                        return
-                                    }
-                                    if event.string("type") == "change" {
-                                        let next = event.string("cursor")
-                                        let kind = event.string("kind")
-                                        if !next.isEmpty {
-                                            self.changeHint = self.changeHint == nil && !self.running ? (next, kind) : (next, "")
-                                            self.activeCursor = next
-                                        }
-                                        app.sync.scheduleMutationSync(immediate: true, kind: kind.isEmpty ? nil : kind, notify: false, app: app)
-                                    }
+                                guard let self, let app, self.watchVersion == version, let sock = self.liveSocket else { return }
+                                switch event.string("type") {
+                                case "removed":
+                                    self.stopChangeWatcher()
+                                    app.handleRemoteRemoval(pin: creds.fingerprint)
+                                case "events.ready" where event.number("v") == 1:
+                                    let pin = creds.fingerprint
+                                    app.deviceEvents.attach(sock, peer: pin, active: { [weak self, weak sock] in
+                                        guard let self, let sock else { return false }
+                                        return self.liveSocket === sock && self.automaticReady && !PocketGroup.shared.removed(pin)
+                                    }, write: { [weak sock] in sock?.send($0) })
+                                case "event": app.deviceEvents.receive(sock, frame: event)
+                                case "change":
+                                    let next = event.string("cursor")
+                                    guard next.isEmpty || self.lastNotifiedCursor != next else { return }
+                                    self.lastNotifiedCursor = next
+                                    if !next.isEmpty { self.activeCursor = next }
+                                    let kinds = event["kinds"] as? [String] ?? [event.string("kind")]
+                                    app.sync.scheduleMutationSync(immediate: true, kinds: kinds, app: app)
+                                default: break
                                 }
                             },
                             onClose: {})
@@ -368,11 +371,10 @@ import SwiftUI
                     }
                     self.watchFailures = 0
                     if next != self.activeCursor {
-                        self.changeHint = self.changeHint == nil && !self.running ? (next, resp.string("kind")) : (next, "")
                         self.activeCursor = next
                         try? await Task.sleep(for: .milliseconds(50))
                         guard !Task.isCancelled else { return }
-                        app.sync.scheduleMutationSync(immediate: true, notify: false, app: app)
+                        app.sync.scheduleMutationSync(immediate: true, app: app)
                     } else if ContinuousClock.now - startedAt < .seconds(2) {
                         try? await Task.sleep(for: .seconds(5))
                     }
@@ -424,9 +426,8 @@ import SwiftUI
         watchedEndpoint = ""
         supportsWs = false
         activeCursor = ""
-        changeHint = nil
-        localDirtyKind = nil
-        dirtyAll = false
+        pendingKinds = []
+        lastFullCheck = 0
         turnsEnabled = false
         careActions = false
         conflicts.removeAll()
@@ -579,8 +580,8 @@ import SwiftUI
         }
         for id in Array(members.keys) where !targets.contains(id) { members.removeValue(forKey: id)?.stopSchedulers() }
         let now = Date().timeIntervalSince1970
-        let scopedKind = periodic || manual || dirtyAll ? nil : localDirtyKind
-        if !periodic { localDirtyKind = nil; dirtyAll = false }
+        let scopedKinds = periodic || manual || pendingKinds?.isEmpty != false ? nil : pendingKinds
+        if !periodic { pendingKinds = [] }
         for id in targets {
             guard app.foreground, !Task.isCancelled else { return }
             let targetMember: SyncManager
@@ -597,7 +598,9 @@ import SwiftUI
             if !manual && !force && (periodic || peer.failures > 0) &&
                 SyncProtocol.syncWait(lastCheckedAt: peer.checkedAt, failures: peer.failures, quietMinutes: 0, now: now) > 0 { continue }
             exchangingID = id
-            await targetMember.exchange(manual: manual, scopedKind: scopedKind, app: app)
+            let narrow = targetMember.wsConnected && !force && peer.failures == 0 &&
+                SyncProtocol.syncWait(lastCheckedAt: targetMember.lastFullCheck, failures: 0, quietMinutes: 0, now: now) > 0
+            await targetMember.exchange(manual: manual, scopedKinds: narrow ? scopedKinds : nil, app: app)
         }
         if PocketGroup.shared.removed(coordinator.store.serverFingerprint) {
             watchTask?.cancel()
@@ -606,7 +609,7 @@ import SwiftUI
         }
     }
 
-    private func exchange(manual: Bool, scopedKind: String? = nil, app: Pocket) async {
+    private func exchange(manual: Bool, scopedKinds: Set<String>?, app: Pocket) async {
         guard paired else {
             coordinator.store.checkedAt = Date().timeIntervalSince1970
             coordinator.store.failures += 1
@@ -690,14 +693,10 @@ import SwiftUI
                 turnsEnabled = false
                 careActions = false
             }
-            if !manual, let scopedKind, ["care", "wardrobe", "messages"].contains(scopedKind),
-               effective.contains(scopedKind), app.current != nil {
-                effective = [scopedKind]
-            } else if !manual, let hint = changeHint, hint.cursor == hello.cursor, ["messages", "care", "wardrobe"].contains(hint.kind),
-               effective.contains(hint.kind), app.current != nil {
-                effective = [hint.kind]
+            if let scopedKinds, wsConnected, !effective.isEmpty {
+                effective.formIntersection(scopedKinds)
+                if effective.isEmpty { return }
             }
-            changeHint = nil
             if effective.isEmpty {
                 message = "双方尚未开启共同的同步范围"
                 #if os(iOS)
@@ -742,6 +741,7 @@ import SwiftUI
                         SyncProtocol.canonicalHash(checkLocal) == localHash
                     else { continue }
                     try applyLocalScope(ref, value: remoteVal, app: app)
+                    if kind == .model { app.receivedSyncChange(kind: kind.rawValue) }
                     let appliedHash = SyncProtocol.canonicalHash(readLocalScope(ref, app: app) ?? remoteVal)
                     coordinator.store.setBaseline(appliedHash, for: key, snapshot: readLocalScope(ref, app: app))
                     if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
@@ -778,7 +778,10 @@ import SwiftUI
                         guard receipt.string("state") == "applied" else { continue }
                     }
                     guard let current = readLocalScope(ref, app: app), SyncProtocol.canonicalHash(current) == localHash else { continue }
-                    if hash != localHash { try applyLocalScope(ref, value: merged, app: app) }
+                    if hash != localHash {
+                        try applyLocalScope(ref, value: merged, app: app)
+                        if kind == .model { app.receivedSyncChange(kind: kind.rawValue) }
+                    }
                     coordinator.store.setBaseline(hash, for: key, snapshot: merged)
                     if unchanged { coordinator.store.setRemoteRevision(remoteRev, for: key) }
                     newConflicts.remove(kind)
@@ -835,14 +838,12 @@ import SwiftUI
                 if dl > 0 {
                     app.reloadPackagesFromDisk()
                     updatedCount += dl
+                    app.receivedSyncChange(kind: nil)
                 }
                 if up > 0 { updatedCount += up }
             }
 
-            if updatedCount > 0 {
-                if app.receiver.active { app.receiver.changed() }
-                if devices.count > 1 { app.sync.scheduleMutationSync(app: app) }
-            }
+            if scopedKinds == nil { lastFullCheck = Date().timeIntervalSince1970 }
             if !supportsWs || !activeCursor.isEmpty { coordinator.store.failures = 0 }
             let timeStr = Date().formatted(date: .omitted, time: .shortened)
             let statusText: String
@@ -1339,6 +1340,7 @@ import SwiftUI
             let record = readResp.object("record")
             if SyncProtocol.isSyncableGroupRecord(record) {
                 try app.groups.importSynced(record)
+                app.receivedSyncChange(kind: "groups")
                 changes += 1
             }
         }

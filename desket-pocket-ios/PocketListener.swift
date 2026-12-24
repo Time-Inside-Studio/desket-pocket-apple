@@ -41,6 +41,8 @@ import Security
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var watchers: [ObjectIdentifier: NWConnection] = [:]
     private var wsPeers: [ObjectIdentifier: (connection: NWConnection, owner: String)] = [:]
+    private var pendingChanges: [String: Set<String>] = [:]
+    private var flushTask: Task<Void, Never>?
     private var wsBuffers: [ObjectIdentifier: Data] = [:]
     private(set) var connectedDevices: Set<String> = []
     private var cursor = UUID().uuidString
@@ -146,6 +148,10 @@ import Security
         connections.values.forEach { $0.cancel() }
         connections.removeAll()
         watchers.removeAll()
+        flushTask?.cancel()
+        flushTask = nil
+        pendingChanges.removeAll()
+        for entry in wsPeers.values { app?.deviceEvents.detach(entry.connection) }
         wsPeers.removeAll()
         wsBuffers.removeAll()
         connectedDevices.removeAll()
@@ -171,24 +177,39 @@ import Security
         pending = nil
         preview = ""
         status = accepted ? "已接收变更" : "已保留本机内容"
-        if accepted { relay() }
+        if accepted { relay(kind: request.object("body").object("scope").string("kind"), source: pendingOwner) }
     }
-    func changed(kind: String? = nil) {
+    func changed(kind: String? = nil, source: String? = nil) {
+        if let kind, !allowed.contains(kind) { return }
         cursor = UUID().uuidString
-        var event: JSON = ["type": "change", "cursor": cursor]
-        if let kind, !kind.isEmpty { event["kind"] = kind }
         for connection in Array(watchers.values) {
             var poll: JSON = ["cursor": cursor]
             if let kind, !kind.isEmpty { poll["kind"] = kind }
             send(connection, poll)
         }
-        if let payload = try? JSONSerialization.data(withJSONObject: event) {
-            for entry in Array(wsPeers.values) { sendWsFrame(entry.connection, opcode: 0x1, payload: payload) }
+        for entry in wsPeers.values where entry.owner != source {
+            pendingChanges[entry.owner, default: []].insert(kind ?? "")
+        }
+        guard !pendingChanges.isEmpty, flushTask == nil else { return }
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(DeviceEvents.changeWindowMs))
+            guard let self, !Task.isCancelled else { return }
+            for entry in self.wsPeers.values {
+                guard let kinds = self.pendingChanges[entry.owner] else { continue }
+                var event: JSON = ["type": "change", "cursor": self.cursor]
+                if !kinds.contains("") {
+                    if kinds.count == 1 { event["kind"] = kinds.first }
+                    else { event["kinds"] = kinds.sorted() }
+                }
+                self.sendJSON(entry.connection, event)
+            }
+            self.pendingChanges.removeAll()
+            self.flushTask = nil
         }
     }
-    private func relay() {
-        changed()
-        if let app { app.sync.scheduleMutationSync(app: app) }
+    private func relay(kind: String? = nil, source: String? = nil) {
+        changed(kind: kind, source: source)
+        if let app { app.sync.scheduleMutationSync(kind: kind, app: app) }
     }
     func networkChanged(app: Pocket) {
         guard app.foreground, !app.sync.needsReview else { return }
@@ -314,12 +335,18 @@ import Security
         let key = ObjectIdentifier(connection)
         watchers[key] = nil
         if wsPeers.removeValue(forKey: key) != nil {
+            app?.deviceEvents.detach(connection)
             wsBuffers[key] = nil
             connectedDevices = Set(wsPeers.values.map(\.owner))
         }
         transfers.remove(key)
         connections[key] = nil
         connection.cancel()
+    }
+    private func sendJSON(_ connection: NWConnection, _ value: JSON) {
+        if let data = try? JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes) {
+            sendWsFrame(connection, opcode: 0x1, payload: data)
+        }
     }
     private func sendWsFrame(_ connection: NWConnection, opcode: UInt8, payload: Data) {
         var frame = Data([0x80 | (opcode & 0x0f)])
@@ -382,8 +409,16 @@ import Security
                                 self.close(connection)
                                 self.app?.handleRemoteRemoval(pin: pin, owner: owner)
                                 return
-                            } else if kind == "change" {
-                                self.relay()
+                            } else if kind == "events.ready", obj.number("v") == 1 {
+                                let pin = self.group.link(owner)
+                                self.app?.deviceEvents.attach(connection, peer: pin, active: { [weak self] in
+                                    guard let self else { return false }
+                                    return self.wsPeers[key]?.owner == owner && self.group.link(owner) == pin && self.devices.contains(owner)
+                                }, write: { [weak self, weak connection] frame in
+                                    if let connection { self?.sendJSON(connection, frame) }
+                                })
+                            } else if kind == "event" {
+                                self.app?.deviceEvents.receive(connection, frame: obj)
                             }
                         }
                     default: break
@@ -464,7 +499,10 @@ import Security
             connectedDevices = Set(wsPeers.values.map(\.owner))
             connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] err in
                 Task { @MainActor [weak self] in
-                    if err != nil { self?.close(connection) } else { self?.receiveWs(connection, owner: owner) }
+                    guard let self, self.wsPeers[key] != nil else { return }
+                    if err != nil { self.close(connection); return }
+                    self.sendJSON(connection, DeviceEvents.ready)
+                    self.receiveWs(connection, owner: owner)
                 }
             })
             return true
@@ -615,7 +653,7 @@ import Security
                 guard SyncProtocol.isSyncableGroupRecord(row), !row.string("id").isEmpty else { throw invalid }
                 let count = app.groups.records.count
                 try app.groups.importSynced(row)
-                if app.groups.records.count > count { relay() }
+                if app.groups.records.count > count { relay(kind: "groups", source: owner) }
                 send(connection, ["added": app.groups.records.count > count])
             default: throw invalid
             }
@@ -648,7 +686,9 @@ import Security
             send(connection, ["state": state ?? "unknown"])
         default:
             let result = try dispatch(route, body: body, owner: owner)
-            if route == "apply" || route == "care" || result.number("added") > 0 { relay() }
+            if route == "apply" || route == "care" || result.number("added") > 0 {
+                relay(kind: body.object("scope").string("kind"), source: owner)
+            }
             send(connection, result)
         }
         return true

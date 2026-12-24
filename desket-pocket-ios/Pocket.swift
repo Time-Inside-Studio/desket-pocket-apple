@@ -130,6 +130,7 @@ enum Page: String, Hashable, CaseIterable {
     let effects = CompanionEffects()
     let groups = GroupChats()
     let sync = SyncManager()
+    let deviceEvents = DeviceEvents()
     let receiver = PocketListener()
     var hasSyncGroup: Bool { sync.paired || !receiver.devices.isEmpty }
     var uniqueIncomingDevices: [String] {
@@ -899,9 +900,12 @@ enum Page: String, Hashable, CaseIterable {
                                 }
                             }
                         #endif
-                        if !synchronized && Self.syncTriggeringCommands.contains(name) && (!textOnly || name == "chat.send") {
-                            if receiver.active { receiver.changed() }
-                            sync.scheduleMutationSync(immediate: name == "chat.send" || name == "role.action", app: self)
+                        if Self.syncTriggeringCommands.contains(name) && (!textOnly || name == "chat.send") {
+                            let kind = isChatSend ? "messages" : nil
+                            if receiver.active { receiver.changed(kind: kind) }
+                            if !synchronized || sync.devices.count > 1 {
+                                sync.scheduleMutationSync(immediate: isChatSend || name == "role.action", kind: kind, app: self)
+                            }
                         }
                     } catch {
                         if let reservation { await sync.finishTurn(reservation, committed: false, app: self) }
@@ -928,6 +932,10 @@ enum Page: String, Hashable, CaseIterable {
                     let hintKind: String? = switch name {
                     case "role.action": "care"
                     case "wardrobe.confirm": "wardrobe"
+                    case "chat.send": "messages"
+                    case "model.settings": "model"
+                    case "character.preferences": "preferences"
+                    case "book.save", "book.delete", "book.settings": "worldbook"
                     default: nil
                     }
                     if receiver.active { receiver.changed(kind: hintKind) }
@@ -969,7 +977,6 @@ enum Page: String, Hashable, CaseIterable {
         let reply = try core.call("sync.peer", params)
         if reply.view["session"] != nil {
             try publish(reply)
-            sync.scheduleMutationSync(immediate: true, app: self)
         }
         return reply.view.object("peerResponse")
     }
@@ -983,7 +990,12 @@ enum Page: String, Hashable, CaseIterable {
         guard !busy, let core else { throw PocketError("角色正忙，稍后再试") }
         let reply = try core.call("sync.apply", ["scope": scope, "value": value])
         try publish(reply)
-        if receiver.active { receiver.changed() }
+        receivedSyncChange(kind: scope.string("kind"))
+    }
+
+    func receivedSyncChange(kind: String?) {
+        if receiver.active { receiver.changed(kind: kind) }
+        if sync.devices.count > 1 { sync.scheduleMutationSync(kind: kind, app: self) }
     }
 
     // MARK: - Chat Assistance (Manual + Automatic Triggers)

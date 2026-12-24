@@ -741,7 +741,7 @@ nonisolated struct PocketPeerClient: Sendable {
             self.task = task
         }
         func send(_ payload: JSON) {
-            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes),
                   let text = String(data: data, encoding: .utf8) else { return }
             task.send(.string(text)) { _ in }
         }
@@ -755,8 +755,8 @@ nonisolated struct PocketPeerClient: Sendable {
         endpoint: String,
         fingerprint: String,
         bearer: String,
-        onOpen: @escaping @Sendable (LiveSocket) -> Void,
-        onEvent: @escaping @Sendable (JSON) -> Void,
+        onOpen: @escaping @MainActor @Sendable (LiveSocket) -> Void,
+        onEvent: @escaping @MainActor @Sendable (JSON) -> Void,
         onClose: @escaping @Sendable () -> Void
     ) async throws {
         guard let parsed = PocketNet.parseEndpoint(endpoint),
@@ -783,7 +783,7 @@ nonisolated struct PocketPeerClient: Sendable {
                 if let error { cont.resume(throwing: error) } else { cont.resume() }
             }
         }
-        onOpen(live)
+        await onOpen(live)
 
         let pingTask = Task {
             while !Task.isCancelled {
@@ -809,7 +809,7 @@ nonisolated struct PocketPeerClient: Sendable {
                 if kind == "ping" {
                     live.send(["type": "pong"])
                 } else if kind != "pong" {
-                    onEvent(obj)
+                    await onEvent(obj)
                 }
             }
         }
