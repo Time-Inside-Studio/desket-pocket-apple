@@ -411,12 +411,11 @@ struct AboutPage: View {
                     .monospacedDigit()
             }
 
-            Section("开源协议") {
+            Section("about_license") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("MITNC（MIT 非商业协议）")
+                    Link("about_license_name", destination: URL(string: "https://github.com/Time-Inside-Studio/desket-pocket-apple/blob/main/LICENSE")!)
                         .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text("本项目采用 MITNC 协议，仅限个人学习、研究及非商业用途，未经授权禁止商用。参考、引用或修改本项目时，须明确提及 Desket 与 Time Inside Studio 并附原仓库链接")
+                    Text("about_license_notice")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

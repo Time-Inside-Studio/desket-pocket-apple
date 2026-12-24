@@ -73,5 +73,8 @@
 "请重新核对公钥" = "Review the public key again.";
 "待确认资源包缺失" = "A package awaiting review is missing.";
 "beta_notice_title" = "Beta version notice";
-"beta_notice_description" = "This is a beta version and does not represent the quality of the final release. It may contain more bugs than usual; please report any issues you encounter.\nThis project is free and open source. If you paid for it, please report the source immediately!\nPlease do not distribute it before the official public release. Thank you for understanding!";
+"beta_notice_description" = "This is a beta version and does not represent the quality of the final release. It may contain more bugs than usual; please report any issues you encounter.\nThe source code is available under MITNC-1.0. The official beta build is free to download from official channels.\nPlease follow the project license and identify this as a beta version when sharing. Thank you for understanding!";
 "beta_notice_confirm" = "I understand";
+"about_license" = "License";
+"about_license_name" = "MIT + NO CLAUDE License (MITNC-1.0)";
+"about_license_notice" = "MITNC-1.0 permits use, modification, distribution, and commercial use under its terms. Copies and substantial portions must retain the copyright notice, permission notice, and Section 2, which sets out the exclusion of Anthropic and related parties and the reservation of rights.";

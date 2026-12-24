@@ -53,3 +53,7 @@ open desket-pocket-ios.xcodeproj
 | [desket](https://github.com/Time-Inside-Studio/desket) | Windows 与 macOS 桌面客户端（含资源包制作工具） |
 | [desket-core](https://github.com/Time-Inside-Studio/desket-core) | 跨端共享的 TypeScript 核心库 |
 | [desket-pocket-android](https://github.com/Time-Inside-Studio/desket-pocket-android) | Android 客户端 |
+
+## 项目许可
+
+本项目自有代码采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。随项目提供的第三方组件及资源分别适用其各自的许可条款。
