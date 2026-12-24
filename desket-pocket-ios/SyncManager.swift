@@ -1008,10 +1008,10 @@ import SwiftUI
         }
     }
 
-    func shareCredentials(apiKey: String, app: Pocket) async {
+    func shareCredentials(apiKey: String, app: Pocket, useSaved: Bool = false) async {
         guard paired, !running, scopes.contains("credentials") else { return }
-        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 4000, !trimmed.contains(where: { $0.isNewline }) else {
+        let typed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard useSaved || (!typed.isEmpty && typed.count <= 4000 && !typed.contains(where: { $0.isNewline })) else {
             message = "请输入有效的模型 API Key"
             return
         }
@@ -1022,19 +1022,27 @@ import SwiftUI
         running = true
         defer { running = false }
         do {
-            let saved = try app.service.saving(key: trimmed, clear: false)
-            app.service = saved
-            if app.current != nil { app.command("model.settings", saved.settings) }
+            let saved: ModelService
+            if useSaved { saved = app.service }
+            else { saved = try app.service.saving(key: typed, clear: false) }
+            guard let key = try saved.readStoredKey(), !key.isEmpty else { throw PocketError("请先保存访问密钥") }
+            if !useSaved {
+                app.service = saved
+                if app.current != nil { app.command("model.settings", saved.settings) }
+            }
             _ = try await coordinator.connect()
+            guard app.service.base == saved.base, try app.service.readStoredKey() == key else {
+                throw PocketError("模型服务已更改，请重新选择")
+            }
             let resp = try await coordinator.request(route: "credentials", body: [
-                "baseUrl": saved.base, "apiKey": trimmed,
+                "baseUrl": saved.base, "apiKey": key,
             ])
             let id = resp.string("id")
             guard !id.isEmpty else { throw PocketError("电脑未受理密钥共享请求") }
             pendingID = id
             pendingScope = SyncScopeRef(kind: .credentials)
             pendingSentHash = nil
-            message = "新密钥已保存到本机，请在电脑端确认保存"
+            message = "已发送访问密钥，请在电脑上核对服务并确认保存"
         } catch {
             message = error.localizedDescription
             app.recordIssue("sync.credentials", error: error)
@@ -1107,6 +1115,7 @@ import SwiftUI
             let incoming = body.object("value")
             guard incoming["baseUrl"] is String, incoming["model"] is String,
                   incoming["memoryModel"] is String, incoming["enabled"] is Bool else { throw PocketError("模型设置格式无效") }
+            if let providers = incoming["providers"] as? [JSON], providers.isEmpty { throw PocketError("模型服务列表为空") }
             try applyLocalScope(SyncScopeRef(kind: .model), value: incoming, app: app)
             return ["state": "applied"]
         }
@@ -1117,6 +1126,11 @@ import SwiftUI
 
     private func applyLocalScope(_ ref: SyncScopeRef, value: JSON, app: Pocket) throws {
         if ref.kind == .model {
+            if value["providers"] != nil {
+                app.service = try app.service.importingPortable(value)
+                if app.current != nil { app.command("model.settings", app.service.settings) }
+                return
+            }
             var next = app.service
             let newBase = value.string("baseUrl").trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))

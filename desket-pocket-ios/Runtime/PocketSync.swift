@@ -204,6 +204,13 @@ nonisolated enum SyncProtocol {
         if kind == .model {
             if isBlank(kind: .model, value: local) { return remote }
             if isBlank(kind: .model, value: remote) { return local }
+            if local["providers"] != nil || remote["providers"] != nil {
+                let localHash = local["providers"].map { canonicalHash([$0]) }
+                let remoteHash = remote["providers"].map { canonicalHash([$0]) }
+                if let previous, localHash == previous["providers"] { return remote }
+                if let previous, remoteHash == previous["providers"] { return local }
+                return pickWinner(local, remote, localTime: localTime, remoteTime: remoteTime) as? JSON
+            }
             let lBase = local.string("baseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let rBase = remote.string("baseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if lBase != rBase {

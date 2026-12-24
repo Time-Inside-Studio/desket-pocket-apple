@@ -313,10 +313,43 @@ struct ModelPage: View {
     @State private var testing = false
     @State private var testStatus = ""
     @State private var confirmTestMemory: Bool?
+    @State private var guideMode = ""
+    @State private var guideUseMain = ""
+    @State private var guideSecondary = ""
+    @State private var providerID = ""
+    @State private var providerName = "当前服务"
 
     var body: some View {
         Form {
+            Section("模型服务提供商") {
+                if service.providers.count > 1 {
+                    ForEach(service.providers) { provider in
+                        Button { selectProvider(provider.id) } label: {
+                            HStack {
+                                Text(provider.name)
+                                Spacer()
+                                if provider.id == providerID { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } else {
+                    Text(providerName)
+                }
+                Button("添加模型服务") {
+                    service = app.service
+                    service.base = ""
+                    service.model = ""
+                    service.memory = ""
+                    service.enabled = false
+                    service.hasKey = false
+                    providerID = ""
+                    providerName = "新模型服务"
+                    key = ""
+                    clear = false
+                }
+            }
             Section("AI 聊天服务") {
+                TextField("服务名称", text: $providerName).autocorrectionDisabled()
                 HStack {
                     TextField("服务地址", text: $service.base).autocorrectionDisabled()
                         #if os(iOS)
@@ -397,6 +430,53 @@ struct ModelPage: View {
                 Text("先保存地址后再获取模型或测试接口")
             }
 
+            Section {
+                TextField("主力生成模型", text: $service.model)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                    #endif
+                Text("推荐配置一个主力生成模型，再选择是否补充轻量生成模型")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Picker("只配置一个模型？", selection: $guideMode) {
+                    Text("请选择").tag("")
+                    Text("是").tag("one")
+                    Text("否").tag("two")
+                }
+                .pickerStyle(.segmented)
+                if guideMode == "one" {
+                    Text("使用主力模型开启自动生成标题和回复推荐？")
+                        .font(.subheadline.weight(.medium))
+                    Text("对话辅助会向模型发送近期对话，可能产生额外用量")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Picker("自动生成标题和回复推荐", selection: $guideUseMain) {
+                        Text("请选择").tag("")
+                        Text("是").tag("yes")
+                        Text("否").tag("no")
+                    }
+                    .pickerStyle(.segmented)
+                } else if guideMode == "two" {
+                    TextField("轻量生成模型", text: $guideSecondary)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                        #endif
+                    Text("将用轻量模型自动生成标题和回复推荐，可能产生额外用量")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Button("保存引导配置") { saveGuide() }
+                    .disabled(
+                        saving || app.busy || guideMode.isEmpty || service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                            (guideMode == "one" && guideUseMain.isEmpty) ||
+                            (guideMode == "two" && guideSecondary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    )
+            } header: {
+                Text("模型配置引导")
+            }
+
             Section("接口连通性测试") {
                 Button {
                     confirmTestMemory = false
@@ -428,6 +508,10 @@ struct ModelPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .onAppear {
+            providerID = service.activeProviderID
+            providerName = service.providers.first(where: { $0.id == providerID })?.name ?? "当前服务"
+        }
         .disabled(saving || app.busy)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -448,16 +532,35 @@ struct ModelPage: View {
         }
     }
 
-    private func save() {
+    private func saveGuide() {
+        var next = app.assistSettings
+        let useAssist = guideMode == "two" || guideUseMain == "yes"
+        let assistModel = guideMode == "two" ? guideSecondary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        next[.title] = AssistFeatureOption(enabled: useAssist, model: assistModel)
+        next[.suggest] = AssistFeatureOption(enabled: useAssist, model: assistModel)
+        save(guide: next)
+    }
+
+    private func save(guide: AssistSettings? = nil) {
         saving = true
-        let pending = service
+        var updatedService = service
+        if guide != nil { updatedService.enabled = true }
+        let pending = updatedService
         let token = key
         let remove = clear
+        let targetID = providerID
+        let targetName = providerName
         Task {
             defer { saving = false }
             do {
-                app.service = try await Task.detached { try pending.saving(key: token, clear: remove) }.value
+                app.service = try await Task.detached { try pending.saving(key: token, clear: remove, providerID: targetID, providerName: targetName) }.value
                 service = app.service
+                providerID = app.service.activeProviderID
+                providerName = app.service.providers.first(where: { $0.id == providerID })?.name ?? providerName
+                if let guide {
+                    app.assistSettings = guide
+                    guide.save()
+                }
                 key = ""
                 clear = false
                 if app.current != nil { app.command("model.settings", app.service.settings) }
@@ -467,6 +570,23 @@ struct ModelPage: View {
                 app.failure = error.localizedDescription
                 app.recordIssue("model.save", error: error)
             }
+        }
+    }
+
+    private func selectProvider(_ id: String) {
+        do {
+            let next = try app.service.selectingProvider(id)
+            app.service = next
+            service = next
+            providerID = next.activeProviderID
+            providerName = next.providers.first(where: { $0.id == providerID })?.name ?? "当前服务"
+            key = ""
+            clear = false
+            if app.current != nil { app.command("model.settings", next.settings) }
+            app.sync.scheduleMutationSync(immediate: true, kind: "model", app: app)
+        } catch {
+            app.failure = error.localizedDescription
+            app.recordIssue("model.provider.select", error: error)
         }
     }
 

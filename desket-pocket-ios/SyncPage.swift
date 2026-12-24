@@ -29,6 +29,7 @@ struct SyncPage: View {
     @State private var showAdvanced = false
     @State private var removingTarget: (kind: String, id: String, title: String)?
     @State private var confirmShareKey = false
+    @State private var shareSavedKey = false
     @State private var showAddresses = false
 
     private var sync: SyncManager { app.sync }
@@ -119,14 +120,15 @@ struct SyncPage: View {
         } message: { item in
             Text("将「\(item.title)」移出设备组后将停止同步，已同步的角色与聊天记录都会保留")
         }
-        .confirmationDialog("发送新密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
+        .confirmationDialog("发送访问密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
             Button("确认发送到组内设备") {
                 let key = sharedKeyInput
+                let useSaved = shareSavedKey
                 sharedKeyInput = ""
-                Task { await sync.shareCredentials(apiKey: key, app: app) }
+                Task { await sync.shareCredentials(apiKey: key, app: app, useSaved: useSaved) }
             }
         } message: {
-            Text("新密钥将立即保存到本机安全凭据库，并在对方设备确认后更新")
+            Text(shareSavedKey ? "将向当前设备发送本机已保存的访问密钥，对方确认后保存" : "本机将保存并使用新密钥，对方确认后保存")
         }
     }
 
@@ -388,14 +390,19 @@ struct SyncPage: View {
 
                 if sync.scopes.contains("credentials") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("共享新模型密钥")
+                        Text("共享模型密钥")
                             .font(.subheadline.weight(.medium))
                         if app.service.base.hasPrefix("https://") {
                             Text("服务：\(app.service.base)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if app.service.hasKey {
+                                Button("发送已保存的密钥") { shareSavedKey = true; confirmShareKey = true }
+                                    .buttonStyle(.bordered)
+                                    .disabled(sync.running)
+                            }
                             SecureField("输入新的访问密钥", text: $sharedKeyInput)
-                            Button("发送到组内设备") { confirmShareKey = true }
+                            Button("保存并发送新密钥") { shareSavedKey = false; confirmShareKey = true }
                                 .buttonStyle(.bordered)
                                 .disabled(sharedKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
                         } else {
