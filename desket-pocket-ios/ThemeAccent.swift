@@ -10,11 +10,50 @@ private struct ThemeAccentKey: EnvironmentKey {
     static let defaultValue = Color("AccentColor")
 }
 
+private struct ThemeAccentForegroundKey: EnvironmentKey {
+    static let defaultValue = Color.white
+}
+
 extension EnvironmentValues {
     var themeAccent: Color {
         get { self[ThemeAccentKey.self] }
         set { self[ThemeAccentKey.self] = newValue }
     }
+
+    var themeAccentForeground: Color {
+        get { self[ThemeAccentForegroundKey.self] }
+        set { self[ThemeAccentForegroundKey.self] = newValue }
+    }
+}
+
+private struct ThemeProminentLabelStyle: LabelStyle {
+    let foreground: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon
+                .foregroundStyle(foreground)
+            configuration.title
+                .foregroundStyle(foreground)
+        }
+    }
+}
+
+struct ThemeProminentButtonStyle: PrimitiveButtonStyle {
+    @Environment(\.themeAccentForeground) private var foreground
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label
+                .foregroundStyle(foreground)
+                .labelStyle(ThemeProminentLabelStyle(foreground: foreground))
+        }
+        .buttonStyle(.borderedProminent)
+    }
+}
+
+extension PrimitiveButtonStyle where Self == ThemeProminentButtonStyle {
+    static var themeProminent: ThemeProminentButtonStyle { ThemeProminentButtonStyle() }
 }
 
 extension Color {

@@ -3,6 +3,7 @@ import SwiftUI
 struct StartPrompt: View {
     @Environment(Pocket.self) private var app
     @Environment(\.themeAccent) private var themeAccent
+    @Environment(\.themeAccentForeground) private var themeAccentForeground
 
     var body: some View {
         let first = app.characters.isEmpty
@@ -12,15 +13,14 @@ struct StartPrompt: View {
                     Circle()
                         .fill(
                             RadialGradient(
-                                colors: [themeAccent.opacity(0.24), .teal.opacity(0.08), .clear],
-                                center: .center, startRadius: 8, endRadius: 72))
-                        .frame(width: 140, height: 140)
+                                colors: [themeAccent.opacity(0.22), themeAccent.opacity(0.08), .clear],
+                                center: .center, startRadius: 0, endRadius: 64))
+                        .frame(width: 128, height: 128)
                     Image("desket_icon")
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 92, height: 92)
+                        .frame(width: 84, height: 84)
                         .clipShape(RoundedRectangle(cornerRadius: 22))
-                        .shadow(color: themeAccent.opacity(0.18), radius: 14, y: 6)
                 }
                 .accessibilityHidden(true)
 
@@ -29,7 +29,7 @@ struct StartPrompt: View {
                         .font(.title2.bold())
                     Text(
                         first
-                            ? "导入 .petpkg 角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装"
+                            ? "导入角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装"
                             : "从角色库选择伙伴，继续上次的陪伴与对话"
                     )
                     .font(.subheadline)
@@ -40,7 +40,7 @@ struct StartPrompt: View {
 
                 if first {
                     VStack(alignment: .leading, spacing: 12) {
-                        stepRow(number: "1", title: "导入或同步角色包", detail: "支持从“文件”选取 v4 .petpkg，或连接电脑端自动补齐")
+                        stepRow(number: "1", title: "导入或同步角色包", detail: "支持从本地选取角色包，或连接其他设备自动补齐")
                         Divider()
                         stepRow(number: "2", title: "启动角色开始陪伴", detail: "轻触立绘互动、换装试穿，离线也能使用包内本地台词")
                         Divider()
@@ -55,10 +55,10 @@ struct StartPrompt: View {
                     Button {
                         if first { app.importing = true } else { app.open(.characters) }
                     } label: {
-                        Label(first ? "从“文件”导入角色包" : "打开角色库", systemImage: first ? "folder.badge.plus" : "person.2")
+                        Label(first ? "导入角色包" : "打开角色库", systemImage: first ? "folder.badge.plus" : "person.2")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.themeProminent)
                     .controlSize(.large)
                     .disabled(app.busy)
 
@@ -85,7 +85,7 @@ struct StartPrompt: View {
         HStack(alignment: .top, spacing: 12) {
             Text(number)
                 .font(.caption.bold())
-                .foregroundStyle(.white)
+                .foregroundStyle(themeAccentForeground)
                 .frame(width: 22, height: 22)
                 .background(themeAccent, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
@@ -101,6 +101,7 @@ struct Home: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorScheme) private var scheme
     @Environment(\.themeAccent) private var themeAccent
+    @Environment(\.themeAccentForeground) private var themeAccentForeground
 
     var body: some View {
         if let pack = app.current, let textures = app.textures {
@@ -173,7 +174,7 @@ struct Home: View {
                             } label: {
                                 Label("进入陪伴", systemImage: "heart.fill").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.themeProminent)
                             Button {
                                 app.open(.stage, chat: true)
                             } label: {
@@ -253,20 +254,14 @@ struct Home: View {
                 HStack(spacing: 12) {
                     Circle()
                         .fill(syncDotColor)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("设备组：\(app.syncOnlineCount)/\(max(1, app.syncTotalCount)) 台在线")
+                        Text("设备同步")
                             .font(.subheadline.weight(.semibold))
-                        Text(
-                            app.sync.running
-                                ? "正在同步设备组数据…"
-                                : (app.syncRealtime
-                                    ? "实时长连接已建立，修改自动合并"
-                                    : (app.sync.lastSync.isEmpty ? "点击查看设备组与同步设置" : app.sync.lastSync))
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        Text(syncSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     Spacer()
                     syncStatusBadge
@@ -274,6 +269,14 @@ struct Home: View {
                 .padding(.vertical, 2)
             }
         }
+    }
+
+    private var syncSubtitle: String {
+        if app.sync.pendingID != nil || app.sync.needsReview { return "有变更等待确认" }
+        if app.sync.running { return "正在同步最新内容" }
+        if app.syncRealtime || app.syncOnlineCount > 0 { return "已连接，修改会自动同步" }
+        if !app.sync.automatic { return "自动同步已暂停" }
+        return app.sync.lastSync.isEmpty ? "等待其他设备上线" : "上次同步 \(app.sync.lastSync)"
     }
 
     private var syncDotColor: Color {
@@ -289,15 +292,13 @@ struct Home: View {
         } else if app.sync.pendingID != nil || app.sync.needsReview {
             Text("待确认").font(.caption.weight(.medium)).foregroundStyle(.orange)
         } else if app.sync.running {
-            Text("同步中…").font(.caption.weight(.medium)).foregroundStyle(.blue)
-        } else if app.syncRealtime {
-            Text("实时在线").font(.caption.weight(.medium)).foregroundStyle(.green)
-        } else if app.syncOnlineCount > 0 {
-            Text("\(app.syncOnlineCount) 台在线").font(.caption.weight(.medium)).foregroundStyle(.green)
+            Text("同步中").font(.caption.weight(.medium)).foregroundStyle(.blue)
+        } else if app.syncRealtime || app.syncOnlineCount > 0 {
+            Text("已连接").font(.caption.weight(.medium)).foregroundStyle(.green)
         } else if !app.sync.automatic {
             Text("已暂停").font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("等待上线").font(.caption).foregroundStyle(.secondary)
+            Text("未连接").font(.caption).foregroundStyle(.secondary)
         }
     }
 

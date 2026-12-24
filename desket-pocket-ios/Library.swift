@@ -93,16 +93,27 @@ struct Library: View {
             if matches.isEmpty {
                 if query.isEmpty {
                     ContentUnavailableView {
-                        Label(resources ? "暂无匹配的资源包" : "还没有角色", systemImage: resources ? "shippingbox" : "person.2")
+                        Label(resources ? "还没有已安装的资源包" : "还没有角色", systemImage: resources ? "shippingbox" : "person.2")
                     } description: {
-                        Text("从“文件”选择资源包，或连接电脑同步资源包")
+                        Text("从本地选择资源包，或连接其他设备同步已有角色")
                     } actions: {
-                        Button("选择资源包") { app.importing = true }.buttonStyle(.borderedProminent)
+                        Button("选择资源包") { app.importing = true }.buttonStyle(.themeProminent)
                         Button("设备同步") { app.open(.sync) }.buttonStyle(.bordered)
                     }
                     .listRowBackground(Color.clear)
                 } else {
-                    ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
+                    ContentUnavailableView {
+                        Label(resources ? "没有匹配的资源包" : "没有匹配的角色", systemImage: resources ? "shippingbox" : "person.2")
+                    } description: {
+                        Text("换个关键词试试，或清除当前筛选")
+                    } actions: {
+                        Button("清除筛选") {
+                            query = ""
+                            kind = 0
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .listRowBackground(Color.clear)
                 }
             } else if !resources {
                 ForEach(groupedCharacters.indices, id: \.self) { idx in
@@ -253,7 +264,7 @@ struct Library: View {
                 Label(isActive ? "返回陪伴" : "启动角色", systemImage: isActive ? "heart.fill" : "play.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.themeProminent)
             .controlSize(.small)
 
             Button {

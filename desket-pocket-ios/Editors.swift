@@ -554,6 +554,11 @@ struct Profile: View {
                         if docs.count > 4 {
                             TextField("搜索文档名或路径", text: $docQuery)
                         }
+                        if filteredDocs.isEmpty {
+                            Text("没有匹配的随包资料")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(filteredDocs) { doc in
                             Button {
                                 openDocument(doc)
@@ -719,7 +724,16 @@ struct Records: View {
             }
 
             if items.isEmpty {
-                ContentUnavailableView("暂无" + page.rawValue, systemImage: page.symbol, description: Text("轻点右上角加号新建"))
+                let emptyCopy: (title: String, detail: String) = {
+                    switch page {
+                    case .memory: return ("暂无长期记忆", "记录重要偏好或事实，聊天时伙伴会自动召回")
+                    case .events: return ("暂无重要日程", "记录生日、纪念日或约定时间，伙伴会按北京时间提醒你")
+                    case .book: return ("暂无背景资料", "添加背景设定、人物约定或关键词触发的设定，丰富对话上下文")
+                    case .sessions: return ("暂无会话", "新建会话后，可按话题分开聊天与管理记忆范围")
+                    default: return ("暂无" + page.rawValue, "轻点右上角加号新建")
+                    }
+                }()
+                ContentUnavailableView(emptyCopy.title, systemImage: page.symbol, description: Text(emptyCopy.detail))
                     .listRowBackground(Color.clear)
             }
 

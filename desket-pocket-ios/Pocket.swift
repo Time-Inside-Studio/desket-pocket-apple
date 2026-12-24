@@ -94,7 +94,6 @@ enum Page: String, Hashable, CaseIterable {
     var inspectedPack: ResourcePack?
     var inspectedView: JSON = [:]
     private(set) var recentIssues: [String] = []
-    var replayBrandIntro = false
     var themeAccent = ThemeAccentStore.load()
 
     var themeAccentPair: ThemeAccentHexPair {
@@ -104,6 +103,13 @@ enum Page: String, Hashable, CaseIterable {
     func themeAccentColor(for scheme: ColorScheme) -> Color {
         let pair = themeAccentPair
         return Color(accentHex: scheme == .dark ? pair.darkHex : pair.lightHex)
+    }
+
+    func themeAccentForegroundColor(for scheme: ColorScheme) -> Color {
+        let pair = themeAccentPair
+        let hex = scheme == .dark ? pair.darkHex : pair.lightHex
+        let fg = ThemeAccentColorMath.readableForeground(on: hex)
+        return Color(red: fg.r, green: fg.g, blue: fg.b)
     }
 
     func updateThemeAccent(_ next: ThemeAccentSettings) {
@@ -148,6 +154,46 @@ enum Page: String, Hashable, CaseIterable {
         uniqueIncomingDevices.filter { receiver.connectedDevices.contains($0) }.count
     }
     var syncRealtime: Bool { sync.realtimeCount > 0 || !receiver.connectedDevices.isEmpty }
+
+    func forgetDevice(outboundID: String? = nil, incomingID: String? = nil) async {
+        guard !busy else { return }
+        var pin = ""
+        if let outboundID {
+            pin = await sync.notifyAndForgetMember(outboundID, notify: true)
+        }
+        let inPin = await receiver.notifyAndForget(owner: incomingID, pin: pin.isEmpty ? nil : pin, notify: true)
+        if pin.isEmpty { pin = inPin }
+        if outboundID == nil && !pin.isEmpty && sync.coordinator.store.contains(pin) {
+            _ = await sync.notifyAndForgetMember(pin, notify: true)
+        }
+        if !pin.isEmpty {
+            PocketGroup.shared.forget(pin)
+        }
+        PocketGroup.shared.resetIfEmpty()
+        sync.reloadFromStore()
+        sync.message = "已将设备移出设备组"
+        if receiver.active { receiver.changed() }
+        receiver.restart(app: self)
+        sync.restartSchedulers(app: self)
+        if sync.automaticReady { sync.scheduleMutationSync(immediate: true, app: self) }
+    }
+
+    func handleRemoteRemoval(pin: String, owner: String = "") {
+        Task {
+            if !pin.isEmpty && sync.coordinator.store.contains(pin) {
+                _ = await sync.notifyAndForgetMember(pin, notify: false)
+            }
+            _ = await receiver.notifyAndForget(owner: owner.isEmpty ? nil : owner, pin: pin.isEmpty ? nil : pin, notify: false)
+            if !pin.isEmpty {
+                PocketGroup.shared.removeLocally(pin)
+            }
+            PocketGroup.shared.resetIfEmpty()
+            sync.reloadFromStore()
+            sync.message = "对方设备已将本机移出设备组"
+            receiver.restart(app: self)
+            sync.restartSchedulers(app: self)
+        }
+    }
     let care = ProactiveCareScheduler()
     private let suggestionCache = SuggestionCache()
     private var suggestTask: Task<Void, Never>?
@@ -194,8 +240,19 @@ enum Page: String, Hashable, CaseIterable {
             status = String(describing: type(of: error))
         }
         let stamp = Date().formatted(date: .omitted, time: .standard)
-        recentIssues.append("\(stamp) | \(method) | \(status)")
-        if recentIssues.count > 5 { recentIssues.removeFirst(recentIssues.count - 5) }
+        let sanitized = "\(stamp) | \(method) | \(status)"
+        recentIssues.append(sanitized)
+        if recentIssues.count > 50 { recentIssues.removeFirst(recentIssues.count - 50) }
+        let rawLine = "\(stamp) | \(method) | \(status) | \(raw.prefix(240))"
+        rawRecentIssues.append(rawLine)
+        if rawRecentIssues.count > 50 { rawRecentIssues.removeFirst(rawRecentIssues.count - 50) }
+    }
+
+    private(set) var rawRecentIssues: [String] = []
+
+    func clearRecentIssues() {
+        recentIssues.removeAll()
+        rawRecentIssues.removeAll()
     }
 
     func recordSyncSuccess() {

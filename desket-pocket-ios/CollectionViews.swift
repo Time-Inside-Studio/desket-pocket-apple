@@ -55,6 +55,7 @@ struct CollectionHeroBanner: View {
     let group: ResourcePack
     let members: [ResourcePack]
     @Environment(\.themeAccent) private var themeAccent
+    @Environment(\.themeAccentForeground) private var themeAccentForeground
     @State private var background: CGImage?
     @State private var overlays: [CGImage] = []
 
@@ -147,6 +148,7 @@ struct RelationshipOrbitCanvas: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.themeAccent) private var themeAccent
+    @Environment(\.themeAccentForeground) private var themeAccentForeground
 
     var body: some View {
         let displayed = Array(peers.prefix(14))
@@ -212,7 +214,7 @@ struct RelationshipOrbitCanvas: View {
                     Path(ellipseIn: CGRect(x: center.x - centerR, y: center.y - centerR, width: centerR * 2, height: centerR * 2)),
                     with: .color(accentColor))
                 let initial = String(centerName.prefix(1))
-                let centerLabel = Text(initial).font(.subheadline.bold()).foregroundStyle(.white)
+                let centerLabel = Text(initial).font(.subheadline.bold()).foregroundStyle(themeAccentForeground)
                 ctx.draw(ctx.resolve(centerLabel), at: center)
             }
             .contentShape(Rectangle())
@@ -246,6 +248,7 @@ struct RelationshipOrbitCanvas: View {
 struct Relationships: View {
     @Environment(Pocket.self) private var app
     @Environment(\.themeAccent) private var themeAccent
+    @Environment(\.themeAccentForeground) private var themeAccentForeground
     var initialPack: ResourcePack? = nil
     @State private var graph: RelationshipMap?
     @State private var focus = ""
@@ -303,7 +306,8 @@ struct Relationships: View {
 
                     Section("相关人物（\(nearby.count)）") {
                         if nearby.isEmpty {
-                            Text("暂无可见关系").foregroundStyle(.secondary)
+                            ContentUnavailableView("暂无人物关系", systemImage: "person.2", description: Text("当前角色包没有收录关联人物资料"))
+                                .listRowBackground(Color.clear)
                         }
                         ForEach(nearby.indices, id: \.self) { i in
                             let edge = nearby[i]

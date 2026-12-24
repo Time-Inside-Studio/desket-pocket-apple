@@ -68,12 +68,6 @@ struct AboutPage: View {
                 LabeledContent("Desket Core", value: AppVersionInfo.desketCoreDisplay)
                     .monospacedDigit()
             }
-
-            Section {
-                Button("重播品牌开场动画", systemImage: "play.circle") {
-                    app.replayBrandIntro = true
-                }
-            }
         }
         .scrollContentBackground(.hidden)
     }

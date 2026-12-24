@@ -17,6 +17,10 @@ struct ContentView: View {
         app.themeAccentColor(for: colorScheme)
     }
 
+    private var activeThemeAccentForeground: Color {
+        app.themeAccentForegroundColor(for: colorScheme)
+    }
+
     private var inActiveStage: Bool {
         app.tab == .stage && app.current != nil
     }
@@ -81,6 +85,7 @@ struct ContentView: View {
                 .environment(app)
                 .tint(activeThemeAccent)
                 .environment(\.themeAccent, activeThemeAccent)
+                .environment(\.themeAccentForeground, activeThemeAccentForeground)
         }
         .fileImporter(isPresented: $app.importing, allowedContentTypes: [.data]) { result in
             switch result {
@@ -99,16 +104,16 @@ struct ContentView: View {
             Text(app.failure ?? "")
         }
         .overlay {
-            if !brandIntroSeen || app.replayBrandIntro {
+            if !brandIntroSeen {
                 BrandIntroOverlay {
                     brandIntroSeen = true
-                    app.replayBrandIntro = false
                 }
             }
         }
         .environment(app)
         .tint(activeThemeAccent)
         .environment(\.themeAccent, activeThemeAccent)
+        .environment(\.themeAccentForeground, activeThemeAccentForeground)
         .task {
             if !loaded {
                 loaded = true
@@ -230,11 +235,9 @@ struct ContentView: View {
                                         ? "待确认"
                                         : (app.sync.running
                                             ? "同步中…"
-                                            : (app.syncRealtime
-                                                ? "实时在线"
-                                                : (app.syncOnlineCount > 0
-                                                    ? "\(app.syncOnlineCount) 台在线"
-                                                    : (app.sync.automatic ? "等待上线" : "已暂停"))))
+                                            : (app.syncRealtime || app.syncOnlineCount > 0
+                                                ? "已连接"
+                                                : (app.sync.automatic ? "未连接" : "已暂停")))
                                 )
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(

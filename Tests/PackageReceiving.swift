@@ -58,17 +58,27 @@ import Foundation
         try await upload(mixedReceiver, directory: mixedDirectory, archive: signedArchive, type: "character")
         try await upload(mixedReceiver, directory: mixedDirectory, archive: collectionArchive, type: "collection")
         let mixedResult = try await mixedReceiver.request(["op": "commit", "categories": Array(scopes)], allowed: scopes)
-        precondition(mixedResult.number("added") == 0 && mixedResult.number("pending") == 2)
+        precondition(mixedResult.number("added") == 2 && mixedResult.number("pending") == 0)
         let queued = try mixedLibrary.pendingKeys()
-        let before = try mixedLibrary.installed()
-        precondition(queued.count == 2 && before.isEmpty)
-        for id in queued {
-            let preview = try mixedLibrary.preview(mixedLibrary.pendingFile(id))
-            _ = try mixedLibrary.install(preview, approval: preview.token)
-        }
         let after = try mixedLibrary.installed()
-        let remaining = try mixedLibrary.pendingKeys()
-        precondition(after.count == 2 && remaining.isEmpty)
+        precondition(queued.isEmpty && after.count == 2)
+        // Reuse all objects already received through the archive path.
+        let source = after.first { !$0.isCollection }!
+        let hash = try source.contentHash()
+        var plan = try await mixedReceiver.request(["op": "plan", "categories": Array(scopes), "hash": hash], allowed: scopes)
+        plan["op"] = "missing"
+        plan["categories"] = Array(scopes)
+        plan["hash"] = source.id
+        do {
+            _ = try await mixedReceiver.request(plan, allowed: scopes)
+            preconditionFailure("Local installation ID must not be accepted as a v4 content hash")
+        } catch {}
+        plan["hash"] = hash
+        let prepared = try await mixedReceiver.request(plan, allowed: scopes)
+        precondition((prepared["missing"] as? [String])?.isEmpty == true)
+        _ = try await mixedReceiver.request(["op": "commit-objects", "categories": Array(scopes), "id": prepared.string("id")], allowed: scopes)
+        let repeated = try mixedLibrary.installed()
+        precondition(Set(repeated.map(\.id)) == Set(after.map(\.id)))
         await mixedReceiver.close()
 
         let verifiedLibrary = PackageLibrary(root: root.appendingPathComponent("verified"))
@@ -82,6 +92,6 @@ import Foundation
         let installed = try verifiedLibrary.installed()
         precondition(installed.count == 2 && installed.allSatisfy { verifiedLibrary.signatureStatus($0) == .verified })
         await verifiedReceiver.close()
-        print("PASS · push sync installs trusted signatures and queues mixed batches for review")
+        print("PASS · push sync installs synced batches directly without review")
     }
 }

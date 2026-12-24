@@ -196,141 +196,112 @@ struct FeedbackPage: View {
     @AppStorage("miniHidden") private var miniHidden = false
     @AppStorage("widgetSharing") private var widgetSharing = false
     @AppStorage("motionFPS") private var fps = 24
-    @State private var topic = "对话与模型"
-    @State private var frequency = "偶尔"
-    @State private var details = ""
-    @State private var diagnostics = ""
+    @State private var redact = true
     @State private var copied = false
+    @State private var exportURL: URL?
 
-    private let topics = ["对话与模型", "迷你陪伴与小组件", "耗电与动作", "设备同步", "资源与立绘", "其他"]
-    private let frequencies = ["首次", "偶尔", "每次"]
+    private var logContent: String {
+        let ver = AppVersionInfo.shortVersion
+        let build = AppVersionInfo.buildNumber
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let serviceURL = app.service.base.isEmpty
+            ? "未配置"
+            : (redact ? "https://[已隐藏]" : app.service.base)
+        let syncAddr = app.sync.address.isEmpty
+            ? "无"
+            : (redact ? "[已隐藏]" : app.sync.address)
+        let issues = redact ? app.recentIssues : app.rawRecentIssues
 
-    private var fullReport: String {
-        guard !diagnostics.isEmpty else { return "" }
-        let body = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(topic) / \(frequency)\n" + (body.isEmpty ? "" : "\(body)\n") + diagnostics
+        var lines: [String] = [
+            "Desket Pocket Diagnostic Log",
+            "app=\(ver) (\(build))",
+            "os=\(osVer)",
+            "redacted=\(redact)",
+            "characters=\(app.characters.count) collections=\(app.packages.filter(\.isCollection).count) active=\(app.current != nil)",
+            "chat_enabled=\(app.service.enabled) streaming=\(app.service.streaming) service=\(serviceURL)",
+            "mini=\(miniEnabled ? (miniHidden ? "hidden" : "on") : "off") widget=\(widgetSharing)",
+            "fps=\(fps)",
+            "sync_group=\(app.hasSyncGroup) online=\(app.syncOnlineCount)/\(app.syncTotalCount) endpoint=\(syncAddr) conflicts=\(app.sync.conflicts.count)",
+            "sync_attempts=\(app.sync.syncAttempts) sync_failures=\(app.sync.syncFailures)",
+        ]
+        if !app.sync.message.isEmpty {
+            lines.append("sync_message=\(redact ? "[已隐藏]" : app.sync.message)")
+        }
+        lines.append("")
+        lines.append("events (\(issues.count)):")
+        if issues.isEmpty {
+            lines.append("(无异常记录)")
+        } else {
+            lines.append(contentsOf: issues)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func writeTempLog() -> URL? {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "desket-pocket-\(formatter.string(from: Date())).log"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try logContent.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
     }
 
     var body: some View {
         Form {
             Section {
-                Picker("问题分类", selection: $topic) {
-                    ForEach(topics, id: \.self) { Text($0).tag($0) }
-                }
-                .onChange(of: topic) { diagnostics = "" }
-
-                Picker("出现频率", selection: $frequency) {
-                    ForEach(frequencies, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.segmented)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    TextField("操作步骤、实际表现和预期结果", text: $details, axis: .vertical)
-                        .lineLimit(3...6)
-                        .onChange(of: details) { _, val in
-                            if val.count > 1200 { details = String(val.prefix(1200)) }
-                        }
-                    Text("\(details.count) / 1200 字")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Button(diagnostics.isEmpty ? "开始快速调查" : "重新调查", systemImage: "stethoscope") {
-                    withAnimation(.snappy) { diagnostics = buildDiagnostics() }
-                }
-                .buttonStyle(.borderedProminent)
+                Toggle("隐藏隐私信息（推荐）", isOn: $redact)
+                LabeledContent("应用版本", value: "\(AppVersionInfo.shortVersion) (\(AppVersionInfo.buildNumber))")
+                LabeledContent("异常记录", value: "\(app.recentIssues.count) 条")
+                LabeledContent("同步状态", value: app.hasSyncGroup ? (app.syncRealtime || app.syncOnlineCount > 0 ? "已连接" : "未连接") : "未配置")
             } header: {
-                Text("快速调查与诊断")
+                Text("导出诊断日志")
             } footer: {
-                Text("自动排查本机状态，不含密钥与聊天内容")
+                Text(redact ? "已自动隐藏服务地址、设备地址与详细错误内容，不含访问密钥和聊天记录" : "未开启脱敏，将包含服务地址、设备地址与原始错误信息，但仍不含访问密钥和聊天记录")
             }
 
-            if !diagnostics.isEmpty {
-                Section {
-                    Text(fullReport)
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
-
-                    HStack(spacing: 12) {
-                        Button(copied ? "已复制" : "复制报告", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            #if os(iOS)
-                                UIPasteboard.general.string = fullReport
-                            #endif
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(2))
-                                copied = false
-                            }
-                        }
-                        .buttonStyle(.bordered)
-
-                        ShareLink(item: fullReport) {
-                            Label("分享报告", systemImage: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.borderedProminent)
+            Section {
+                if let url = exportURL {
+                    ShareLink(item: url) {
+                        Label("导出日志文件", systemImage: "square.and.arrow.up")
                     }
-                } header: {
-                    Text("诊断报告预览（已隐藏隐私）")
-                } footer: {
-                    Text("分享前请确认手动描述不含隐私信息")
+                    .buttonStyle(.themeProminent)
+                } else {
+                    Button("生成日志文件", systemImage: "doc.badge.arrow.up") {
+                        exportURL = writeTempLog()
+                    }
+                    .buttonStyle(.themeProminent)
+                }
+
+                Button(copied ? "已复制日志" : "复制日志", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                    #if os(iOS)
+                        UIPasteboard.general.string = logContent
+                    #endif
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copied = false
+                    }
+                }
+
+                if !app.recentIssues.isEmpty {
+                    Button("清空本次记录", systemImage: "trash", role: .destructive) {
+                        app.clearRecentIssues()
+                        exportURL = writeTempLog()
+                    }
                 }
             }
-        }
-    }
 
-    private func buildDiagnostics() -> String {
-        let ver = AppVersionInfo.shortVersion
-        let build = AppVersionInfo.buildNumber
-        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
-        let suggestion: String
-        switch topic {
-        case "对话与模型":
-            if app.service.base.isEmpty {
-                suggestion = "在「设置 → 聊天与智能 → AI 聊天服务」填写服务地址并保存"
-            } else if !app.service.enabled {
-                suggestion = "在「设置 → 聊天与智能 → AI 聊天服务」开启在线聊天"
-            } else {
-                suggestion = "在「设置 → 聊天与智能 → AI 聊天服务」点击「测试文字聊天模型」，核对服务返回状态与模型名"
+            Section("日志预览") {
+                Text(logContent)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
             }
-        case "迷你陪伴与小组件":
-            if !miniEnabled && !widgetSharing {
-                suggestion = "在「设置 → 陪伴与交互」中开启「应用内迷你陪伴」或「共享陪伴状态」"
-            } else if miniHidden {
-                suggestion = "在「设置 → 陪伴与交互 → 应用内迷你陪伴」中点击「恢复显示」重新呼出迷你陪伴"
-            } else if app.current == nil {
-                suggestion = "从角色库启动角色后，迷你陪伴、小组件与限时陪伴才会展示状态"
-            } else {
-                suggestion = "检查系统小组件刷新预算与限时陪伴（实时活动）系统权限"
-            }
-        case "耗电与动作":
-            suggestion = "可在「设置 → 陪伴与交互 → 画面与流畅度」将省电与流畅度调整为「省电」以降低功耗"
-        case "设备同步":
-            if !app.hasSyncGroup {
-                suggestion = "在组内设备打开「设备同步」并展示配对码，使用这台手机扫码加入"
-            } else if !app.sync.conflicts.isEmpty {
-                suggestion = "在「设备同步」查看冲突项并选择保留手机或电脑的版本"
-            } else {
-                suggestion = "核对两端同时开启的同步内容，在「设备同步」点「立即同步」"
-            }
-        case "资源与立绘":
-            suggestion = "在「资源包」核对已安装的角色包和合集包版本，确认未卸载所需依赖"
-        default:
-            suggestion = "记录触发问题的具体操作步骤与时间，结合近期错误记录核对"
         }
-
-        var lines: [String] = [
-            "Desket Pocket \(ver) (\(build)) / \(osVer)",
-            "角色：\(app.current == nil ? "待启动" : "运行中")，已安装 \(app.characters.count) 个角色 / \(app.packages.filter(\.isCollection).count) 个合集",
-            "在线聊天：\(app.service.enabled ? "开启" : "关闭")，逐字显示：\(app.service.streaming ? "开启" : "关闭")",
-            "迷你陪伴：\(miniEnabled ? (miniHidden ? "已隐藏" : "开启") : "关闭")，小组件共享：\(widgetSharing ? "开启" : "关闭")",
-            "设备同步：\(app.hasSyncGroup ? "已加入设备组" : "未加入设备组")，冲突 \(app.sync.conflicts.count) 项，核对 \(app.sync.syncAttempts) 次（失败 \(app.sync.syncFailures) 次）",
-            "省电与流畅度：\(fps == 30 ? "流畅" : (fps == 15 ? "省电" : "均衡"))（\(fps) FPS）",
-            "建议：\(suggestion)",
-        ]
-        if !app.recentIssues.isEmpty {
-            lines.append("本次运行近期问题：")
-            lines.append(contentsOf: app.recentIssues)
-        }
-        return lines.joined(separator: "\n")
+        .onAppear { exportURL = writeTempLog() }
+        .onChange(of: redact) { exportURL = writeTempLog() }
     }
 }

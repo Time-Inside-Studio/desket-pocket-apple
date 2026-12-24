@@ -305,10 +305,16 @@ nonisolated struct PackageLibrary {
     }
 
     func preview(_ url: URL) throws -> Preview {
+        try preparePreview { stage in
+            try files.createDirectory(at: stage, withIntermediateDirectories: true)
+            return try PackageArchive(url).extract(to: stage)
+        }
+    }
+
+    private func preparePreview(_ populate: (URL) throws -> Set<String>) throws -> Preview {
         let stage = root.appendingPathComponent(".preview-" + UUID().uuidString)
-        try files.createDirectory(at: stage, withIntermediateDirectories: true)
         do {
-            let paths = try PackageArchive(url).extract(to: stage)
+            let paths = try populate(stage)
             let metadata = try Data(contentsOf: stage.appendingPathComponent("manifest.json"))
             let index = try Data(contentsOf: stage.appendingPathComponent("files.json"))
             guard try strictPackageJSON(metadata) is JSON else { throw packageError("资源包清单格式无效") }
@@ -362,15 +368,17 @@ nonisolated struct PackageLibrary {
         }
     }
 
-    func install(_ preview: Preview, approval: String? = nil) throws -> ResourcePack {
+    func install(_ preview: Preview, approval: String? = nil, trustedSync: Bool = false) throws -> ResourcePack {
         Self.installLock.lock(); defer { Self.installLock.unlock() }
         let pack = preview.pack
         guard pack.folder.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
               pack.folder.lastPathComponent.hasPrefix(".preview-") else { throw packageError("请重新预览资源包") }
         var store = try publishers()
         let trust = try store.inspect(pack.folder, supplied: preview.trust.key)
-        guard trust == preview.trust, trust.status != .missingKey else { throw packageError("签名状态已变化，请重新预览") }
-        guard trust.status == .verified || approval == preview.token else { throw packageError("请再次确认信任和安装风险") }
+        if !trustedSync {
+            guard trust == preview.trust, trust.status != .missingKey else { throw packageError("签名状态已变化，请重新预览") }
+            guard trust.status == .verified || approval == preview.token else { throw packageError("请再次确认信任和安装风险") }
+        }
         let manifest = try Data(contentsOf: pack.folder.appendingPathComponent("manifest.json"))
         let index = try Data(contentsOf: pack.folder.appendingPathComponent("files.json"))
         guard (manifest + index).digest == pack.id, let rows = try strictPackageJSON(index) as? [JSON] else { throw packageError("预览内容已变化") }
@@ -385,7 +393,7 @@ nonisolated struct PackageLibrary {
         }
         if let previous = existing.first(where: { $0.installation == pack.installation }) {
             guard previous.id == pack.id else { throw PocketError("同版本已安装且内容有差异，请核对版本") }
-            if trust.status == .signed, let key = trust.key { try store.trust(key) }
+            if !trustedSync, trust.status == .signed, let key = trust.key { try store.trust(key) }
             try? files.removeItem(at: pendingFile(pack.id))
             preview.discard()
             clearRemoved(type: pack.packageType, packageID: pack.packageID, version: pack.version)
@@ -395,7 +403,7 @@ nonisolated struct PackageLibrary {
         let target = root.appendingPathComponent(pack.id)
         try files.moveItem(at: pack.folder, to: target)
         do {
-            if trust.status == .signed, let key = trust.key { try store.trust(key) }
+            if !trustedSync, trust.status == .signed, let key = trust.key { try store.trust(key) }
         } catch {
             try files.moveItem(at: target, to: pack.folder)
             throw error
@@ -403,6 +411,25 @@ nonisolated struct PackageLibrary {
         try? files.removeItem(at: pendingFile(pack.id))
         clearRemoved(type: pack.packageType, packageID: pack.packageID, version: pack.version)
         return try ResourcePack(target, publisherSource: publisherSource)
+    }
+
+    func installStagedObjects(stage: URL, expectedType: String, expectedContentHash: String) throws -> ResourcePack {
+        let manifest = try Data(contentsOf: stage.appendingPathComponent("manifest.json"))
+        let index = try Data(contentsOf: stage.appendingPathComponent("files.json"))
+        guard PackageArchive.contentHash(manifest: manifest, files: index) == expectedContentHash else {
+            throw packageError("资源包清单摘要不匹配")
+        }
+        // Share local IDs, payload validation and installation with the archive path.
+        let preview = try preparePreview { destination in
+            try files.createDirectory(at: root, withIntermediateDirectories: true)
+            try files.moveItem(at: stage, to: destination)
+            return Set(try files.subpathsOfDirectory(atPath: destination.path).filter { path in
+                try destination.appendingPathComponent(path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+            })
+        }
+        defer { preview.discard() }
+        guard preview.pack.packageType == expectedType else { throw packageError("资源包类型不匹配") }
+        return try install(preview, trustedSync: true)
     }
 
     private func tombstoneURL(type: String, packageID: String, version: String) -> URL {

@@ -343,6 +343,11 @@ struct GroupPage: View {
         let people = row.rows("participants")
         let confirmed = row["confirmed"] as? [String] ?? []
         Section(row.string("topic")) {
+            if lines.isEmpty {
+                Text("等待角色开始讨论…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             ForEach(lines.indices, id: \.self) { i in
                 VStack(alignment: .leading) {
                     Text(lines[i].string("name")).font(.caption).foregroundStyle(.secondary)

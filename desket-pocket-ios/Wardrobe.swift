@@ -8,6 +8,7 @@ struct Wardrobe: View {
     @Environment(Pocket.self) private var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.themeAccent) private var themeAccent
+    @Environment(\.themeAccentForeground) private var themeAccentForeground
     @State private var comparing = false
     @State private var discard = false
     private var wardrobe: JSON { app.view.object("wardrobe") }
@@ -85,7 +86,7 @@ struct Wardrobe: View {
 
                 Text(comparing ? "当前搭配" : (dirty ? "试穿中" : "预览"))
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(comparing ? .white : (dirty ? themeAccent : .secondary))
+                    .foregroundStyle(comparing ? themeAccentForeground : (dirty ? themeAccent : .secondary))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(

@@ -102,8 +102,21 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     }
     private var peers: [String: [String]] { defaults.dictionary(forKey: "mesh.peers") as? [String: [String]] ?? [:] }
     private var blocked: Set<String> { Set(defaults.stringArray(forKey: "mesh.removed") ?? []) }
+    private var epochs: [String: Int] {
+        guard let raw = defaults.dictionary(forKey: "mesh.epochs") else { return [:] }
+        var out: [String: Int] = [:]
+        for (k, v) in raw where valid(k) {
+            if let num = v as? Int, num >= 0, num <= 1_000_000 { out[k] = num }
+            else if let num = v as? NSNumber, num.intValue >= 0, num.intValue <= 1_000_000 { out[k] = num.intValue }
+        }
+        return out
+    }
     func link(_ owner: String) -> String { defaults.string(forKey: "mesh.owner." + owner) ?? "" }
     func link(_ owner: String, _ member: String) { defaults.set(member, forKey: "mesh.owner." + owner) }
+    func unlink(_ owner: String) {
+        defaults.removeObject(forKey: "mesh.owner." + owner)
+        defaults.removeObject(forKey: "mesh.platform." + owner)
+    }
     func nearby(_ member: String) -> [String] { defaults.stringArray(forKey: "mesh.near." + member) ?? [] }
     func routes(_ member: String) -> [String] { removed(member) ? [] : (peers[member] ?? []) }
     func match(_ name: String) -> String? {
@@ -120,10 +133,23 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     func known(_ member: String) -> Bool { !removed(member) && peers[member] != nil }
     func resetIfEmpty() {
         lock.lock(); defer { lock.unlock() }
-        guard peers.isEmpty, (defaults.dictionary(forKey: "pocket.listener.v1") ?? [:]).isEmpty,
-            (defaults.stringArray(forKey: "trusted.pocket.peer.") ?? []).isEmpty else { return }
+        let listenerEmpty = (defaults.dictionary(forKey: "pocket.listener.v1") ?? [:]).isEmpty
+        let outboundList = defaults.stringArray(forKey: "trusted.pocket.peer.") ?? []
+        let activeOutbound = outboundList.filter { !blocked.contains($0) }
+        guard listenerEmpty, activeOutbound.isEmpty else { return }
+        if !outboundList.isEmpty { defaults.removeObject(forKey: "trusted.pocket.peer.") }
         defaults.removeObject(forKey: "mesh.id")
+        defaults.removeObject(forKey: "mesh.peers")
         defaults.removeObject(forKey: "mesh.removed")
+        defaults.removeObject(forKey: "mesh.epochs")
+    }
+    func removeLocally(_ member: String) {
+        guard !member.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        var current = peers
+        current[member] = nil
+        defaults.set(current, forKey: "mesh.peers")
+        defaults.removeObject(forKey: "mesh.near." + member)
     }
     func forget(_ member: String) {
         guard !member.isEmpty else { return }
@@ -131,7 +157,16 @@ nonisolated final class PocketGroup: @unchecked Sendable {
         var current = peers
         current[member] = nil
         defaults.set(current, forKey: "mesh.peers")
-        defaults.set(Array(blocked.union([member])), forKey: "mesh.removed")
+        defaults.removeObject(forKey: "mesh.near." + member)
+        var nextEpochs = epochs
+        for item in blocked where valid(item) && nextEpochs[item] == nil { nextEpochs[item] = 1 }
+        if valid(member) {
+            let prev = nextEpochs[member] ?? 0
+            nextEpochs[member] = prev % 2 == 1 ? prev : prev + 1
+        }
+        let nextRemoved = Set(nextEpochs.filter { $0.value % 2 == 1 }.keys).union(valid(member) ? [member] : [])
+        defaults.set(nextEpochs, forKey: "mesh.epochs")
+        defaults.set(Array(nextRemoved), forKey: "mesh.removed")
     }
     static func alias(_ pin: String, _ salt: String) -> String {
         "dk-" + salt + "-" + Data((salt + pin).utf8).digest.prefix(16)
@@ -139,21 +174,64 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     private func valid(_ value: String) -> Bool { value.count == 43 && BoundCode.decodeBase64URL(value)?.count == 32 }
     func packet() -> JSON {
         guard !pin.isEmpty else { return [:] }
-        return ["id": id, "self": pin, "endpoints": endpoints, "removed": Array(blocked),
-                "peers": peers.map { ["pin": $0.key, "endpoints": Array($0.value.prefix(4))] as JSON }]
+        let activePeers = peers.filter { !blocked.contains($0.key) }
+        if activePeers.isEmpty {
+            return ["id": "", "self": pin, "endpoints": endpoints, "removed": [] as [String], "peers": [] as [JSON]]
+        }
+        var out: JSON = ["id": id, "self": pin, "endpoints": endpoints, "removed": Array(blocked),
+                "peers": activePeers.map { ["pin": $0.key, "endpoints": Array($0.value.prefix(4))] as JSON }]
+        let currentEpochs = epochs
+        if !currentEpochs.isEmpty { out["epochs"] = currentEpochs }
+        return out
     }
     @discardableResult func receive(_ data: JSON, expected: String = "", owner: String = "", joining: Bool = false, established: Bool = false) throws -> Bool {
         guard !data.isEmpty, !pin.isEmpty else { return false }
         lock.lock(); defer { lock.unlock() }
         let source = data.string("self"), group = data.string("id")
         let known = expected.isEmpty ? link(owner) : expected
+        let otherPeers = peers.keys.filter { $0 != source }
+        let canAdoptGroup = joining && otherPeers.isEmpty && valid(group)
         guard valid(source), source != pin, known.isEmpty || source == known,
-              group.isEmpty || (valid(group) && (established || id.isEmpty || group == id)) else {
+              group.isEmpty || (valid(group) && (established || id.isEmpty || group == id || canAdoptGroup)) else {
             throw PocketError("设备组身份不匹配")
         }
-        var removed = blocked
-        if !joining { removed.formUnion((data["removed"] as? [String] ?? []).prefix(128).filter(valid)) }
-        guard !removed.contains(source), !removed.contains(pin), removed.count <= 128 else { throw PocketError("设备已移出组") }
+        var nextEpochs = epochs
+        for item in blocked where valid(item) && nextEpochs[item] == nil { nextEpochs[item] = 1 }
+        var inputEpochs: [String: Int] = [:]
+        if let rawEpochs = data["epochs"] as? [String: Any] {
+            for (k, v) in rawEpochs where valid(k) {
+                if inputEpochs.count >= 128 { break }
+                if let n = v as? Int, n >= 0, n <= 1_000_000 { inputEpochs[k] = n }
+                else if let n = v as? NSNumber, n.intValue >= 0, n.intValue <= 1_000_000 { inputEpochs[k] = n.intValue }
+            }
+        }
+        if joining {
+            // Explicit QR pairing pardons a previously removed device by bumping its epoch to an even number.
+            let sourceVer = max(nextEpochs[source] ?? 0, inputEpochs[source] ?? 0)
+            if sourceVer > 0 {
+                nextEpochs[source] = sourceVer % 2 == 1 ? sourceVer + 1 : sourceVer
+            }
+            let selfVer = max(nextEpochs[pin] ?? 0, inputEpochs[pin] ?? 0)
+            if selfVer > 0 {
+                nextEpochs[pin] = selfVer % 2 == 1 ? selfVer + 1 : selfVer
+            }
+        } else {
+            for (k, v) in inputEpochs {
+                if (nextEpochs[k] ?? 0) < v && (nextEpochs.count < 128 || nextEpochs[k] != nil) {
+                    nextEpochs[k] = v
+                }
+            }
+            for item in (data["removed"] as? [String] ?? []).prefix(128).filter(valid) {
+                if nextEpochs[item] == nil && nextEpochs.count < 128 { nextEpochs[item] = 1 }
+            }
+        }
+        let removed = Set(nextEpochs.filter { $0.value % 2 == 1 }.keys)
+        guard removed.count <= 128 else { throw PocketError("组内移除记录过多") }
+        if !joining {
+            guard !removed.contains(source), !removed.contains(pin) else {
+                throw PeerError(kind: .forbidden, message: "设备已移出组", revoked: true)
+            }
+        }
         var rows = peers.filter { !removed.contains($0.key) }
         func add(_ key: String, _ addresses: Any?) {
             guard valid(key), key != pin, !removed.contains(key), rows[key] != nil || rows.count < 32 else { return }
@@ -182,11 +260,18 @@ nonisolated final class PocketGroup: @unchecked Sendable {
         add(source, data["endpoints"])
         if !joining { for row in data.rows("peers").prefix(32) { add(row.string("pin"), row["endpoints"]) } }
         if !owner.isEmpty { link(owner, source) }
-        let groupID = [id, group].filter { !$0.isEmpty }.min() ?? pin
-        if rows == peers && removed == blocked && groupID == id { return false }
+        let groupID: String
+        if canAdoptGroup {
+            groupID = group
+        } else {
+            groupID = [id, group].filter { !$0.isEmpty }.min() ?? pin
+        }
+        if rows == peers && removed == blocked && nextEpochs == epochs && groupID == id { return false }
         defaults.set(groupID, forKey: "mesh.id")
         defaults.set(rows, forKey: "mesh.peers")
         defaults.set(Array(removed), forKey: "mesh.removed")
+        if nextEpochs.isEmpty { defaults.removeObject(forKey: "mesh.epochs") }
+        else { defaults.set(nextEpochs, forKey: "mesh.epochs") }
         return true
     }
     private func proof(_ caller: String, _ target: String, _ nonce: String) -> Data {
@@ -311,6 +396,8 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     private var resolving = [String: NetService]()
     private var found = [String]()
     private var timer: Task<Void, Never>?
+    // Strong self-retention while active so ARC does not deallocate the browser before finish().
+    private var retainedSelf: PinBrowser?
 
     init(targetPin: String, completion: @escaping ([String]) -> Void) {
         self.targetPin = targetPin
@@ -318,6 +405,7 @@ nonisolated final class PocketGroup: @unchecked Sendable {
     }
 
     func start(timeout: Double) {
+        retainedSelf = self
         let browser = NetServiceBrowser()
         self.browser = browser
         browser.delegate = self
@@ -335,9 +423,13 @@ nonisolated final class PocketGroup: @unchecked Sendable {
         browser = nil
         resolving.values.forEach { $0.stop() }
         resolving.removeAll()
-        let cb = completion
+        guard let cb = completion else {
+            retainedSelf = nil
+            return
+        }
         completion = nil
-        cb?(found)
+        retainedSelf = nil
+        cb(found)
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {

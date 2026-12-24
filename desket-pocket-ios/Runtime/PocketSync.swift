@@ -341,7 +341,7 @@ nonisolated enum SyncProtocol {
     }
 
     static func retryDelay(failures: Int) -> TimeInterval {
-        [0, 1, 3, 8, 15, 30, 60][min(6, max(0, failures))]
+        [0, 1, 3, 10, 60, 300][min(5, max(0, failures))]
     }
 
     /// Computes remaining wait before next scheduled sync attempt.
@@ -412,8 +412,11 @@ nonisolated final class SyncCoordinator: Sendable {
         guard let invite = BoundCode.parseInvite(raw) else {
             throw PocketError("配对邀请格式无效")
         }
-        guard !store.contains(invite.fingerprint) else { throw PocketError("此设备已在设备组中") }
         if !client.allowLoopback { PocketGroup.shared.pin = try ListenerIdentity.load().1 }
+        PocketGroup.shared.resetIfEmpty()
+        if !PocketGroup.shared.pin.isEmpty && invite.fingerprint == PocketGroup.shared.pin {
+            throw PocketError("不能扫描本机自己的配对码")
+        }
         let direct = invite.endpoints.filter { !$0.hasPrefix("0.0.0.0:") }
 
         func attemptPair(_ candidates: [String]) async throws -> (address: String, scopes: Set<String>) {
@@ -424,25 +427,27 @@ nonisolated final class SyncCoordinator: Sendable {
             let fast = ordered.count > 1
             var lastError: Error = PocketError("无法连接对方设备，请检查同一网络或防火墙")
             for endpoint in ordered {
+                let resp: JSON
                 do {
-                    let resp = try await client.post(
+                    resp = try await client.post(
                         endpoint: endpoint, fingerprint: invite.fingerprint, bearer: invite.token,
                         route: "pair", body: ["platform": "iOS", "addresses": localAdvertisedEndpoints(), "mesh": PocketGroup.shared.packet()], fastConnect: fast)
-                    let token = resp.string("token")
-                    guard BoundCode.decodeBase64URL(token)?.count == 32 else {
-                        throw PocketError("对方返回的配对凭据无效")
-                    }
-                    try PocketGroup.shared.receive(resp.object("mesh"), expected: invite.fingerprint, joining: true)
-                    let desktopAddrs = resp["addresses"] as? [String] ?? []
-                    try savePairing(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token, advertised: candidates + desktopAddrs)
-                    // Send hello so desktop pairing ring closes to green checkmark
-                    _ = try? await hello(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token)
-                    return (endpoint, store.scopes)
-                } catch let err as PeerError where err.kind == .forbidden {
+                } catch let err as PeerError where err.kind == .forbidden || err.kind == .protocolError {
                     throw err
                 } catch {
                     lastError = error
+                    continue
                 }
+                let token = resp.string("token")
+                guard BoundCode.decodeBase64URL(token)?.count == 32 else {
+                    throw PocketError("对方返回的配对凭据无效")
+                }
+                try PocketGroup.shared.receive(resp.object("mesh"), expected: invite.fingerprint, joining: true)
+                let desktopAddrs = resp["addresses"] as? [String] ?? []
+                try savePairing(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token, advertised: candidates + desktopAddrs)
+                // Send hello so desktop pairing ring closes to green checkmark
+                _ = try? await hello(endpoint: endpoint, fingerprint: invite.fingerprint, bearer: token)
+                return (endpoint, store.scopes)
             }
             throw lastError
         }
@@ -450,7 +455,9 @@ nonisolated final class SyncCoordinator: Sendable {
         if !direct.isEmpty {
             do {
                 return try await attemptPair(direct)
-            } catch let err as PeerError where err.kind == .forbidden {
+            } catch let err as PeerError where err.kind == .forbidden || err.kind == .protocolError {
+                throw err
+            } catch let err as PocketError {
                 throw err
             } catch {
                 if !client.allowLoopback {
@@ -467,7 +474,9 @@ nonisolated final class SyncCoordinator: Sendable {
     }
 
     func pair(address: String, fingerprint: String, pin: String) async throws -> (address: String, scopes: Set<String>) {
-        guard !store.contains(fingerprint) else { throw PocketError("此设备已在设备组中") }
+        if !PocketGroup.shared.pin.isEmpty && fingerprint == PocketGroup.shared.pin {
+            throw PocketError("不能连接本机设备")
+        }
         guard pin.range(of: "^\\d{8}$", options: .regularExpression) != nil else {
             throw PocketError("请输入 8 位数字配对码")
         }
@@ -485,7 +494,7 @@ nonisolated final class SyncCoordinator: Sendable {
     }
 
     private func savePairing(endpoint: String, fingerprint: String, bearer: String, advertised: [String]) throws {
-        try store.add(fingerprint: fingerprint, bearer: bearer, endpoint: endpoint)
+        try store.add(fingerprint: fingerprint, bearer: bearer, endpoint: endpoint, replacing: true)
         store.endpoints = PocketNet.cachedRoutes(
             current: endpoint, advertised: advertised, previous: store.endpoints, allowLoopback: client.allowLoopback)
         store.failures = 0
@@ -506,6 +515,7 @@ nonisolated final class SyncCoordinator: Sendable {
         let desktopNeedsReview: Bool
         let cursor: String
         let supportsWs: Bool
+        let supportsObjects: Bool
         let careActions: Bool
         let turns: Bool
         let addresses: [String]
@@ -533,6 +543,7 @@ nonisolated final class SyncCoordinator: Sendable {
             desktopNeedsReview: resp.flag("needsReview"),
             cursor: resp.string("cursor"),
             supportsWs: caps.contains("ws"),
+            supportsObjects: caps.contains("objects"),
             careActions: caps.contains("careAction"),
             turns: caps.contains("turns"),
             addresses: desktopAddrs)
@@ -667,6 +678,7 @@ nonisolated final class SyncCoordinator: Sendable {
         categories: [String],
         library: PackageLibrary,
         manual: Bool,
+        supportsObjects: Bool = false,
         resumeCacheDirectory: URL? = nil,
         onProgress: (@Sendable (String, Double) -> Void)? = nil
     ) async throws -> (downloaded: Int, uploaded: Int) {
@@ -737,6 +749,172 @@ nonisolated final class SyncCoordinator: Sendable {
                     try? fm.removeItem(at: url)
                 }
             }
+        }
+
+        if supportsObjects {
+            let remoteKeys = Set(remoteItems.map(\.key))
+            var localBlobs: [String: URL] = [:]
+            for pack in matchingInstalled {
+                let idxURL = pack.folder.appendingPathComponent("files.json")
+                guard let data = try? Data(contentsOf: idxURL),
+                      let rows = try? JSONSerialization.jsonObject(with: data) as? [JSON] else { continue }
+                for row in rows {
+                    let sha = row.string("sha256")
+                    let rel = row.string("path")
+                    if sha.count == 64, rel.hasPrefix("payload/"), localBlobs[sha] == nil {
+                        let url = pack.folder.appendingPathComponent(rel)
+                        if fm.fileExists(atPath: url.path) { localBlobs[sha] = url }
+                    }
+                }
+            }
+            var downloadedCount = 0
+            for item in remoteItems.sorted(by: { $0.type < $1.type }) {
+                try Task.checkCancellation()
+                if localKeys.contains(item.key) {
+                    if let existing = matchingInstalled.first(where: { $0.installation == item.key }), try existing.contentHash() != item.hash {
+                        throw PocketError("同版本资源内容不同，请核对 " + item.id)
+                    }
+                    continue
+                }
+                if library.isRemoved(type: item.type, packageID: item.id, version: item.version) { continue }
+                let plan = try await request(route: "resources", body: ["categories": sortedCats, "op": "plan", "hash": item.hash])
+                guard let manifestData = Data(base64Encoded: plan.string("manifest")),
+                      let filesData = Data(base64Encoded: plan.string("files")) else { throw PocketError("资源清单无效") }
+                let rows = try PackageArchive.objectIndex(manifest: manifestData, files: filesData, type: item.type, hash: item.hash)
+                let stage = library.root.appendingPathComponent(".sync-obj-\(item.hash)-\(UUID().uuidString)", isDirectory: true)
+                try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+                do {
+                    try manifestData.write(to: stage.appendingPathComponent("manifest.json"))
+                    try filesData.write(to: stage.appendingPathComponent("files.json"))
+                    if let sigData = Data(base64Encoded: plan.string("signature")), !sigData.isEmpty {
+                        try sigData.write(to: stage.appendingPathComponent("signature.json"))
+                    }
+                    var pathsBySha: [String: [String]] = [:]
+                    var bytesBySha: [String: Int64] = [:]
+                    for row in rows {
+                        let rel = try PackageArchive.path(row.string("path"))
+                        let sha = row.string("sha256")
+                        pathsBySha[sha, default: []].append(rel)
+                        bytesBySha[sha] = Int64(row.number("bytes"))
+                    }
+                    var missing: [String] = []
+                    for (sha, rels) in pathsBySha {
+                        if let existingURL = localBlobs[sha] {
+                            for rel in rels {
+                                let dst = stage.appendingPathComponent(rel)
+                                try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                try fm.copyItem(at: existingURL, to: dst)
+                            }
+                        } else {
+                            missing.append(sha)
+                        }
+                    }
+                    if !missing.isEmpty {
+                        let clientRef = client
+                        let fp = creds.fingerprint
+                        let tok = creds.bearer
+                        let pkgHash = item.hash
+                        let total = max(1, missing.count)
+                        let allPaths = pathsBySha
+                        let allBytes = bytesBySha
+                        try await withThrowingTaskGroup(of: Void.self) { group in
+                            var iter = missing.makeIterator()
+                            var completed = 0
+                            for _ in 0..<min(4, missing.count) {
+                                if let sha = iter.next() {
+                                    let rels = allPaths[sha] ?? []
+                                    let size = allBytes[sha] ?? 0
+                                    group.addTask {
+                                        let firstDest = stage.appendingPathComponent(rels[0])
+                                        try await clientRef.downloadObject(endpoint: endpoint, fingerprint: fp, bearer: tok, packageHash: pkgHash, sha256: sha, expectedBytes: size, target: firstDest)
+                                        for rel in rels.dropFirst() {
+                                            let dup = stage.appendingPathComponent(rel)
+                                            try FileManager.default.createDirectory(at: dup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                            try FileManager.default.copyItem(at: firstDest, to: dup)
+                                        }
+                                    }
+                                }
+                            }
+                            while try await group.next() != nil {
+                                completed += 1
+                                onProgress?("下载资源：\(item.id)", Double(completed) / Double(total))
+                                if let sha = iter.next() {
+                                    let rels = allPaths[sha] ?? []
+                                    let size = allBytes[sha] ?? 0
+                                    group.addTask {
+                                        let firstDest = stage.appendingPathComponent(rels[0])
+                                        try await clientRef.downloadObject(endpoint: endpoint, fingerprint: fp, bearer: tok, packageHash: pkgHash, sha256: sha, expectedBytes: size, target: firstDest)
+                                        for rel in rels.dropFirst() {
+                                            let dup = stage.appendingPathComponent(rel)
+                                            try FileManager.default.createDirectory(at: dup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                            try FileManager.default.copyItem(at: firstDest, to: dup)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ = try library.installStagedObjects(stage: stage, expectedType: item.type, expectedContentHash: item.hash)
+                    downloadedCount += 1
+                } catch {
+                    try? fm.removeItem(at: stage)
+                    throw error
+                }
+            }
+            var uploadedCount = 0
+            for pack in matchingInstalled.sorted(by: { $0.packageType < $1.packageType }) where !remoteKeys.contains(pack.installation) {
+                try Task.checkCancellation()
+                let manifestData = try Data(contentsOf: pack.folder.appendingPathComponent("manifest.json"))
+                let filesData = try Data(contentsOf: pack.folder.appendingPathComponent("files.json"))
+                let sigData = try? Data(contentsOf: pack.folder.appendingPathComponent("signature.json"))
+                let contentHash = try pack.contentHash()
+                var prepBody: JSON = [
+                    "categories": sortedCats, "op": "missing", "type": pack.packageType, "hash": contentHash,
+                    "manifest": manifestData.base64EncodedString(), "files": filesData.base64EncodedString(),
+                ]
+                if let sigData { prepBody["signature"] = sigData.base64EncodedString() }
+                let prep = try await request(route: "resources", body: prepBody)
+                let tid = prep.string("id")
+                let missing = prep["missing"] as? [String] ?? []
+                if !missing.isEmpty {
+                    let rows = try JSONSerialization.jsonObject(with: filesData) as? [JSON] ?? []
+                    var fileBySha: [String: (URL, Int64)] = [:]
+                    for row in rows {
+                        let sha = row.string("sha256")
+                        if fileBySha[sha] == nil {
+                            fileBySha[sha] = (pack.folder.appendingPathComponent(try PackageArchive.path(row.string("path"))), Int64(row.number("bytes")))
+                        }
+                    }
+                    let clientRef = client
+                    let fp = creds.fingerprint
+                    let tok = creds.bearer
+                    let map = fileBySha
+                    try await withThrowingTaskGroup(of: Void.self) { group in
+                        var iter = missing.makeIterator()
+                        for _ in 0..<min(4, missing.count) {
+                            if let sha = iter.next(), let (url, size) = map[sha] {
+                                group.addTask {
+                                    try await clientRef.uploadObject(endpoint: endpoint, fingerprint: fp, bearer: tok, transferID: tid, sha256: sha, source: url, expectedBytes: size)
+                                }
+                            }
+                        }
+                        while try await group.next() != nil {
+                            if let sha = iter.next(), let (url, size) = map[sha] {
+                                group.addTask {
+                                    try await clientRef.uploadObject(endpoint: endpoint, fingerprint: fp, bearer: tok, transferID: tid, sha256: sha, source: url, expectedBytes: size)
+                                }
+                            }
+                        }
+                    }
+                }
+                let commit = try await request(route: "resources", body: ["categories": sortedCats, "op": "commit-objects", "id": tid])
+                uploadedCount += Int(commit.number("added"))
+            }
+            if downloadedCount == 0 && uploadedCount == 0 && !remoteRevision.isEmpty {
+                store.setBaseline(localHash, for: baselineKey)
+                store.setRemoteRevision(remoteRevision, for: baselineKey)
+            }
+            return (downloadedCount, uploadedCount)
         }
 
         // 1. Download missing packages from desktop (skip tombstoned ones) with HTTP Range resume
@@ -873,15 +1051,9 @@ nonisolated final class SyncCoordinator: Sendable {
             }
             if !staged.isEmpty {
                 try library.validateDependencies(staged: staged.map(\.pack))
-                let needsReview = staged.contains { $0.trust.status != .verified }
                 for item in staged.sorted(by: { $0.pack.packageType < $1.pack.packageType }) {
                     guard let archive = stagedArchives[item.pack.id] else { throw packageError("待确认资源包缺失") }
-                    if needsReview {
-                        try library.queueReview(item, archive: archive)
-                        item.discard()
-                    } else {
-                        _ = try library.install(item)
-                    }
+                    _ = try library.install(item, trustedSync: true)
                     try? fm.removeItem(at: archive)
                 }
             }

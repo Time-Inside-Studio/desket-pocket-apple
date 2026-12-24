@@ -80,8 +80,25 @@ nonisolated enum PocketNet {
         return withUnsafeBytes(of: &addr) { Array($0) }
     }
 
+    static func stripZone(_ host: String) -> String {
+        let noZone = String(host.prefix { $0 != "%" })
+        if noZone.lowercased().hasPrefix("::ffff:") {
+            let tail = String(noZone.dropFirst(7))
+            if ipv4Bytes(tail) != nil { return tail }
+        }
+        return noZone
+    }
+
+    static func sameScope(peer: String, listener: String, allowLoopback: Bool = false) -> Bool {
+        guard let hostNet = classify(listener, allowLoopback: allowLoopback),
+              let peerNet = classify(peer, allowLoopback: allowLoopback) else { return false }
+        if hostNet == .ipv6 { return peerNet == .ipv6 || peerNet == .lan }
+        return peerNet == hostNet
+    }
+
     static func classify(_ host: String, allowLoopback: Bool = false) -> SyncNetwork? {
-        if let v4 = ipv4Bytes(host) {
+        let clean = stripZone(host)
+        if let v4 = ipv4Bytes(clean) {
             if allowLoopback && v4[0] == 127 { return .loopback }
             // Tailscale CGNAT 100.64.0.0/10 excluding service ranges
             if v4[0] == 100 && (v4[1] & 0xC0) == 0x40 {
@@ -94,7 +111,11 @@ nonisolated enum PocketNet {
             if v4[0] == 172 && (16...31).contains(v4[1]) { return .lan }
             return nil
         }
-        if let v6 = ipv6Bytes(host) {
+        if let v6 = ipv6Bytes(clean) {
+            if v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xFF && v6[11] == 0xFF {
+                let mapped = "\(v6[12]).\(v6[13]).\(v6[14]).\(v6[15])"
+                return classify(mapped, allowLoopback: allowLoopback)
+            }
             if allowLoopback && v6.dropLast().allSatisfy({ $0 == 0 }) && v6.last == 1 { return .loopback }
             // Tailscale IPv6 fd7a:115c:a1e0::/48
             if v6[0] == 0xFD && v6[1] == 0x7A && v6[2] == 0x11 && v6[3] == 0x5C && v6[4] == 0xA1 && v6[5] == 0xE0 {
@@ -274,7 +295,10 @@ nonisolated final class PeerStore: @unchecked Sendable {
         guard devices.contains(id) else { return }
         defaults.set(id, forKey: selectionKey)
     }
-    func add(fingerprint: String, bearer: String, endpoint: String, selectNew: Bool = true) throws {
+    func add(fingerprint: String, bearer: String, endpoint: String, selectNew: Bool = true, replacing: Bool = false) throws {
+        if replacing {
+            forgetMember(fingerprint)
+        }
         let known = devices
         guard !contains(fingerprint) else { throw PocketError("此设备已在组内，请从列表选择") }
         try writeCredentials(fingerprint: fingerprint, bearer: bearer, account: fingerprint)
@@ -283,6 +307,40 @@ nonisolated final class PeerStore: @unchecked Sendable {
         defaults.set(endpoint, forKey: key + "address")
         defaults.set(known + [fingerprint], forKey: devicesKey)
         if selectNew || known.isEmpty { defaults.set(fingerprint, forKey: selectionKey) }
+    }
+
+    func forgetMember(_ fingerprint: String) {
+        guard !fingerprint.isEmpty else { return }
+        if useKeychain { BackgroundResourceTransfer.forget(fingerprint) }
+        let rawList = defaults.stringArray(forKey: devicesKey) ?? (defaults.string(forKey: root + "address")?.isEmpty == false ? ["peer"] : [])
+        var matched = [String]()
+        for id in rawList {
+            let fp = defaults.string(forKey: namespace(id) + "fingerprint") ?? id
+            if id == fingerprint || fp == fingerprint {
+                matched.append(id)
+            }
+        }
+        if matched.isEmpty && defaults.string(forKey: root + "fingerprint") == fingerprint {
+            matched.append("peer")
+        }
+        for id in matched {
+            let ns = namespace(id)
+            if useKeychain {
+                var query = secQuery
+                query[kSecAttrAccount as String] = id
+                SecItemDelete(query as CFDictionary)
+            } else {
+                memoryCreds[id] = nil
+            }
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(ns) {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        let remaining = rawList.filter { !matched.contains($0) && !PocketGroup.shared.removed($0) }
+        defaults.set(remaining, forKey: devicesKey)
+        if matched.contains(selection) || !remaining.contains(selection) {
+            defaults.set(remaining.first ?? "peer", forKey: selectionKey)
+        }
     }
     private let keychainService: String
     private let useKeychain: Bool
@@ -583,6 +641,12 @@ nonisolated struct PeerError: LocalizedError {
     enum Kind { case forbidden, network, protocolError }
     let kind: Kind
     let message: String
+    let revoked: Bool
+    init(kind: Kind, message: String, revoked: Bool = false) {
+        self.kind = kind
+        self.message = message
+        self.revoked = revoked
+    }
     var errorDescription: String? { message }
 }
 
@@ -609,7 +673,9 @@ nonisolated struct PocketPeerClient: Sendable {
         switch route {
         case "resources": timeout = 120
         case "changes": timeout = 105
-        case "hello": timeout = net == .tailscale ? 4 : 2
+        case "leave": timeout = 1.5
+        case "hello": timeout = net == .tailscale ? 4 : 2.5
+        case "pair": timeout = fastConnect ? (net == .tailscale ? 6 : 5) : 10
         default: timeout = fastConnect ? (net == .tailscale ? 4 : 2.5) : 10
         }
 
@@ -644,18 +710,25 @@ nonisolated struct PocketPeerClient: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 403 {
-            let msg = (try? data.object().string("error")) ?? ""
-            throw PeerError(kind: .forbidden, message: msg.isEmpty ? "配对已失效或未获授权" : msg)
+            let obj = try? data.object()
+            let msg = obj?.string("error") ?? ""
+            let revoked = obj?.flag("revoked") == true || msg.contains("移出") || msg.contains("授权")
+            throw PeerError(kind: .forbidden, message: msg.isEmpty ? "配对已失效或未获授权" : msg, revoked: revoked)
         }
         guard status == 200 else {
-            let msg = (try? data.object().string("error")) ?? ""
+            let obj = try? data.object()
+            let msg = obj?.string("error") ?? ""
+            let revoked = obj?.flag("revoked") == true || msg.contains("移出")
+            if revoked {
+                throw PeerError(kind: .forbidden, message: msg.isEmpty ? "设备已移出组" : msg, revoked: true)
+            }
             throw PeerError(kind: .protocolError, message: msg.isEmpty ? "电脑返回 HTTP \(status)" : msg)
         }
         let result = try data.object()
         let bodyError = result.string("error")
         if !bodyError.isEmpty {
-            let isAuthError = bodyError.contains("授权") || bodyError.contains("重新配对")
-            throw PeerError(kind: isAuthError ? .forbidden : .protocolError, message: bodyError)
+            let isAuthError = result.flag("revoked") || bodyError.contains("授权") || bodyError.contains("重新配对") || bodyError.contains("移出")
+            throw PeerError(kind: isAuthError ? .forbidden : .protocolError, message: bodyError, revoked: result.flag("revoked") || bodyError.contains("移出"))
         }
         return result
     }
@@ -854,6 +927,92 @@ nonisolated struct PocketPeerClient: Sendable {
             totalSize: totalSize,
             onProgress: onProgress
         )
+    }
+
+    func downloadObject(
+        endpoint: String,
+        fingerprint: String,
+        bearer: String,
+        packageHash: String,
+        sha256: String,
+        expectedBytes: Int64,
+        target: URL
+    ) async throws {
+        guard let parsed = PocketNet.parseEndpoint(endpoint),
+            PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
+            let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/object?hash=\(packageHash)&sha=\(sha256)")
+        else { throw PeerError(kind: .protocolError, message: "无效的对象下载地址") }
+
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+
+        let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 300
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let (tempURL, response) = try await session.download(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let detail: String? = (try? Data(contentsOf: tempURL)).flatMap {
+                (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["error"] as? String
+            }.flatMap { $0.isEmpty ? nil : $0 }
+            try? FileManager.default.removeItem(at: tempURL)
+            throw PeerError(kind: .protocolError, message: detail.map { "对象下载失败 HTTP \(status)：\($0)" } ?? "对象下载失败 HTTP \(status)")
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let actualSize = (attrs[.size] as? Int64) ?? Int64((attrs[.size] as? Int) ?? 0)
+        let actualSha = try Self.sha256File(tempURL)
+        guard actualSize == expectedBytes && actualSha == sha256 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw PocketError("对象校验失败")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: target) }
+        try fm.moveItem(at: tempURL, to: target)
+    }
+
+    func uploadObject(
+        endpoint: String,
+        fingerprint: String,
+        bearer: String,
+        transferID: String,
+        sha256: String,
+        source: URL,
+        expectedBytes: Int64
+    ) async throws {
+        guard let parsed = PocketNet.parseEndpoint(endpoint),
+            PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
+            let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/object?id=\(transferID)&sha=\(sha256)")
+        else { throw PeerError(kind: .protocolError, message: "无效的对象上传地址") }
+
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = "PUT"
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        request.setValue(String(expectedBytes), forHTTPHeaderField: "Content-Length")
+
+        let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 300
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let (data, response) = try await session.upload(for: request, fromFile: source)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let msg = (try? data.object().string("error")) ?? ""
+            throw PeerError(kind: .protocolError, message: msg.isEmpty ? "对象上传失败 HTTP \(status)" : msg)
+        }
     }
 }
 

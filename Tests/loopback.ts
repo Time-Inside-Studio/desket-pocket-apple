@@ -7,16 +7,24 @@ import { createHash } from 'node:crypto';
 const runtime = createRequire(resolve(process.argv[2], 'dist/runtime/platform/pocket-sync.cjs'));
 const { SettingsRepository } = runtime('./settings-repository.cjs');
 const { createPocketSync } = runtime('./pocket-sync.cjs');
-const { verify } = runtime('./package-archive.cjs');
-const archives = await Promise.all(process.argv.slice(4).map(async (file) => {
-  const checked = await verify(realpathSync(file), { reviewKeys: new Map() });
+const { extract } = runtime('./package-archive.cjs');
+const { createPocketResources } = runtime('./pocket-resources.cjs');
+const archives = await Promise.all(process.argv.slice(4).map(async (file, index) => {
+  const folder = resolve(realpathSync(process.argv[3]), 'fixture-' + index);
+  const checked = await extract(realpathSync(file), folder, { reviewKeys: new Map() });
   const bytes = Buffer.from(await Bun.file(file).arrayBuffer());
-  return { item: { type: checked.manifest.packageType, id: checked.manifest.packageId,
+  return { checked, folder, item: { type: checked.manifest.packageType, id: checked.manifest.packageId,
     version: checked.manifest.version, hash: checked.contentHash }, bytes,
     sha: createHash('sha256').update(bytes).digest('hex') };
 }));
+const objects = createPocketResources({ packageService: { registry: {
+  state: { records: archives.map(value => value.checked) }, load() {},
+  objectRoot: (hash: string) => archives.find(value => value.item.hash === hash)!.folder,
+} } });
 const resources = {
+  handleObject: objects.handleObject,
   async handle(_route: string, input: any, enabled: string[]) {
+    if (input.op === 'plan') return objects.handle(_route, input, enabled);
     const available = archives.filter(({ item }) => enabled.includes(item.type === 'character' ? 'characters' : 'collections')
       && input.categories.includes(item.type === 'character' ? 'characters' : 'collections'));
     if (input.op === 'list') {
@@ -56,4 +64,4 @@ try {
       console.log(JSON.stringify({ count: status.totalCount, platform: status.peers[0]?.platform, online: status.onlineCount, realtime: status.realtime }));
     } else break;
   }
-} finally { sync.stop(); }
+} finally { sync.stop(); objects.stop(); }

@@ -154,6 +154,7 @@
     "DEAD_CODE_STRIPPING": "YES",
     "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
     "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
+    "DEVELOPMENT_TEAM": "9MV9DF2VFJ",
     "DRIVERKIT_DEPLOYMENT_TARGET": "27.3",
     "ENABLE_DEBUG_DYLIB[config=Debug]": "NO",
     "ENABLE_NS_ASSERTIONS[config=Release]": "NO",

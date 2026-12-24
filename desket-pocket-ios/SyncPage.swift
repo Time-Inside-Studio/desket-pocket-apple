@@ -106,12 +106,15 @@ struct SyncPage: View {
             presenting: removingTarget
         ) { item in
             Button("移出「\(item.title)」", role: .destructive) {
-                if item.kind == "in" {
-                    receiver.forget(item.id)
-                } else {
-                    sync.forget(id: item.id, app: app)
-                }
+                let target = item
                 removingTarget = nil
+                Task {
+                    if target.kind == "in" {
+                        await app.forgetDevice(incomingID: target.id)
+                    } else {
+                        await app.forgetDevice(outboundID: target.id)
+                    }
+                }
             }
         } message: { item in
             Text("将「\(item.title)」移出设备组后将停止同步，已同步的角色与聊天记录都会保留")
@@ -137,7 +140,7 @@ struct SyncPage: View {
                 Button { showScanner = true } label: {
                     Label("扫码加入", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.themeProminent)
                 Button {
                     receiver.start(app: app, invite: true)
                     showCode = true
@@ -214,7 +217,7 @@ struct SyncPage: View {
                         .frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.body.weight(.medium))
-                        Text(id == sync.exchangingID ? "正在同步…" : (realtime ? "实时在线" : (online ? "在线" : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id)))))
+                        Text(id == sync.exchangingID ? "正在同步…" : (realtime || online ? "已连接" : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id))))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -238,7 +241,7 @@ struct SyncPage: View {
                         .frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.body.weight(.medium))
-                        Text(realtime ? "实时在线" : "等待连接")
+                        Text(realtime ? "已连接" : "等待连接")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -295,7 +298,7 @@ struct SyncPage: View {
                 Button("查看结果") {
                     Task { await sync.pollPending(app: app) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.themeProminent)
                 .disabled(sync.running)
                 Button("撤回", role: .destructive) {
                     Task { await sync.cancelPending() }
@@ -418,7 +421,7 @@ struct SyncPage: View {
                     showScanner = false
                     Task { await sync.pair(invite: raw, app: app) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.themeProminent)
                 .disabled(inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
                 Button("取消") { showScanner = false }
             }.padding()
@@ -426,20 +429,44 @@ struct SyncPage: View {
     #endif
 }
 
+#if os(iOS)
+    nonisolated private enum QRCodeRenderer {
+        // Software CIContext avoids Metal pipeline creation stalls on the main thread when toggling QR mode.
+        private static let context = CIContext(options: [.useSoftwareRenderer: true])
+
+        static func render(_ text: String) -> UIImage? {
+            let filter = CIFilter.qrCodeGenerator()
+            filter.message = Data(text.utf8)
+            filter.correctionLevel = "Q"
+            guard let output = filter.outputImage,
+                  let cgImage = context.createCGImage(output, from: output.extent) else { return nil }
+            return UIImage(cgImage: cgImage)
+        }
+    }
+#endif
+
 private struct BoundCodeDisplayView: View {
     let invite: String
     @State private var compatQr = false
-    @State private var orbitAngle: Double = 0
+    @State private var marks: [BoundCode.ArcMark]?
+    @State private var renderedInvite = ""
+    #if os(iOS)
+        @State private var cachedQR: UIImage?
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
+    private var activeMarks: [BoundCode.ArcMark]? {
+        renderedInvite == invite ? marks : nil
+    }
+
     var body: some View {
-        let marks = BoundCode.encodeMarks(for: invite)
-        let showQr = compatQr || marks == nil
+        let currentMarks = activeMarks
+        let showQr = compatQr || (renderedInvite == invite && currentMarks == nil)
 
         VStack(spacing: 14) {
             if showQr {
                 #if os(iOS)
-                    if let image = qrImage(invite) {
+                    if let image = cachedQR {
                         Image(uiImage: image)
                             .interpolation(.none)
                             .resizable()
@@ -447,12 +474,15 @@ private struct BoundCodeDisplayView: View {
                             .padding(20)
                             .background(.white, in: RoundedRectangle(cornerRadius: 24))
                             .frame(maxWidth: 276)
-                            .accessibilityLabel("加入设备组的兼容二维码")
+                            .accessibilityLabel("加入设备组的通用二维码")
+                    } else {
+                        ProgressView()
+                            .frame(width: 276, height: 276)
                     }
                 #else
                     Text(invite).textSelection(.enabled)
                 #endif
-            } else if let marks {
+            } else if let currentMarks {
                 ZStack {
                     Circle().fill(Color.white).shadow(color: .black.opacity(0.08), radius: 12, y: 4)
                     Canvas { ctx, size in
@@ -468,7 +498,7 @@ private struct BoundCodeDisplayView: View {
 
                         // Data marks
                         let ink = Color(red: 0.09, green: 0.09, blue: 0.20)
-                        for mark in marks {
+                        for mark in currentMarks {
                             let rad = mark.radius * scale
                             if mark.startRad == mark.endRad {
                                 let px = center.x + rad * cos(mark.startRad)
@@ -496,13 +526,17 @@ private struct BoundCodeDisplayView: View {
                         ctx.fill(Path(ellipseIn: innerRect), with: .color(.white))
                         ctx.stroke(Path(ellipseIn: innerRect), with: .color(ink), lineWidth: 5.2 * scale)
                     }
-                    Circle()
-                        .stroke(
-                            Color(red: 0.40, green: 0.32, blue: 0.81),
-                            style: StrokeStyle(lineWidth: 3.2, lineCap: .round, dash: [76, 18, 22, 18, 44, 18])
-                        )
-                        .padding(8)
-                        .rotationEffect(.degrees(reducedMotion ? 0 : orbitAngle))
+                    TimelineView(.animation(paused: reducedMotion || showQr)) { timeline in
+                        let angle = reducedMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: 14.0) * (360.0 / 14.0)
+                        Circle()
+                            .stroke(
+                                Color(red: 0.40, green: 0.32, blue: 0.81),
+                                style: StrokeStyle(lineWidth: 3.2, lineCap: .round, dash: [76, 18, 22, 18, 44, 18])
+                            )
+                            .padding(8)
+                            .rotationEffect(.degrees(angle))
+                    }
 
                     Image("desket_icon")
                         .resizable()
@@ -512,18 +546,15 @@ private struct BoundCodeDisplayView: View {
                 }
                 .frame(width: 280, height: 280)
                 .accessibilityLabel("Desket Bound Code 配对码")
-                .onAppear {
-                    guard !reducedMotion else { return }
-                    withAnimation(.linear(duration: 14).repeatForever(autoreverses: false)) {
-                        orbitAngle = 360
-                    }
-                }
+            } else {
+                ProgressView()
+                    .frame(width: 280, height: 280)
             }
 
-            Text(showQr ? "通用二维码，请用另一台手机扫码" : "圆环配对码，请用另一台手机扫码")
+            Text(showQr ? "通用二维码，请用另一台设备扫码" : "圆环配对码，请用另一台设备扫码")
                 .font(.headline)
 
-            if marks != nil {
+            if currentMarks != nil {
                 HStack(spacing: 4) {
                     Button(compatQr ? "切换为圆环配对码" : "切换为通用二维码") {
                         compatQr.toggle()
@@ -537,15 +568,23 @@ private struct BoundCodeDisplayView: View {
                 }
             }
         }
-    }
-
-    #if os(iOS)
-        private func qrImage(_ text: String) -> UIImage? {
-            let filter = CIFilter.qrCodeGenerator()
-            filter.message = Data(text.utf8)
-            guard let output = filter.outputImage,
-                  let code = CIContext().createCGImage(output, from: output.extent) else { return nil }
-            return UIImage(cgImage: code)
+        .task(id: invite) {
+            let current = invite
+            #if os(iOS)
+                let computed = await Task.detached(priority: .userInitiated) { () -> ([BoundCode.ArcMark]?, UIImage?) in
+                    (BoundCode.encodeMarks(for: current), QRCodeRenderer.render(current))
+                }.value
+                guard !Task.isCancelled else { return }
+                marks = computed.0
+                cachedQR = computed.1
+            #else
+                let encoded = await Task.detached(priority: .userInitiated) {
+                    BoundCode.encodeMarks(for: current)
+                }.value
+                guard !Task.isCancelled else { return }
+                marks = encoded
+            #endif
+            renderedInvite = current
         }
-    #endif
+    }
 }

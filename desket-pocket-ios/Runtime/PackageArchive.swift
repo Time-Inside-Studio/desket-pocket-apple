@@ -36,6 +36,25 @@ nonisolated struct PackageArchive {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Both object transfer directions use the index covered by the v4 content hash.
+    static func objectIndex(manifest: Data, files: Data, type: String, hash: String) throws -> [JSON] {
+        guard contentHash(manifest: manifest, files: files) == hash else { throw PocketError("资源包清单摘要不匹配") }
+        guard let outer = try strictPackageJSON(manifest) as? JSON, outer.string("packageType") == type,
+              outer.object("fileIndex").string("sha256") == files.digest,
+              let rows = try strictPackageJSON(files) as? [JSON], (1...10_000).contains(rows.count) else { throw invalid }
+        var total: Int64 = 0
+        var paths = Set<String>()
+        for row in rows {
+            let rel = try path(row.string("path"))
+            guard rel.hasPrefix("payload/"), paths.insert(rel.lowercased()).inserted,
+                  row.string("sha256").range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                  let size = strictPackageInteger(row["bytes"]), size >= 0, size <= 64 * mib else { throw invalid }
+            total += size
+            guard total <= 512 * mib else { throw invalid }
+        }
+        return rows
+    }
+
     /// Writes a standard ZIP32 archive (stored method 0) from an installed v4 package folder.
     static func pack(folder: URL, to destination: URL) throws {
         let fm = FileManager.default

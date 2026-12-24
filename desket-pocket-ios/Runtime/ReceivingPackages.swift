@@ -11,10 +11,20 @@ actor ReceivingPackages {
         var preview: PackageLibrary.Preview?
         var written: Int { (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
     }
+    nonisolated private struct ObjectTransfer: @unchecked Sendable {
+        let id: String
+        let hash: String
+        let type: String
+        let dir: URL
+        let expectedBySha: [String: Int]
+        let pathsBySha: [String: [String]]
+        var present: Set<String>
+    }
     private let library: PackageLibrary
     private let directory: URL
     private var uploads: [String: Transfer] = [:]
     private var downloads: [String: Transfer] = [:]
+    private var objectUploads: [String: ObjectTransfer] = [:]
     private var busy = false
     private var closed = false
 
@@ -27,7 +37,30 @@ actor ReceivingPackages {
     func close() {
         closed = true
         for transfer in uploads.values { transfer.preview?.discard() }
+        for transfer in objectUploads.values { try? FileManager.default.removeItem(at: transfer.dir) }
+        objectUploads.removeAll()
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func localBlobMap(allowed: Set<String>) -> [String: URL] {
+        var map: [String: URL] = [:]
+        guard let items = try? library.installed() else { return map }
+        for item in items {
+            let cat = item.isCollection ? "collections" : "characters"
+            guard allowed.contains(cat) else { continue }
+            let indexURL = item.folder.appendingPathComponent("files.json")
+            guard let data = try? Data(contentsOf: indexURL),
+                  let rows = try? JSONSerialization.jsonObject(with: data) as? [JSON] else { continue }
+            for row in rows {
+                let sha = row.string("sha256")
+                let rel = row.string("path")
+                if sha.count == 64, rel.hasPrefix("payload/"), map[sha] == nil {
+                    let full = item.folder.appendingPathComponent(rel)
+                    if FileManager.default.fileExists(atPath: full.path) { map[sha] = full }
+                }
+            }
+        }
+        return map
     }
 
     func request(_ body: JSON, allowed: Set<String>) throws -> JSON {
@@ -39,6 +72,80 @@ actor ReceivingPackages {
         }
         let id = body.string("id")
         switch body.string("op") {
+        case "plan":
+            let hash = body.string("hash")
+            guard let item = try library.installed().first(where: { enabled($0.packageType) && (try? $0.contentHash()) == hash }) else { throw invalid }
+            let manifestData = try Data(contentsOf: item.folder.appendingPathComponent("manifest.json"))
+            let filesData = try Data(contentsOf: item.folder.appendingPathComponent("files.json"))
+            let sigURL = item.folder.appendingPathComponent("signature.json")
+            let sigData = try? Data(contentsOf: sigURL)
+            let rows = try JSONSerialization.jsonObject(with: filesData) as? [JSON] ?? []
+            var out: JSON = [
+                "hash": hash,
+                "type": item.packageType,
+                "manifest": manifestData.base64EncodedString(),
+                "files": filesData.base64EncodedString(),
+                "items": rows,
+            ]
+            if let sigData { out["signature"] = sigData.base64EncodedString() }
+            return out
+        case "missing":
+            let type = body.string("type")
+            let hash = body.string("hash")
+            guard enabled(type), hash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                  let manifestData = Data(base64Encoded: body.string("manifest")),
+                  let filesData = Data(base64Encoded: body.string("files")),
+                  manifestData.count <= 1024 * 1024, filesData.count <= 1024 * 1024 else { throw invalid }
+            let rows = try PackageArchive.objectIndex(manifest: manifestData, files: filesData, type: type, hash: hash)
+            let tid = UUID().uuidString.lowercased()
+            let dir = directory.appendingPathComponent("obj-" + tid, isDirectory: true)
+            let fm = FileManager.default
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try manifestData.write(to: dir.appendingPathComponent("manifest.json"))
+            try filesData.write(to: dir.appendingPathComponent("files.json"))
+            if let sigData = Data(base64Encoded: body.string("signature")), !sigData.isEmpty {
+                try sigData.write(to: dir.appendingPathComponent("signature.json"))
+            }
+            var expectedBySha: [String: Int] = [:]
+            var pathsBySha: [String: [String]] = [:]
+            for row in rows {
+                let rel = try PackageArchive.path(row.string("path"))
+                let sha = row.string("sha256")
+                guard rel.hasPrefix("payload/"), sha.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                      let bytes = strictPackageInteger(row["bytes"]) else { throw invalid }
+                expectedBySha[sha] = Int(bytes)
+                pathsBySha[sha, default: []].append(rel)
+            }
+            let existing = localBlobMap(allowed: ["characters", "collections"])
+            var present = Set<String>()
+            var missing: [String] = []
+            for (sha, rels) in pathsBySha {
+                if let localURL = existing[sha] {
+                    for rel in rels {
+                        let dst = dir.appendingPathComponent(rel)
+                        try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+                        try fm.copyItem(at: localURL, to: dst)
+                    }
+                    present.insert(sha)
+                } else {
+                    missing.append(sha)
+                }
+            }
+            objectUploads[tid] = ObjectTransfer(id: tid, hash: hash, type: type, dir: dir, expectedBySha: expectedBySha, pathsBySha: pathsBySha, present: present)
+            return ["id": tid, "missing": missing]
+        case "commit-objects":
+            guard let transfer = objectUploads[id], enabled(transfer.type) else { throw invalid }
+            guard transfer.present.count == transfer.expectedBySha.count else { throw PocketError("仍有未完成的文件对象") }
+            objectUploads.removeValue(forKey: id)
+            defer { try? FileManager.default.removeItem(at: transfer.dir) }
+            let manifestData = try Data(contentsOf: transfer.dir.appendingPathComponent("manifest.json"))
+            let outer = try JSONSerialization.jsonObject(with: manifestData) as? JSON ?? [:]
+            if library.isRemoved(type: transfer.type, packageID: outer.string("packageId"), version: outer.string("version")) {
+                return ["added": 0, "pending": 0]
+            }
+            _ = try library.installStagedObjects(stage: transfer.dir, expectedType: transfer.type, expectedContentHash: transfer.hash)
+            return ["added": 1, "pending": 0]
         case "list":
             let items = try library.installed().filter { enabled($0.packageType) }
             guard let offset = body["offset"] as? Int, (0...2048).contains(offset) else { throw invalid }
@@ -97,20 +204,14 @@ actor ReceivingPackages {
             let staged = uploads.filter { enabled($0.value.type) && $0.value.preview != nil }
             try library.validateDependencies(staged: staged.values.compactMap { $0.preview?.pack })
             var added = 0
-            var pending = 0
-            let needsReview = staged.values.contains { $0.preview?.trust.status != .verified }
             for (key, item) in staged.sorted(by: { $0.value.type < $1.value.type }) {
                 guard let preview = item.preview else { continue }
                 if library.isRemoved(type: item.type, packageID: preview.pack.packageID, version: preview.pack.version) { preview.discard() }
-                else if needsReview {
-                    try library.queueReview(preview, archive: item.file)
-                    preview.discard()
-                    pending += 1
-                } else { _ = try library.install(preview); added += 1 }
+                else { _ = try library.install(preview, trustedSync: true); added += 1 }
                 uploads[key] = nil
                 try? FileManager.default.removeItem(at: item.file)
             }
-            return ["added": added, "pending": pending]
+            return ["added": added, "pending": 0]
         default: throw invalid
         }
     }
@@ -120,6 +221,87 @@ actor ReceivingPackages {
             connection.send(content: data, completion: .contentProcessed { error in
                 if let error { completion.resume(throwing: error) } else { completion.resume() }
             })
+        }
+    }
+
+    func streamObject(
+        _ connection: NWConnection,
+        method: String,
+        query: [String: String],
+        headers: [String: String],
+        initial: Data,
+        allowed: Set<String>
+    ) async throws -> JSON? {
+        let invalid = PocketError("对象传输无效")
+        guard !closed, let sha = query["sha"], sha.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { throw invalid }
+        if method == "GET" {
+            guard let pkgHash = query["hash"], pkgHash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { throw invalid }
+            let item = try library.installed().first {
+                allowed.contains($0.isCollection ? "collections" : "characters") && (try? $0.contentHash()) == pkgHash
+            }
+            guard let item else { throw invalid }
+            let indexData = try Data(contentsOf: item.folder.appendingPathComponent("files.json"))
+            guard let rows = try JSONSerialization.jsonObject(with: indexData) as? [JSON],
+                  let row = rows.first(where: { $0.string("sha256") == sha }) else { throw invalid }
+            let rel = try PackageArchive.path(row.string("path"))
+            let fileURL = item.folder.appendingPathComponent(rel)
+            let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let header = "HTTP/1.1 200 OK\r\nContent-Length: \(size)\r\nContent-Type: application/octet-stream\r\nETag: \"\(sha)\"\r\nConnection: close\r\n\r\n"
+            try await write(Data(header.utf8), to: connection)
+            let fh = try FileHandle(forReadingFrom: fileURL)
+            defer { try? fh.close() }
+            while let chunk = try fh.read(upToCount: 262144), !chunk.isEmpty {
+                guard !closed else { throw invalid }
+                try await write(chunk, to: connection)
+            }
+            return nil
+        }
+        guard method == "PUT", let tid = query["id"], let transfer = objectUploads[tid],
+              allowed.contains(transfer.type == "collection" ? "collections" : "characters"),
+              let expectedBytes = transfer.expectedBySha[sha],
+              let rels = transfer.pathsBySha[sha], !rels.isEmpty,
+              let contentLen = Int(headers["content-length"] ?? ""), contentLen == expectedBytes,
+              contentLen >= initial.count else { throw invalid }
+        if headers["expect"]?.lowercased() == "100-continue" {
+            try await write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8), to: connection)
+        }
+        let fm = FileManager.default
+        let tmp = transfer.dir.appendingPathComponent(".blob-\(sha)-\(UUID().uuidString)")
+        guard fm.createFile(atPath: tmp.path, contents: nil) else { throw invalid }
+        do {
+            let fh = try FileHandle(forWritingTo: tmp)
+            defer { try? fh.close() }
+            if !initial.isEmpty { try fh.write(contentsOf: initial) }
+            var remaining = contentLen - initial.count
+            while remaining > 0 {
+                let length = min(remaining, 262144)
+                let bytes: Data = try await withCheckedThrowingContinuation { completion in
+                    connection.receive(minimumIncompleteLength: min(length, 65536), maximumLength: length) { chunk, _, _, error in
+                        if let chunk, !chunk.isEmpty { completion.resume(returning: chunk) }
+                        else if let error { completion.resume(throwing: error) }
+                        else { completion.resume(throwing: invalid) }
+                    }
+                }
+                guard bytes.count <= remaining else { throw invalid }
+                try fh.write(contentsOf: bytes)
+                remaining -= bytes.count
+            }
+            guard try PocketPeerClient.sha256File(tmp) == sha else { throw PocketError("对象校验失败") }
+            let firstDest = transfer.dir.appendingPathComponent(rels[0])
+            try fm.createDirectory(at: firstDest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: firstDest.path) { try? fm.removeItem(at: firstDest) }
+            try fm.moveItem(at: tmp, to: firstDest)
+            for rel in rels.dropFirst() {
+                let dup = transfer.dir.appendingPathComponent(rel)
+                try fm.createDirectory(at: dup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: dup.path) { try? fm.removeItem(at: dup) }
+                try fm.copyItem(at: firstDest, to: dup)
+            }
+            objectUploads[tid]?.present.insert(sha)
+            return ["sha256": sha, "bytes": expectedBytes, "complete": true]
+        } catch {
+            try? fm.removeItem(at: tmp)
+            throw error
         }
     }
 

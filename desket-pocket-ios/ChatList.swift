@@ -118,9 +118,23 @@ struct ChatList: View {
                         ContentUnavailableView {
                             Label("还没有角色", systemImage: "bubble.left.and.bubble.right")
                         } description: {
-                            Text("导入角色包后，即可随时开启文字或沉浸对话")
+                            Text("导入角色包，或连接其他设备同步已有角色")
                         } actions: {
-                            Button("导入角色包") { app.importing = true }.buttonStyle(.borderedProminent)
+                            Button("导入角色包") { app.importing = true }.buttonStyle(.themeProminent)
+                            Button("连接设备同步角色") { app.open(.sync) }.buttonStyle(.bordered)
+                        }
+                        .listRowBackground(Color.clear)
+                    } else if characters.isEmpty && !query.isEmpty && filter == 1 {
+                        ContentUnavailableView {
+                            Label("没有找到匹配的会话", systemImage: "bubble.left.and.bubble.right")
+                        } description: {
+                            Text("换个关键词试试，或清除筛选查看全部聊天")
+                        } actions: {
+                            Button("清除筛选") {
+                                query = ""
+                                filter = 0
+                            }
+                            .buttonStyle(.bordered)
                         }
                         .listRowBackground(Color.clear)
                     }
@@ -177,7 +191,35 @@ struct ChatList: View {
                         .buttonStyle(.plain)
                         .disabled(app.groups.task != nil)
                     }
+                    if filteredGroups.isEmpty && !query.isEmpty && filter == 2 {
+                        ContentUnavailableView {
+                            Label("没有找到匹配的会话", systemImage: "bubble.left.and.bubble.right")
+                        } description: {
+                            Text("换个关键词试试，或清除筛选查看全部聊天")
+                        } actions: {
+                            Button("清除筛选") {
+                                query = ""
+                                filter = 0
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .listRowBackground(Color.clear)
+                    }
                 }
+            }
+            if !app.characters.isEmpty && !query.isEmpty && filter == 0 && characters.isEmpty && filteredGroups.isEmpty {
+                ContentUnavailableView {
+                    Label("没有找到匹配的会话", systemImage: "bubble.left.and.bubble.right")
+                } description: {
+                    Text("换个关键词试试，或清除筛选查看全部聊天")
+                } actions: {
+                    Button("清除筛选") {
+                        query = ""
+                        filter = 0
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .listRowBackground(Color.clear)
             }
         }
         .grouped()

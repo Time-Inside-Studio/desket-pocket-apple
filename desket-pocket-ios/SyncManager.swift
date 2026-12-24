@@ -64,7 +64,7 @@ import SwiftUI
 
     func memberDetail(_ id: String) -> String {
         guard let member = id == selection ? self : members[id] else { return "" }
-        if member.wsConnected { return "实时在线" }
+        if member.wsConnected { return "已连接" }
         if !member.supportsWs && !member.activeCursor.isEmpty { return "在线" }
         if member.coordinator.store.failures > 0 && automatic { return "等待重试" }
         return member.lastSync.isEmpty ? "" : "上次同步：" + member.lastSync
@@ -211,6 +211,8 @@ import SwiftUI
         }
     }
 
+    private var protocolPaused = false
+
     func memberFound(_ pin: String, app: Pocket) {
         guard app.foreground, automatic, !needsReview, Date() >= (foundAt[pin] ?? .distantPast) else { return }
         foundAt[pin] = Date().addingTimeInterval(2)
@@ -321,6 +323,10 @@ import SwiftUI
                             onEvent: { [weak self, weak app] event in
                                 Task { @MainActor [weak self, weak app] in
                                     guard let self, let app, self.watchVersion == version else { return }
+                                    if event.string("type") == "removed" {
+                                        app.handleRemoteRemoval(pin: creds.fingerprint)
+                                        return
+                                    }
                                     if event.string("type") == "change" {
                                         let next = event.string("cursor")
                                         let kind = event.string("kind")
@@ -487,34 +493,77 @@ import SwiftUI
 
     func forget(id: String? = nil, app: Pocket) {
         guard !app.busy else { return }
-        if let id, id != selection {
-            coordinator.store.select(id)
+        Task { await app.forgetDevice(outboundID: id ?? selection) }
+    }
+
+    @discardableResult
+    func notifyAndForgetMember(_ idOrPin: String, notify: Bool) async -> String {
+        let targetID = idOrPin.isEmpty ? selection : idOrPin
+        let targetStore: PeerStore
+        let memberSocket: PocketPeerClient.LiveSocket?
+        if targetID == selection {
+            targetStore = coordinator.store
+            memberSocket = liveSocket
+        } else if let m = members[targetID] {
+            targetStore = m.coordinator.store
+            memberSocket = m.liveSocket
+        } else {
+            targetStore = coordinator.store.forMember(targetID)
+            memberSocket = nil
         }
-        resetDevice()
-        stopSchedulers()
-        PocketGroup.shared.forget(coordinator.store.serverFingerprint)
-        coordinator.store.clearAll()
-        PocketGroup.shared.resetIfEmpty()
-        if app.receiver.active { app.receiver.changed() }
+        let fp = targetStore.serverFingerprint.isEmpty ? (targetID == "peer" ? "" : targetID) : targetStore.serverFingerprint
+        let creds = targetStore.credentials()
+        let endpoint = targetStore.address
+        if notify {
+            if let sock = memberSocket {
+                sock.send(["type": "removed", "by": PocketGroup.shared.pin])
+            }
+            if let creds, !endpoint.isEmpty {
+                _ = try? await coordinator.client.post(
+                    endpoint: endpoint, fingerprint: creds.fingerprint, bearer: creds.bearer,
+                    route: "leave", body: ["pin": PocketGroup.shared.pin])
+            } else if memberSocket != nil {
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+        }
+        if targetID == selection || (!fp.isEmpty && fp == coordinator.store.serverFingerprint) {
+            resetDevice()
+            stopSchedulers()
+        }
+        if let removed = members.removeValue(forKey: targetID) {
+            removed.resetDevice()
+            removed.stopSchedulers()
+        }
+        if !fp.isEmpty, let removedByPin = members.removeValue(forKey: fp) {
+            removedByPin.resetDevice()
+            removedByPin.stopSchedulers()
+        }
+        if !fp.isEmpty {
+            coordinator.store.forgetMember(fp)
+        } else if targetID == selection {
+            coordinator.store.clearAll()
+        }
         activeCursor = ""
         conflicts.removeAll()
         preview = nil
         pendingID = nil
         pendingScope = nil
         pendingSentHash = nil
-        message = "已将设备移出设备组"
         #if os(iOS)
-            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgSyncIdentifier)
+            if coordinator.store.devices.isEmpty {
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgSyncIdentifier)
+            }
         #endif
         reloadFromStore()
-        restartSchedulers(app: app)
-        if automaticReady { scheduleMutationSync(immediate: true, app: app) }
+        return fp
     }
 
     // MARK: - Full Bidirectional Sync
 
     func syncNow(manual: Bool, app: Pocket, periodic: Bool = false) async {
         guard !running, !needsReview, !scopes.isEmpty, pendingID == nil, preview == nil, !app.busy, manual || automatic else { return }
+        if manual { protocolPaused = false }
+        guard !protocolPaused || manual else { return }
         running = true
         defer {
             running = false
@@ -761,7 +810,7 @@ import SwiftUI
                     if manual { publishSyncLive(subtitle: "检查资源包", progress: 0.72) }
                 #endif
                 let (dl, up) = try await coordinator.syncResources(
-                    categories: pkgCats, library: app.packageLibrary, manual: manual
+                    categories: pkgCats, library: app.packageLibrary, manual: manual, supportsObjects: hello.supportsObjects
                 ) { [weak self] detail, ratio in
                     #if os(iOS)
                         Task { @MainActor [weak self] in
@@ -829,10 +878,28 @@ import SwiftUI
                 if syncLiveShown { app.external.endProgress(kind: .sync) }
             #endif
             stopChangeWatcher()
+            if err.revoked {
+                let fp = coordinator.store.serverFingerprint
+                app.handleRemoteRemoval(pin: fp)
+                return
+            }
             coordinator.store.failures += 1
             syncFailures += 1
             message = "对方设备已取消配对或授权失效，请重新配对"
             app.recordIssue("sync.forbidden." + String(selection.prefix(8)), error: err)
+        } catch let err as PeerError where err.kind == .protocolError {
+            #if os(iOS)
+                if syncLiveShown { app.external.endProgress(kind: .sync) }
+            #endif
+            guard !Task.isCancelled else { return }
+            protocolPaused = true
+            syncFailures += 1
+            coordinator.store.failures = max(coordinator.store.failures + 1, 5)
+            coordinator.store.checkedAt = Date().timeIntervalSince1970
+            message = err.localizedDescription
+            if syncFailures <= 3 {
+                app.recordIssue("sync.protocol." + String(selection.prefix(8)), error: err)
+            }
         } catch {
             #if os(iOS)
                 if syncLiveShown { app.external.endProgress(kind: .sync) }
@@ -842,8 +909,10 @@ import SwiftUI
             syncFailures += 1
             coordinator.store.failures += 1
             if manual { message = error.localizedDescription }
-            let phase = connected ? "data" : "connect"
-            app.recordIssue("sync." + phase + "." + String(selection.prefix(8)), error: error)
+            if coordinator.store.failures <= 3 || coordinator.store.failures % 6 == 0 {
+                let phase = connected ? "data" : "connect"
+                app.recordIssue("sync." + phase + "." + String(selection.prefix(8)), error: error)
+            }
         }
     }
 

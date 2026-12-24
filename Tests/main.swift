@@ -650,7 +650,7 @@ let filledPref: JSON = ["address": "你", "relationship": "伙伴", "catchphrase
 precondition(SyncProtocol.direction(kind: .preferences, localValue: blankPref, remoteValue: filledPref, baseline: nil) == .pull)
 precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, remoteValue: blankPref, baseline: nil) == .push)
 precondition(SyncProtocol.direction(kind: .preferences, localValue: filledPref, remoteValue: ["address": "他", "relationship": "", "catchphrase": "", "notes": ""], baseline: nil) == .conflict)
-precondition((1...7).map { SyncProtocol.retryDelay(failures: $0) } == [1, 3, 8, 15, 30, 60, 60])
+precondition((1...7).map { SyncProtocol.retryDelay(failures: $0) } == [1, 3, 10, 60, 300, 300, 300])
 precondition(SyncProtocol.syncWait(lastCheckedAt: 100, failures: 0, quietMinutes: 0, now: 101) == 299)
 precondition(SyncProtocol.syncWait(lastCheckedAt: 100, failures: 1, quietMinutes: 0, now: 101) == 0)
 precondition(PocketNet.reconnectRoutes(["10.0.0.5:39761", "10.0.0.5:8000"]) == ["10.0.0.5:39761", "10.0.0.5:39763"])
@@ -852,3 +852,34 @@ precondition(!proofGroup.verify(proofCaller, nonce: "wrong", body: proofData))
 proofGroup.forget(proofCaller)
 precondition(!proofGroup.verify(proofCaller, nonce: proofData.string("nonce"), body: proofData))
 print("PASS · desktop group signature interoperability and revocation")
+
+// Verify IPv4-mapped IPv6 classification, explicit QR re-pair pardon & epoch convergence, and discoverPin completion.
+precondition(PocketNet.classify("::ffff:192.168.1.20") == .lan)
+precondition(PocketNet.sameScope(peer: "::ffff:192.168.1.20", listener: "192.168.1.10"))
+precondition(PocketNet.sameScope(peer: "100.64.1.2", listener: "100.64.1.3"))
+precondition(!PocketNet.sameScope(peer: "100.64.1.2", listener: "192.168.1.10"))
+
+let rejoinSuite = "desket.rejoin." + UUID().uuidString
+let rejoinPrefs = UserDefaults(suiteName: rejoinSuite)!
+defer { rejoinPrefs.removePersistentDomain(forName: rejoinSuite) }
+let rejoinGroup = PocketGroup(defaults: rejoinPrefs)
+rejoinGroup.pin = pins[0]
+try rejoinGroup.receive(["self": pins[1], "id": "", "endpoints": ["192.168.1.12:39761"]], owner: "B", joining: true)
+rejoinGroup.forget(pins[1])
+precondition(rejoinGroup.removed(pins[1]))
+// Explicit QR pairing pardons previously removed peer by advancing its epoch to even.
+try rejoinGroup.receive(["self": pins[1], "id": "", "endpoints": ["192.168.1.12:39761"]], owner: "B2", joining: true)
+precondition(!rejoinGroup.removed(pins[1]) && rejoinGroup.known(pins[1]))
+let rejoinStore = PeerStore(defaults: rejoinPrefs, useKeychain: false)
+try rejoinStore.add(fingerprint: pins[1], bearer: pins[2], endpoint: "192.168.1.12:39761")
+try rejoinStore.add(fingerprint: pins[1], bearer: pins[0], endpoint: "192.168.1.15:39761", replacing: true)
+precondition(rejoinStore.devices.count == 1 && rejoinStore.address == "192.168.1.15:39761")
+rejoinStore.forgetMember(pins[1])
+precondition(rejoinStore.devices.isEmpty)
+rejoinGroup.removeLocally(pins[1])
+rejoinGroup.resetIfEmpty()
+precondition(rejoinGroup.id.isEmpty)
+
+let discovered = await PocketGroup.discoverPin(pins[2], timeoutSeconds: 0.15)
+precondition(discovered.isEmpty)
+print("PASS · IPv4-mapped IPv6 scope, QR re-pair pardon, PeerStore replace/forget, and discoverPin completion")

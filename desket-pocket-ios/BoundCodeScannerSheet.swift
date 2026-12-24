@@ -427,7 +427,7 @@ import SwiftUI
                         UIApplication.shared.open(url)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.themeProminent)
                 .controlSize(.large)
 
                 Button("改用文本邀请配对") { showManual = true }
@@ -444,7 +444,7 @@ import SwiftUI
                 description: "可以直接从对方设备「设备同步」复制邀请链接进行配对"
             ) {
                 Button("粘贴配对邀请") { showManual = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.themeProminent)
                     .controlSize(.large)
             }
         }
