@@ -1,8 +1,12 @@
 <div align="center">
 
-<img src="desket-pocket-ios/Assets.xcassets/desket_icon.imageset/desket_icon.png" width="104" alt="Desket Pocket">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/desket-pocket-b1-framed-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/desket-pocket-b1-framed-light.png">
+  <img src="docs/assets/logo/desket-pocket-b1-framed-light.png" height="72" alt="Desket Pocket">
+</picture>
 
-# Desket Pocket for Apple
+### for Apple
 
 [简体中文](README.md) · English
 

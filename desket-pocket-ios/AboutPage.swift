@@ -40,16 +40,28 @@ struct AboutPage: View {
         Form {
             Section {
                 HStack(spacing: 16) {
-                    Image("desket_icon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .shadow(color: themeAccent.opacity(0.18), radius: 10, y: 4)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.primary.opacity(0.055))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                            )
+                        Image("desket_icon")
+                            .resizable()
+                            .scaledToFit()
+                            .padding(8)
+                    }
+                    .frame(width: 64, height: 64)
+                    .shadow(color: themeAccent.opacity(0.12), radius: 8, y: 3)
+                    .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Desket Pocket")
-                            .font(.title2.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image("desket_pocket_wordmark")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 22)
+                            .accessibilityLabel("Desket Pocket")
                         Text("Time Inside Studio")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)

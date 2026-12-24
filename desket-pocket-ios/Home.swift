@@ -24,9 +24,20 @@ struct StartPrompt: View {
                 }
                 .accessibilityHidden(true)
 
-                VStack(spacing: 8) {
-                    Text(first ? "欢迎来到 Desket Pocket" : "选择一位伙伴")
-                        .font(.title2.bold())
+                VStack(spacing: 10) {
+                    if first {
+                        Text("欢迎来到")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Image("desket_pocket_wordmark")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 26)
+                            .accessibilityLabel("Desket Pocket")
+                    } else {
+                        Text("选择一位伙伴")
+                            .font(.title2.bold())
+                    }
                     Text(
                         first
                             ? "导入角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装"
