@@ -72,3 +72,6 @@
 "公钥文件过大" = "The public key file is too large.";
 "请重新核对公钥" = "Review the public key again.";
 "待确认资源包缺失" = "A package awaiting review is missing.";
+"beta_notice_title" = "Beta version notice";
+"beta_notice_description" = "This is a beta version and does not represent the quality of the final release. It may contain more bugs than usual; please report any issues you encounter.\nThis project is free and open source. If you paid for it, please report the source immediately!\nPlease do not distribute it before the official public release. Thank you for understanding!";
+"beta_notice_confirm" = "I understand";

@@ -88,6 +88,7 @@ enum Page: String, Hashable, CaseIterable {
     var sending = ""
     var streaming = ""
     var service = ModelService.load()
+    var savingModel = false
     var assistSettings = AssistSettings.load()
     var suggestedReplies: [String] = []
     var draftCompletion = ""

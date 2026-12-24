@@ -59,6 +59,9 @@ try {
       sync.stop();
       const next = await sync.command('pocket-start', {});
       console.log(next.endpoints[0]);
+    } else if (line === 'change') {
+      sync.changed('model');
+      console.log('queued');
     } else if (line === 'status') {
       const status = sync.summary();
       console.log(JSON.stringify({ count: status.totalCount, platform: status.peers[0]?.platform, online: status.onlineCount, realtime: status.realtime }));

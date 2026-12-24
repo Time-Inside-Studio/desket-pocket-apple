@@ -350,6 +350,13 @@ struct Stage: View {
     }
 }
 
+private extension Pocket {
+    var conversationName: String {
+        let name = current?.name ?? view.string("name")
+        return name.isEmpty ? "对方" : name
+    }
+}
+
 private struct Composer: View {
     @Environment(Pocket.self) private var app
     @State private var addingAction = false
@@ -432,7 +439,8 @@ private struct Composer: View {
                     Image(systemName: "figure.walk")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField("描述附加动作（如：递上一杯热茶）", text: $app.action, axis: .vertical).lineLimit(1...3)
+                    TextField("附加动作", text: $app.action, prompt: Text("例如：递给对方一杯热茶"), axis: .vertical)
+                        .lineLimit(1...3)
                     Button("移除动作", systemImage: "xmark.circle.fill") {
                         app.action = ""
                         addingAction = false
@@ -458,7 +466,7 @@ private struct Composer: View {
                 .modifier(AssistanceDialogs(selection: $assist))
 
                 HStack(alignment: .bottom, spacing: 2) {
-                    TextField("说点什么…", text: $app.draft, axis: .vertical)
+                    TextField("和 \(app.conversationName) 说句话…", text: $app.draft, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...4).focused($focused).disabled(app.busy)
                         .padding(.vertical, 11).padding(.leading, 16)
                         .onChange(of: app.draft) { _, newValue in
@@ -503,9 +511,12 @@ struct Conversation: View {
         if let sessions { sessions() } else { app.open(.sessions) }
     }
 
-    private var headerTitle: String {
-        let name = app.current?.name ?? app.view.string("name")
-        return name.isEmpty ? "对话" : name
+    private var headerPlacement: ToolbarItemPlacement {
+        #if os(iOS)
+            .topBarLeading
+        #else
+            .principal
+        #endif
     }
 
     private var headerSubtitle: String {
@@ -529,7 +540,7 @@ struct Conversation: View {
                     .fill(Color.secondary.opacity(0.2))
                     .frame(width: 34, height: 34)
                     .overlay {
-                        Text(String(headerTitle.prefix(1)))
+                        Text(String(app.conversationName.prefix(1)))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
@@ -544,51 +555,63 @@ struct Conversation: View {
     }
 
     var body: some View {
-        TranscriptView()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .bottom) {
-                Composer(sessions: manage).padding(.horizontal, 12).padding(.bottom, 6).frame(maxWidth: 680)
-            }
-            .frame(maxWidth: 800)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 10) {
-                        headerAvatar
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(headerTitle)
-                                .font(.headline)
+        VStack(spacing: 0) {
+            TranscriptView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Composer(sessions: manage)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .frame(maxWidth: 680)
+        }
+        .frame(maxWidth: 800)
+        .compactTitle()
+        .toolbar {
+            ToolbarItem(placement: headerPlacement) {
+                HStack(spacing: 10) {
+                    headerAvatar.accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(app.conversationName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if !headerSubtitle.isEmpty {
+                            Text(headerSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(app.busy && !app.sending.isEmpty ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                                 .lineLimit(1)
-                            if !headerSubtitle.isEmpty {
-                                Text(headerSubtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(app.busy && !app.sending.isEmpty ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                                    .lineLimit(1)
-                            }
                         }
                     }
+                    .frame(maxWidth: 140, alignment: .leading)
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    HStack(spacing: 4) {
-                        Button(action: manage) {
-                            Label("管理会话", systemImage: "bubble.left.and.text.bubble.right")
-                                .labelStyle(.iconOnly)
-                        }
-                        .tooltipIcon("管理会话", systemImage: "bubble.left.and.text.bubble.right")
-                        .disabled(app.busy)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+            }
+            #if os(iOS)
+                .sharedBackgroundVisibility(.hidden)
+            #endif
+            ToolbarItem(placement: .primaryAction) {
+                HStack(spacing: 4) {
+                    Button(action: manage) {
+                        Label("管理会话", systemImage: "bubble.left.and.text.bubble.right")
+                            .labelStyle(.iconOnly)
+                    }
+                    .tooltipIcon("管理会话", systemImage: "bubble.left.and.text.bubble.right")
+                    .disabled(app.busy)
 
-                        if let close {
-                            Button(action: close) {
-                                Label("收起对话", systemImage: "xmark.circle.fill")
-                                    .labelStyle(.iconOnly)
-                                    .font(.title3)
-                            }
-                            .foregroundStyle(.secondary)
-                            .tooltipIcon("收起对话", systemImage: "xmark.circle.fill")
+                    if let close {
+                        Button(action: close) {
+                            Label("收起对话", systemImage: "xmark.circle.fill")
+                                .labelStyle(.iconOnly)
+                                .font(.title3)
                         }
+                        .foregroundStyle(.secondary)
+                        .tooltipIcon("收起对话", systemImage: "xmark.circle.fill")
                     }
                 }
             }
-            .onAppear { app.refreshAutoSuggestionsIfNeeded() }
+        }
+        .onAppear { app.refreshAutoSuggestionsIfNeeded() }
     }
 }
 
@@ -683,6 +706,7 @@ private struct TranscriptView: View {
     @Environment(\.themeAccent) private var themeAccent
     @AppStorage("useCollectionPalette") private var usePalette = true
     @AppStorage("showChatDebugInfo") private var showChatDebugInfo = false
+    private let endSpacing: CGFloat = 8
     @State private var atBottom = true
     @State private var debugItem: TranscriptDebugItem?
 
@@ -690,7 +714,7 @@ private struct TranscriptView: View {
         let offset = Int(app.view.number("historyOffset"))
         let rows = app.view.rows(offset > 0 ? "historyPage" : "messages")
         ScrollViewReader { proxy in
-            ZStack(alignment: .bottomTrailing) {
+            VStack(alignment: .trailing, spacing: 0) {
                 ScrollView {
                     LazyVStack(spacing: 12) {
                         if offset + rows.count < Int(app.view.number("historyTotal")) {
@@ -792,7 +816,7 @@ private struct TranscriptView: View {
                                 Image(systemName: "hand.wave")
                                     .font(.title2)
                                     .foregroundStyle(.secondary)
-                                Text("和 \(app.view.string("name")) 聊聊吧")
+                                Text("和 \(app.conversationName) 聊聊吧")
                                     .font(.subheadline.weight(.medium))
                                 Text("发句话即可开始对话，点 + 可添加附加动作")
                                     .font(.caption)
@@ -800,16 +824,20 @@ private struct TranscriptView: View {
                             }
                             .padding(.vertical, 32)
                         }
-                        Color.clear.frame(height: 1).id("end")
-                            .onAppear { atBottom = true }
-                            .onDisappear { atBottom = false }
+                        Color.clear.frame(height: endSpacing).id("end")
                     }
                     .padding(.horizontal, 14)
                     .padding(.top, 6)
-                    .padding(.bottom, 8)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                // Follow the latest message through keyboard and composer resizing only while at the end.
+                .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.visibleRect.maxY >= geometry.contentSize.height - endSpacing
+                } action: { _, visible in
+                    atBottom = visible
+                }
                 .onChange(of: app.view.rows("messages").last?.string("id")) { proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: app.streaming) { proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: app.busy) { proxy.scrollTo("end", anchor: .bottom) }

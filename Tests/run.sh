@@ -33,12 +33,12 @@ for index in {1..5}; do
     )
     signed_archives+=("$work/signed-$index.petpkg")
 done
-xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/main.swift -o "$work/check"
+xcrun swiftc desket-pocket-ios/Runtime/*.swift desket-pocket-ios/ModelService.swift Tests/main.swift -o "$work/check"
 "$work/check" "$work/character.petpkg" "$work/collection.petpkg" "${signed_archives[@]}"
 xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/PackageReceiving.swift -o "$work/receiving"
 "$work/receiving" "$work/character.petpkg" "$work/collection.petpkg"
 if [[ -f "$desktop/dist/runtime/platform/pocket-sync.cjs" ]]; then
     mkdir "$work/desktop"
-    xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/Loopback.swift -o "$work/loopback"
+    xcrun swiftc desket-pocket-ios/Runtime/*.swift desket-pocket-ios/ModelService.swift Tests/Loopback.swift -o "$work/loopback"
     "$work/loopback" "$desktop" "$work/desktop" "${signed_archives[0]}" "$work/collection.petpkg"
 fi

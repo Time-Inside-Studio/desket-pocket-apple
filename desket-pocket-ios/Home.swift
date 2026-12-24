@@ -243,6 +243,10 @@ struct Home: View {
                     .padding(.vertical, 10)
                 }
 
+                if app.hasSyncGroup {
+                    syncStatusBanner
+                }
+
                 Section("快捷陪伴") {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                         quickCard(title: "衣柜试穿", subtitle: "搭配与表情", symbol: Page.wardrobe.symbol, tint: .pink) {
@@ -272,10 +276,6 @@ struct Home: View {
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
                     .listRowBackground(Color.clear)
-
-                    if app.hasSyncGroup {
-                        syncStatusRow
-                    }
                 }
 
                 Section("空间管理") {
@@ -325,24 +325,26 @@ struct Home: View {
         }
     }
 
-    private var syncStatusRow: some View {
-        NavigationLink(value: Page.sync) {
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(syncDotColor)
-                    .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("设备同步")
-                        .font(.subheadline.weight(.semibold))
-                    Text(syncSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+    private var syncStatusBanner: some View {
+        Section {
+            NavigationLink(value: Page.sync) {
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(syncDotColor)
+                        .frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("设备同步")
+                            .font(.subheadline.weight(.semibold))
+                        Text(syncSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    syncStatusBadge
                 }
-                Spacer()
-                syncStatusBadge
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
         }
     }
 

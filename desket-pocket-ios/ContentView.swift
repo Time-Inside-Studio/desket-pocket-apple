@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @Binding var betaNoticePending: Bool
     @State private var app = Pocket()
     @Environment(\.scenePhase) private var phase
     @AppStorage("miniEnabled") private var mini = false
@@ -97,7 +98,7 @@ struct ContentView: View {
             PackageReview(item: item).environment(app).presentationDetents([.medium, .large])
         }
         .alert(
-            "Desket Pocket", isPresented: Binding(get: { app.failure != nil }, set: { if !$0 { app.failure = nil } })
+            "Desket Pocket", isPresented: Binding(get: { app.failure != nil && !betaNoticePending }, set: { if !$0 { app.failure = nil } })
         ) {
             Button("好") { app.failure = nil }
         } message: {
@@ -109,6 +110,17 @@ struct ContentView: View {
                     brandIntroSeen = true
                 }
             }
+        }
+        .alert(
+            "beta_notice_title",
+            isPresented: Binding(
+                get: { betaNoticePending && brandIntroSeen },
+                set: { if !$0 { betaNoticePending = false } }
+            )
+        ) {
+            Button("beta_notice_confirm") { betaNoticePending = false }
+        } message: {
+            Text("beta_notice_description")
         }
         .environment(app)
         .tint(activeThemeAccent)
@@ -211,7 +223,7 @@ struct ContentView: View {
     }
 
     private func destinationTitle(for page: Page) -> String {
-        if page == .direct { return app.current?.name ?? "对话" }
+        if page == .direct { return "" }
         if page == .profile, let inspected = app.inspectedPack { return inspected.name }
         if page == .preferences, let inspected = app.inspectedPack { return inspected.name + " 设置" }
         return page.rawValue
@@ -248,7 +260,7 @@ struct ContentView: View {
 
     @ViewBuilder private func destination(_ page: Page) -> some View {
         switch page {
-        case .direct: Conversation().compactTitle()
+        case .direct: Conversation()
         case .groups: GroupPage()
         case .resources: Library(resources: true)
         case .settings: SettingsPage()

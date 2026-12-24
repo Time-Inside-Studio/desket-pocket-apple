@@ -911,3 +911,63 @@ precondition(rejoinGroup.id.isEmpty)
 let discovered = await PocketGroup.discoverPin(pins[2], timeoutSeconds: 0.15)
 precondition(discovered.isEmpty)
 print("PASS · IPv4-mapped IPv6 scope, QR re-pair pardon, PeerStore replace/forget, and discoverPin completion")
+
+
+do {
+    let suite = "model-tests-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var first = ModelService()
+    first.base = "https://a.example/v1"
+    first.model = "first"
+    first.enabled = true
+    first = try first.saving(key: "", clear: false, providerID: "", providerName: "A", defaults: defaults)
+    precondition(first.providers.count == 1 && first.syncPayload.rows("providers").count == 1)
+    precondition(first.syncPayload.rows("providers")[0]["hasKey"] == nil)
+    var editing = first
+    editing.providers[0].hasKey = true
+    editing.base = " https://b.example/v1/ "
+    editing.model = "second"
+    let (draft, token) = try editing.requestDraft(providerID: "", key: " fixture-only ", clear: false)
+    let request = try draft.modelListRequest(key: token)
+    precondition(request.url?.absoluteString == "https://b.example/v1/models")
+    precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-only")
+    precondition(ModelService.load(defaults: defaults).base == first.base)
+    precondition((try? editing.requestDraft(providerID: first.activeProviderID, key: "", clear: false)) == nil)
+    let (empty, noToken) = try editing.requestDraft(providerID: "", key: "", clear: false)
+    let anonymous = try empty.modelListRequest(key: noToken)
+    precondition(anonymous.value(forHTTPHeaderField: "Authorization") == nil)
+    editing.providers = first.providers
+    let two = try editing.saving(key: "", clear: false, providerID: "", providerName: "B", defaults: defaults)
+    precondition(two.providers.count == 2 && two.base == draft.base)
+    let imported = try ModelService().importingPortable(two.syncPayload, defaults: defaults)
+    precondition(imported.providers == two.providers && imported.activeProviderID == two.activeProviderID)
+    var protected = two
+    protected.providers[1].hasKey = true
+    precondition((try? protected.importingPortable(first.syncPayload, defaults: defaults)) == nil)
+    let blank: JSON = ["baseUrl": "", "model": "first", "memoryModel": "", "enabled": false]
+    let base = SyncProtocol.canonicalHash(first.syncPayload)
+    precondition(SyncProtocol.direction(kind: .model, localValue: first.syncPayload, remoteValue: blank, baseline: base) == .push)
+    precondition(SyncProtocol.direction(kind: .model, localValue: blank, remoteValue: first.syncPayload, baseline: base) == .pull)
+    let index = try protected.exchangeKey(["op": "index"], defaults: defaults)
+    precondition(index.rows("providers").map { $0.string("version") } == ["", "0"])
+    let version = "1700000000000-" + UUID().uuidString.lowercased()
+    var change: JSON = ["op": "put", "version": version, "id": two.activeProviderID, "baseUrl": first.base, "expected": "0", "apiKey": "fixture"]
+    precondition((try? protected.exchangeKey(change, defaults: defaults)) == nil)
+    change["baseUrl"] = two.base
+    change["expected"] = ""
+    precondition((try? protected.exchangeKey(change, defaults: defaults)) == nil)
+    protected.providers[1].keyVersion = version
+    let restored = try protected.importingPortable(two.syncPayload, defaults: defaults)
+    precondition(restored.providers[1].storedVersion == version && restored.syncPayload.rows("providers")[1]["keyVersion"] == nil)
+    let previous = SyncProtocol.fieldHashes(two.syncPayload)
+    var local = two, remote = two
+    local.providers[0].name = "changed"
+    remote.providers[1].name = "other"
+    let merged = SyncProtocol.merge(.model, local.syncPayload, remote.syncPayload, previous: previous, initial: false)!
+    precondition(merged.string("activeProviderId") == two.activeProviderID)
+    precondition(Set(merged.rows("providers").map { $0.string("name") }) == ["changed", "other"])
+    remote.providers[0].name = "conflict"
+    precondition(SyncProtocol.merge(.model, local.syncPayload, remote.syncPayload, previous: previous, initial: false) == nil)
+}
+print("PASS · model drafts, provider identities, credential isolation and three-way sync")

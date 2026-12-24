@@ -332,9 +332,9 @@ private struct DirectChat: View {
     var body: some View {
         @Bindable var chat = chat
         NavigationStack(path: $chat.path) {
-            Conversation().navigationTitle(pack.name)
+            Conversation()
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() }.disabled(chat.busy) }
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(chat.busy) }
                 }
                 .navigationDestination(for: Page.self) { _ in Records(page: .sessions).navigationTitle("会话管理") }
         }.environment(chat).interactiveDismissDisabled(chat.busy)

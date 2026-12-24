@@ -213,6 +213,55 @@ import SwiftUI
 
     private var protocolPaused = false
 
+    func localModelKeys(_ body: JSON, app: Pocket, incoming: Bool = false) throws -> JSON {
+        guard app.foreground, !app.savingModel, automatic, !needsReview,
+              scopes.isSuperset(of: ["credentials", "model"]) else { throw PocketError("模型密钥同步已关闭") }
+        var service = app.service
+        let result = try service.exchangeKey(body)
+        if body.string("op") == "put" {
+            app.service = service
+            if app.current != nil { app.command("model.settings", service.settings) }
+            if !incoming { app.receivedSyncChange(kind: "model") }
+        }
+        return result
+    }
+
+    private func syncModelKeys(app: Pocket) async throws -> Int {
+        let peer = coordinator.store.serverFingerprint
+        func verify() throws {
+            try Task.checkCancellation()
+            guard !peer.isEmpty, peer == coordinator.store.serverFingerprint, !PocketGroup.shared.removed(peer),
+                  app.foreground, coordinator.store.automatic, !coordinator.store.needsReview,
+                  coordinator.store.scopes.isSuperset(of: ["credentials", "model"]) else { throw PocketError("设备授权已变化") }
+        }
+        try verify()
+        let local = try localModelKeys(["op": "index"], app: app).rows("providers")
+        guard !local.isEmpty else { return 0 }
+        let other = try await coordinator.request(route: "modelkeys", body: ["op": "index"]).rows("providers")
+        var count = 0
+        for item in local {
+            try verify()
+            let id = item.string("id"), base = item.string("baseUrl"), version = item.string("version")
+            guard let match = other.first(where: { $0.string("id") == id && $0.string("baseUrl") == base }),
+                  let remote = match["version"] as? String, remote != version else { continue }
+            let send = version > remote
+            var request: JSON = ["op": "get", "id": id, "baseUrl": base, "version": max(version, remote)]
+            let payload: JSON
+            if send { payload = try localModelKeys(request, app: app) }
+            else { payload = try await coordinator.request(route: "modelkeys", body: request) }
+            try verify()
+            request["op"] = "put"
+            request["expected"] = min(version, remote)
+            if payload.flag("clear") { request["clear"] = true } else { request["apiKey"] = payload.string("apiKey") }
+            let result: JSON
+            if send { result = try await coordinator.request(route: "modelkeys", body: request) }
+            else { result = try localModelKeys(request, app: app) }
+            guard result.string("state") == "applied" else { throw PocketError("密钥同步未完成") }
+            count += 1
+        }
+        return count
+    }
+
     func memberFound(_ pin: String, app: Pocket) {
         guard app.foreground, automatic, !needsReview, Date() >= (foundAt[pin] ?? .distantPast) else { return }
         foundAt[pin] = Date().addingTimeInterval(2)
@@ -714,79 +763,101 @@ import SwiftUI
 
             // 1. 3-way scopes: model + active character data
             for kind in SyncScopeKind.threeWayScopes where effective.contains(kind.rawValue) {
-                guard let ref = makeScopeRef(kind: kind, app: app) else { continue }
-                guard let localVal = readLocalScope(ref, app: app) else { continue }
-                let localHash = SyncProtocol.canonicalHash(localVal)
-                let key = ref.baselineKey
-                let baseline = coordinator.store.baseline(for: key)
-                let knownRev = (!manual && baseline == localHash) ? coordinator.store.remoteRevision(for: key) : nil
+                do {
+                    guard let ref = makeScopeRef(kind: kind, app: app) else { continue }
+                    guard let localVal = readLocalScope(ref, app: app) else { continue }
+                    let localHash = SyncProtocol.canonicalHash(localVal)
+                    let key = ref.baselineKey
+                    let baseline = coordinator.store.baseline(for: key)
+                    let knownRev = (!manual && baseline == localHash) ? coordinator.store.remoteRevision(for: key) : nil
 
-                var readBody: JSON = ["scope": ref.json]
-                if let knownRev { readBody["knownRevision"] = knownRev }
-                let remoteResp = try await coordinator.request(route: "read", body: readBody)
-                let remoteRev = remoteResp.string("revision")
-                if remoteResp.flag("unchanged") {
-                    newConflicts.remove(kind)
-                    continue
-                }
-                let remoteVal = remoteResp.object("value")
-                let dir = SyncProtocol.direction(kind: kind, localValue: localVal, remoteValue: remoteVal, baseline: baseline)
-                switch dir {
-                case .same:
-                    coordinator.store.setBaseline(localHash, for: key, snapshot: localVal)
-                    if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
-                    newConflicts.remove(kind)
-                case .pull:
-                    guard let checkLocal = readLocalScope(ref, app: app),
-                        SyncProtocol.canonicalHash(checkLocal) == localHash
-                    else { continue }
-                    try applyLocalScope(ref, value: remoteVal, app: app)
-                    if kind == .model { app.receivedSyncChange(kind: kind.rawValue) }
-                    let appliedHash = SyncProtocol.canonicalHash(readLocalScope(ref, app: app) ?? remoteVal)
-                    coordinator.store.setBaseline(appliedHash, for: key, snapshot: readLocalScope(ref, app: app))
-                    if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
-                    newConflicts.remove(kind)
-                    updatedCount += 1
-                case .push:
-                    guard hello.desktopAutomatic else {
-                        newConflicts.insert(kind)
+                    var readBody: JSON = ["scope": ref.json]
+                    if let knownRev { readBody["knownRevision"] = knownRev }
+                    let remoteResp = try await coordinator.request(route: "read", body: readBody)
+                    guard app.foreground, !Task.isCancelled else { return }
+                    let remoteRev = remoteResp.string("revision")
+                    if remoteResp.flag("unchanged") {
+                        newConflicts.remove(kind)
                         continue
                     }
-                    guard let checkLocal = readLocalScope(ref, app: app),
-                        SyncProtocol.canonicalHash(checkLocal) == localHash
-                    else { continue }
-                    let applyResp = try await coordinator.request(route: "apply", body: [
-                        "scope": ref.json, "revision": remoteRev, "value": localVal,
-                    ])
-                    if applyResp.string("state") == "applied" {
+                    let remoteVal = remoteResp.object("value")
+                    let dir = SyncProtocol.direction(kind: kind, localValue: localVal, remoteValue: remoteVal, baseline: baseline)
+                    switch dir {
+                    case .same:
                         coordinator.store.setBaseline(localHash, for: key, snapshot: localVal)
+                        if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
+                        newConflicts.remove(kind)
+                    case .pull:
+                        guard let checkLocal = readLocalScope(ref, app: app),
+                            SyncProtocol.canonicalHash(checkLocal) == localHash
+                        else { continue }
+                        try applyLocalScope(ref, value: remoteVal, app: app)
+                        if kind == .model { app.receivedSyncChange(kind: kind.rawValue) }
+                        let appliedHash = SyncProtocol.canonicalHash(readLocalScope(ref, app: app) ?? remoteVal)
+                        coordinator.store.setBaseline(appliedHash, for: key, snapshot: readLocalScope(ref, app: app))
+                        if !remoteRev.isEmpty { coordinator.store.setRemoteRevision(remoteRev, for: key) }
+                        newConflicts.remove(kind)
+                        updatedCount += 1
+                    case .push:
+                        guard hello.desktopAutomatic else {
+                            newConflicts.insert(kind)
+                            continue
+                        }
+                        guard let checkLocal = readLocalScope(ref, app: app),
+                            SyncProtocol.canonicalHash(checkLocal) == localHash
+                        else { continue }
+                        let applyResp = try await coordinator.request(route: "apply", body: [
+                            "scope": ref.json, "revision": remoteRev, "value": localVal,
+                        ])
+                        if applyResp.string("state") == "applied" {
+                            coordinator.store.setBaseline(localHash, for: key, snapshot: localVal)
+                            newConflicts.remove(kind)
+                            updatedCount += 1
+                        }
+                    case .conflict:
+                        guard hello.desktopAutomatic, let merged = SyncProtocol.merge(kind, localVal, remoteVal,
+                            previous: coordinator.store.fields(for: key), initial: baseline == nil,
+                            remoteTime: remoteResp.number("updatedAt")) else {
+                            newConflicts.insert(kind)
+                            continue
+                        }
+                        let hash = SyncProtocol.canonicalHash(merged)
+                        let unchanged = hash == SyncProtocol.canonicalHash(remoteVal)
+                        guard let latest = readLocalScope(ref, app: app), SyncProtocol.canonicalHash(latest) == localHash else { continue }
+                        if !unchanged {
+                            let receipt = try await coordinator.request(route: "apply", body: [
+                                "scope": ref.json, "revision": remoteRev, "value": merged,
+                            ])
+                            guard receipt.string("state") == "applied" else { continue }
+                        }
+                        guard let current = readLocalScope(ref, app: app), SyncProtocol.canonicalHash(current) == localHash else { continue }
+                        if hash != localHash {
+                            try applyLocalScope(ref, value: merged, app: app)
+                            if kind == .model { app.receivedSyncChange(kind: kind.rawValue) }
+                        }
+                        coordinator.store.setBaseline(hash, for: key, snapshot: merged)
+                        if unchanged { coordinator.store.setRemoteRevision(remoteRev, for: key) }
                         newConflicts.remove(kind)
                         updatedCount += 1
                     }
-                case .conflict:
-                    guard hello.desktopAutomatic, let merged = SyncProtocol.merge(kind, localVal, remoteVal,
-                        previous: coordinator.store.fields(for: key), initial: baseline == nil,
-                        remoteTime: remoteResp.number("updatedAt")) else {
-                        continue
-                    }
-                    let hash = SyncProtocol.canonicalHash(merged)
-                    let unchanged = hash == SyncProtocol.canonicalHash(remoteVal)
-                    if !unchanged {
-                        let receipt = try await coordinator.request(route: "apply", body: [
-                            "scope": ref.json, "revision": remoteRev, "value": merged,
-                        ])
-                        guard receipt.string("state") == "applied" else { continue }
-                    }
-                    guard let current = readLocalScope(ref, app: app), SyncProtocol.canonicalHash(current) == localHash else { continue }
-                    if hash != localHash {
-                        try applyLocalScope(ref, value: merged, app: app)
-                        if kind == .model { app.receivedSyncChange(kind: kind.rawValue) }
-                    }
-                    coordinator.store.setBaseline(hash, for: key, snapshot: merged)
-                    if unchanged { coordinator.store.setRemoteRevision(remoteRev, for: key) }
-                    newConflicts.remove(kind)
-                    updatedCount += 1
+                } catch where kind == .model {
+                    if let peer = error as? PeerError, peer.kind != .protocolError { throw peer }
+                    if error is CancellationError { throw error }
+                    newConflicts.insert(.model)
+                    app.recordIssue("sync.model", error: error)
                 }
+            }
+            if hello.supportsModelKeys, hello.desktopAutomatic, automatic, effective.contains("model"),
+               shared.contains("credentials"), !newConflicts.contains(.model) {
+                do {
+                    updatedCount += try await syncModelKeys(app: app)
+                    newConflicts.remove(.credentials)
+                } catch {
+                    if Task.isCancelled { return }
+                    newConflicts.insert(.credentials)
+                }
+            } else if !shared.contains("credentials") || !shared.contains("model") {
+                newConflicts.remove(.credentials)
             }
             conflicts = newConflicts
 
@@ -864,7 +935,7 @@ import SwiftUI
                         accentHex: accentHex,
                         state: .init(
                             title: "设备同步",
-                            subtitle: updatedCount > 0 ? "已同步 \(updatedCount) 项变更" : "已是最新",
+                            subtitle: conflicts.isEmpty ? (updatedCount > 0 ? "已同步 \(updatedCount) 项变更" : "已是最新") : "部分内容待确认",
                             detail: conflicts.isEmpty ? "" : "发现 \(conflicts.count) 项冲突待选择",
                             avatarFile: nil,
                             step: nil,
@@ -959,18 +1030,21 @@ import SwiftUI
                 throw PocketError("手机端内容已发生变化，请重新获取预览")
             }
             let revResp = try await coordinator.request(route: "revision", body: ["scope": preview.scope.json])
-            guard revResp.string("revision") == preview.remoteRevision else {
+            guard app.foreground, let current = readLocalScope(preview.scope, app: app),
+                  SyncProtocol.canonicalHash(current) == preview.localRevision,
+                  revResp.string("revision") == preview.remoteRevision else {
                 self.preview = nil
-                throw PocketError("对方设备内容已发生变化，请重新获取预览")
+                throw PocketError("两端内容已发生变化，请重新获取预览")
             }
             let remoteVal = try preview.value()
             try applyLocalScope(preview.scope, value: remoteVal, app: app)
             let appliedHash = SyncProtocol.canonicalHash(readLocalScope(preview.scope, app: app) ?? remoteVal)
             let key = preview.scope.baselineKey
-            coordinator.store.setBaseline(appliedHash, for: key)
+            coordinator.store.setBaseline(appliedHash, for: key, snapshot: readLocalScope(preview.scope, app: app))
             if !preview.remoteRevision.isEmpty {
                 coordinator.store.setRemoteRevision(preview.remoteRevision, for: key)
             }
+            if preview.scope.kind == .model { app.receivedSyncChange(kind: "model") }
             conflicts.remove(preview.scope.kind)
             self.preview = nil
             message = "已用对方设备上的「\(preview.scope.kind.label)」替换本机内容"
@@ -1008,47 +1082,6 @@ import SwiftUI
         }
     }
 
-    func shareCredentials(apiKey: String, app: Pocket, useSaved: Bool = false) async {
-        guard paired, !running, scopes.contains("credentials") else { return }
-        let typed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard useSaved || (!typed.isEmpty && typed.count <= 4000 && !typed.contains(where: { $0.isNewline })) else {
-            message = "请输入有效的模型 API Key"
-            return
-        }
-        guard app.service.base.hasPrefix("https://") else {
-            message = "请先在「链接与模型」保存 HTTPS 接口地址"
-            return
-        }
-        running = true
-        defer { running = false }
-        do {
-            let saved: ModelService
-            if useSaved { saved = app.service }
-            else { saved = try app.service.saving(key: typed, clear: false) }
-            guard let key = try saved.readStoredKey(), !key.isEmpty else { throw PocketError("请先保存访问密钥") }
-            if !useSaved {
-                app.service = saved
-                if app.current != nil { app.command("model.settings", saved.settings) }
-            }
-            _ = try await coordinator.connect()
-            guard app.service.base == saved.base, try app.service.readStoredKey() == key else {
-                throw PocketError("模型服务已更改，请重新选择")
-            }
-            let resp = try await coordinator.request(route: "credentials", body: [
-                "baseUrl": saved.base, "apiKey": key,
-            ])
-            let id = resp.string("id")
-            guard !id.isEmpty else { throw PocketError("电脑未受理密钥共享请求") }
-            pendingID = id
-            pendingScope = SyncScopeRef(kind: .credentials)
-            pendingSentHash = nil
-            message = "已发送访问密钥，请在电脑上核对服务并确认保存"
-        } catch {
-            message = error.localizedDescription
-            app.recordIssue("sync.credentials", error: error)
-        }
-    }
-
     func pollPending(app: Pocket) async {
         guard let id = pendingID, !running else { return }
         running = true
@@ -1057,7 +1090,7 @@ import SwiftUI
             let resp = try await coordinator.request(route: "status", body: ["id": id])
             switch resp.string("state") {
             case "applied":
-                if let scope = pendingScope, let hash = pendingSentHash, scope.kind != .credentials {
+                if let scope = pendingScope, let hash = pendingSentHash {
                     coordinator.store.setBaseline(hash, for: scope.baselineKey)
                     conflicts.remove(scope.kind)
                 }
@@ -1126,6 +1159,10 @@ import SwiftUI
 
     private func applyLocalScope(_ ref: SyncScopeRef, value: JSON, app: Pocket) throws {
         if ref.kind == .model {
+            guard !app.savingModel else { throw PocketError("模型服务正在保存，请稍后同步") }
+            if value.string("baseUrl").isEmpty && !app.service.base.isEmpty {
+                throw PocketError("对方未配置模型服务，已保留本机设置")
+            }
             if value["providers"] != nil {
                 app.service = try app.service.importingPortable(value)
                 if app.current != nil { app.command("model.settings", app.service.settings) }

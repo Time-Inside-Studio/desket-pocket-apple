@@ -172,12 +172,25 @@ import Security
     }
     func decide(_ approve: Bool) {
         guard let request = pending else { return }
-        let accepted = approve && (try? dispatch("apply", body: request.object("body"), owner: pendingOwner)) != nil
+        let credential = request["apiKey"] != nil
+        let accepted: Bool
+        if credential {
+            if approve, let app, devices.contains(pendingOwner), app.foreground, !app.savingModel, !app.sync.needsReview,
+               app.sync.scopes.contains("credentials"), app.service.activeProviderID == request.string("provider"),
+               app.service.base == request.string("baseUrl"),
+               let saved = try? app.service.saving(key: request.string("apiKey"), clear: false) {
+                app.service = saved
+                if app.current != nil { app.command("model.settings", saved.settings) }
+                accepted = true
+            } else { accepted = false }
+        } else {
+            accepted = approve && (try? dispatch("apply", body: request.object("body"), owner: pendingOwner)) != nil
+        }
         outcomes[pendingOwner] = ["id": request.string("id"), "state": accepted ? "applied" : "rejected"]
         pending = nil
         preview = ""
         status = accepted ? "已接收变更" : "已保留本机内容"
-        if accepted { relay(kind: request.object("body").object("scope").string("kind"), source: pendingOwner) }
+        if accepted && !credential { relay(kind: request.object("body").object("scope").string("kind"), source: pendingOwner) }
     }
     func changed(kind: String? = nil, source: String? = nil) {
         if let kind, !allowed.contains(kind) { return }
@@ -634,8 +647,8 @@ import Security
                updated {
                 Task { await app.sync.connectMeshIfNeeded(app: app) }
             }
-            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(allowed), "automatic": true, "group": true,
-                               "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "careSnapshot", "careAction", "objects"]]
+            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(app?.sync.scopes ?? allowed), "automatic": app?.sync.automatic == true, "group": true,
+                               "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "careSnapshot", "careAction", "objects", "modelKeysV1"]]
             hello["otherMembers"] = max(0, devices.count - 1) + (app?.sync.devices.count ?? 0)
             if let current = app?.current { hello["activeCharacter"] = ["id": current.identity, "version": current.version] }
             send(connection, hello)
@@ -666,6 +679,24 @@ import Security
                 guard let self, watchers[key] === connection else { return }
                 send(connection, ["cursor": cursor])
             }
+        case "modelkeys":
+            guard let app, devices.contains(owner), !group.removed(group.link(owner)), allowed.contains("model") else { throw invalid }
+            do {
+                send(connection, try app.sync.localModelKeys(body, app: app, incoming: true))
+                if body.string("op") == "put" { relay(kind: "model", source: owner) }
+            } catch { send(connection, ["error": "模型服务或密钥已变化，请稍后同步"]) }
+        case "credentials":
+            guard let app, app.foreground, !app.sync.needsReview, app.sync.scopes.contains("credentials"), pending == nil,
+                  !app.service.base.isEmpty, body.string("baseUrl") == app.service.base else {
+                throw PocketError("请在两端选择同一模型服务并开启密钥共享")
+            }
+            let token = body.string("apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...4000).contains(token.count), !token.contains(where: { $0.isNewline || $0.asciiValue == 0 }) else { throw invalid }
+            let id = UUID().uuidString
+            pendingOwner = owner
+            pending = ["id": id, "provider": app.service.activeProviderID, "baseUrl": app.service.base, "apiKey": token]
+            preview = "\(owner) 请求替换当前模型服务的访问密钥\n\(app.service.base)"
+            send(connection, ["id": id])
         case "push":
             let scope = body.object("scope")
             guard pending == nil, let kind = SyncScopeKind(rawValue: scope.string("kind")),

@@ -1,5 +1,8 @@
 import SwiftUI
 
+// Set to false when the beta notice is no longer needed.
+private let showBetaNoticeOnLaunch = true
+
 #if os(iOS)
     import BackgroundTasks
     import UIKit
@@ -20,6 +23,7 @@ import SwiftUI
 #endif
 
 @main struct MyApp: App {
+    @State private var betaNoticePending = showBetaNoticeOnLaunch
     #if os(iOS)
         @UIApplicationDelegateAdaptor(PocketAppDelegate.self) private var appDelegate
     #endif
@@ -30,7 +34,7 @@ import SwiftUI
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(betaNoticePending: $betaNoticePending)
         }
         #if os(iOS)
             .backgroundTask(.appRefresh(SyncManager.bgSyncIdentifier)) {

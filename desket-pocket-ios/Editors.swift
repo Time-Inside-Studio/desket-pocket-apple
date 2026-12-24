@@ -310,11 +310,15 @@ struct ModelPage: View {
     @State private var saving = false
     @State private var fetchedModels: [String] = []
     @State private var fetchingModels = false
+    @State private var requestTask: Task<Void, Never>?
+    @State private var listStatus = ""
+    @State private var initialized = false
     @State private var testing = false
     @State private var testStatus = ""
     @State private var confirmTestMemory: Bool?
+    @State private var showGuide = false
+    @State private var guideStep = 0
     @State private var guideMode = ""
-    @State private var guideUseMain = ""
     @State private var guideSecondary = ""
     @State private var providerID = ""
     @State private var providerName = "当前服务"
@@ -322,7 +326,7 @@ struct ModelPage: View {
     var body: some View {
         Form {
             Section("模型服务提供商") {
-                if service.providers.count > 1 {
+                if !service.providers.isEmpty {
                     ForEach(service.providers) { provider in
                         Button { selectProvider(provider.id) } label: {
                             HStack {
@@ -336,6 +340,7 @@ struct ModelPage: View {
                     Text(providerName)
                 }
                 Button("添加模型服务") {
+                    resetRequest()
                     service = app.service
                     service.base = ""
                     service.model = ""
@@ -364,10 +369,13 @@ struct ModelPage: View {
                     SecureField(service.hasKey ? "已保存访问密钥，留空保持不变" : "访问密钥", text: $key).disabled(clear)
                     InfoTip(
                         title: "访问密钥",
-                        detail: "用于验证身份的服务商 API Key，仅加密保存在本机安全凭据库（Keychain），不会写入日志或诊断报告"
+                        detail: "访问密钥保存在系统安全凭据库，不会写入日志或诊断报告。可在「设备同步」关闭访问密钥同步"
                     )
                 }
                 if service.hasKey { Toggle("清除已保存密钥", isOn: $clear) }
+                if app.hasSyncGroup && app.sync.automatic && app.sync.scopes.isSuperset(of: ["model", "credentials"]) {
+                    Text("更换或清除密钥会同步到已开启密钥同步的配对设备").font(.footnote).foregroundStyle(.secondary)
+                }
                 Button {
                     fetchModelList()
                 } label: {
@@ -377,7 +385,8 @@ struct ModelPage: View {
                         if fetchingModels { ProgressView() }
                     }
                 }
-                .disabled(fetchingModels || app.service.base.isEmpty || saving)
+                .disabled(fetchingModels || testing || service.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                if !listStatus.isEmpty { Text(listStatus).font(.footnote).foregroundStyle(.secondary) }
             }
 
             Section {
@@ -427,54 +436,20 @@ struct ModelPage: View {
             } header: {
                 Text("模型用途")
             } footer: {
-                Text("先保存地址后再获取模型或测试接口")
+                Text("可直接检索或测试当前填写的服务，保存后生效")
             }
 
             Section {
-                TextField("主力生成模型", text: $service.model)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
-                Text("推荐配置一个主力生成模型，再选择是否补充轻量生成模型")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Picker("只配置一个模型？", selection: $guideMode) {
-                    Text("请选择").tag("")
-                    Text("是").tag("one")
-                    Text("否").tag("two")
+                Button {
+                    guideStep = 0
+                    guideMode = ""
+                    showGuide = true
+                } label: {
+                    Label("模型配置引导", systemImage: "sparkles")
                 }
-                .pickerStyle(.segmented)
-                if guideMode == "one" {
-                    Text("使用主力模型开启自动生成标题和回复推荐？")
-                        .font(.subheadline.weight(.medium))
-                    Text("对话辅助会向模型发送近期对话，可能产生额外用量")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Picker("自动生成标题和回复推荐", selection: $guideUseMain) {
-                        Text("请选择").tag("")
-                        Text("是").tag("yes")
-                        Text("否").tag("no")
-                    }
-                    .pickerStyle(.segmented)
-                } else if guideMode == "two" {
-                    TextField("轻量生成模型", text: $guideSecondary)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                        #endif
-                    Text("将用轻量模型自动生成标题和回复推荐，可能产生额外用量")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Button("保存引导配置") { saveGuide() }
-                    .disabled(
-                        saving || app.busy || guideMode.isEmpty || service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                            (guideMode == "one" && guideUseMain.isEmpty) ||
-                            (guideMode == "two" && guideSecondary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    )
-            } header: {
-                Text("模型配置引导")
+                .disabled(saving || app.busy)
+            } footer: {
+                Text("通过分步引导快速设置主力生成模型与对话辅助模型")
             }
 
             Section("接口连通性测试") {
@@ -487,13 +462,13 @@ struct ModelPage: View {
                         if testing { ProgressView() }
                     }
                 }
-                .disabled(testing || app.service.model.isEmpty || app.service.base.isEmpty)
+                .disabled(testing || fetchingModels || service.model.isEmpty || service.base.isEmpty)
 
-                if !app.service.memory.isEmpty {
+                if !service.memory.isEmpty {
                     Button("测试记忆整理模型", systemImage: "brain.head.profile") {
                         confirmTestMemory = true
                     }
-                    .disabled(testing || app.service.base.isEmpty)
+                    .disabled(testing || fetchingModels || service.base.isEmpty)
                 }
 
                 if !testStatus.isEmpty {
@@ -508,15 +483,142 @@ struct ModelPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .onChange(of: service.base) { _, _ in resetRequest() }
+        .onChange(of: key) { _, _ in resetRequest() }
+        .onChange(of: clear) { _, _ in resetRequest() }
+        .onDisappear { resetRequest() }
         .onAppear {
+            guard !initialized else { return }
+            initialized = true
             providerID = service.activeProviderID
             providerName = service.providers.first(where: { $0.id == providerID })?.name ?? "当前服务"
         }
-        .disabled(saving || app.busy)
+        .disabled(saving || app.savingModel || app.busy)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") { save() }.disabled(saving || app.busy)
             }
+        }
+        .sheet(isPresented: $showGuide) {
+            NavigationStack {
+                Form {
+                    if guideStep == 0 {
+                        Section {
+                            HStack {
+                                TextField("主力生成模型", text: $service.model)
+                                    .autocorrectionDisabled()
+                                    #if os(iOS)
+                                        .textInputAutocapitalization(.never)
+                                    #endif
+                                if !fetchedModels.isEmpty {
+                                    Menu("选择") {
+                                        ForEach(fetchedModels, id: \.self) { id in
+                                            Button(id) { service.model = id }
+                                        }
+                                    }
+                                }
+                            }
+                        } header: {
+                            Text("步骤 1/3：主力生成模型")
+                        } footer: {
+                            Text("推荐配置一个主力生成模型，再选择是否补充轻量生成模型")
+                        }
+                        Section {
+                            Button("下一步") {
+                                withAnimation(.easeInOut(duration: 0.2)) { guideStep = 1 }
+                            }
+                            .disabled(service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    } else if guideStep == 1 {
+                        Section {
+                            Button("是，只配置一个模型") {
+                                guideMode = "one"
+                                withAnimation(.easeInOut(duration: 0.2)) { guideStep = 2 }
+                            }
+                            Button("否，补充轻量生成模型") {
+                                guideMode = "two"
+                                withAnimation(.easeInOut(duration: 0.2)) { guideStep = 2 }
+                            }
+                        } header: {
+                            Text("步骤 2/3：只配置一个模型？")
+                        } footer: {
+                            Text("配置第二个轻量模型后，自动生成标题和回复推荐将默认使用轻量模型")
+                        }
+                        Section {
+                            Button("上一步") {
+                                withAnimation(.easeInOut(duration: 0.2)) { guideStep = 0 }
+                            }
+                        }
+                    } else if guideMode == "one" {
+                        Section {
+                            Button("开启并保存") {
+                                showGuide = false
+                                saveGuide(mode: "one", useMain: true)
+                            }
+                            .disabled(saving || app.busy || service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("暂不开启并保存") {
+                                showGuide = false
+                                saveGuide(mode: "one", useMain: false)
+                            }
+                            .disabled(saving || app.busy || service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        } header: {
+                            Text("步骤 3/3：使用主力模型开启自动生成标题和回复推荐？")
+                        } footer: {
+                            Text("对话辅助会向模型发送近期对话，可能产生额外用量")
+                        }
+                        Section {
+                            Button("上一步") {
+                                withAnimation(.easeInOut(duration: 0.2)) { guideStep = 1 }
+                            }
+                        }
+                    } else {
+                        Section {
+                            HStack {
+                                TextField("轻量生成模型", text: $guideSecondary)
+                                    .autocorrectionDisabled()
+                                    #if os(iOS)
+                                        .textInputAutocapitalization(.never)
+                                    #endif
+                                if !fetchedModels.isEmpty {
+                                    Menu("选择") {
+                                        ForEach(fetchedModels, id: \.self) { id in
+                                            Button(id) { guideSecondary = id }
+                                        }
+                                    }
+                                }
+                            }
+                        } header: {
+                            Text("步骤 3/3：轻量生成模型")
+                        } footer: {
+                            Text("将用轻量模型自动生成标题和回复推荐，可能产生额外用量")
+                        }
+                        Section {
+                            Button("保存引导配置") {
+                                showGuide = false
+                                saveGuide(mode: "two", useMain: true)
+                            }
+                            .disabled(
+                                saving || app.busy ||
+                                    service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                    guideSecondary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            )
+                            Button("上一步") {
+                                withAnimation(.easeInOut(duration: 0.2)) { guideStep = 1 }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("模型配置引导")
+                #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showGuide = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
         .confirmationDialog(
             "发送测试请求？",
@@ -528,22 +630,30 @@ struct ModelPage: View {
                 runTest(memory: isMemory)
             }
         } message: { isMemory in
-            Text("将向已保存的\(isMemory ? "记忆整理" : "文字聊天")模型发送一条简短请求并记录本次用量与耗时")
+            Text("将向当前填写的\(isMemory ? "记忆整理" : "文字聊天")模型发送一条简短请求并记录本次用量与耗时")
         }
     }
 
-    private func saveGuide() {
+    private func saveGuide(mode: String, useMain: Bool) {
         var next = app.assistSettings
-        let useAssist = guideMode == "two" || guideUseMain == "yes"
-        let assistModel = guideMode == "two" ? guideSecondary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let useAssist = mode == "two" || useMain
+        let assistModel = mode == "two" ? guideSecondary.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         next[.title] = AssistFeatureOption(enabled: useAssist, model: assistModel)
         next[.suggest] = AssistFeatureOption(enabled: useAssist, model: assistModel)
         save(guide: next)
     }
 
     private func save(guide: AssistSettings? = nil) {
+        guard !app.savingModel else { return }
+        resetRequest()
+        if !providerID.isEmpty && service.providers.first(where: { $0.id == providerID }) != app.service.providers.first(where: { $0.id == providerID }) {
+            testStatus = "模型服务已更新，请重新选择后再保存"
+            return
+        }
+        app.savingModel = true
         saving = true
         var updatedService = service
+        updatedService.providers = app.service.providers
         if guide != nil { updatedService.enabled = true }
         let pending = updatedService
         let token = key
@@ -551,7 +661,7 @@ struct ModelPage: View {
         let targetID = providerID
         let targetName = providerName
         Task {
-            defer { saving = false }
+            defer { saving = false; app.savingModel = false }
             do {
                 app.service = try await Task.detached { try pending.saving(key: token, clear: remove, providerID: targetID, providerName: targetName) }.value
                 service = app.service
@@ -564,7 +674,8 @@ struct ModelPage: View {
                 key = ""
                 clear = false
                 if app.current != nil { app.command("model.settings", app.service.settings) }
-                app.sync.scheduleMutationSync(app: app)
+                app.receivedSyncChange(kind: "model")
+                app.sync.scheduleMutationSync(kind: "model", app: app)
                 dismiss()
             } catch {
                 app.failure = error.localizedDescription
@@ -575,6 +686,7 @@ struct ModelPage: View {
 
     private func selectProvider(_ id: String) {
         do {
+            resetRequest()
             let next = try app.service.selectingProvider(id)
             app.service = next
             service = next
@@ -583,6 +695,7 @@ struct ModelPage: View {
             key = ""
             clear = false
             if app.current != nil { app.command("model.settings", next.settings) }
+            app.receivedSyncChange(kind: "model")
             app.sync.scheduleMutationSync(immediate: true, kind: "model", app: app)
         } catch {
             app.failure = error.localizedDescription
@@ -590,21 +703,30 @@ struct ModelPage: View {
         }
     }
 
+    private func resetRequest() {
+        requestTask?.cancel()
+        requestTask = nil
+        fetchingModels = false
+        testing = false
+        fetchedModels = []
+        listStatus = ""
+        testStatus = ""
+    }
+
     private func fetchModelList() {
+        resetRequest()
         fetchingModels = true
-        let svc = app.service
-        Task {
-            defer { fetchingModels = false }
+        requestTask = Task { [service, providerID, key, clear] in
+            defer { if !Task.isCancelled { fetchingModels = false } }
             do {
-                let list = try await svc.listModels()
+                let (draft, token) = try service.requestDraft(providerID: providerID, key: key, clear: clear)
+                let list = try await draft.listModels(key: token)
+                guard !Task.isCancelled else { return }
                 fetchedModels = list
-                if list.isEmpty {
-                    testStatus = "服务返回了空的模型列表"
-                } else {
-                    testStatus = "已获取 \(list.count) 个可用模型，可在上方选择"
-                }
+                listStatus = list.isEmpty ? "服务返回了空的模型列表" : "已获取 \(list.count) 个模型，可在下方选择"
             } catch {
-                testStatus = error.localizedDescription
+                guard !Task.isCancelled else { return }
+                listStatus = error.localizedDescription
                 app.recordIssue("model.list", error: error)
             }
         }
@@ -613,13 +735,15 @@ struct ModelPage: View {
     private func runTest(memory: Bool) {
         testing = true
         testStatus = "正在测试连接…"
-        let svc = app.service
-        Task {
-            defer { testing = false }
+        requestTask = Task { [service, providerID, key, clear] in
+            defer { if !Task.isCancelled { testing = false } }
             do {
-                let ms = try await svc.test(memory: memory)
+                let (draft, token) = try service.requestDraft(providerID: providerID, key: key, clear: clear)
+                let ms = try await draft.test(memory: memory, key: token)
+                guard !Task.isCancelled else { return }
                 testStatus = "测试成功（\(ms) ms）"
             } catch {
+                guard !Task.isCancelled else { return }
                 testStatus = "测试失败：\(error.localizedDescription)"
                 app.recordIssue("model.test", error: error)
             }

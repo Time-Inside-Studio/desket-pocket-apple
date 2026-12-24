@@ -32,7 +32,7 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
         case .model: "模型配置"
         case .characters: "角色包"
         case .collections: "集合包"
-        case .credentials: "共享模型密钥"
+        case .credentials: "同步访问密钥"
         }
     }
 
@@ -47,10 +47,10 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
         case .wardrobe: "当前角色的衣服、配件、姿态与表情"
         case .messages: "同版本单人文字会话（手机保留最近 500 条）"
         case .groups: "已结束的 2–4 人共同文字聊天"
-        case .model: "HTTPS 接口地址与模型名称（不含密钥）"
+        case .model: "同步服务地址、名称和模型选择"
         case .characters: "双向补齐双方缺失的 v4 角色包"
         case .collections: "双向补齐双方缺失的 v4 集合包"
-        case .credentials: "手动输入新密钥后经电脑确认保存到两台设备"
+        case .credentials: "随模型配置自动同步，包括更换和清除密钥"
         }
     }
 
@@ -157,7 +157,7 @@ nonisolated enum SyncProtocol {
     private static func fields(_ value: JSON) -> JSON? {
         var output: JSON = [:]
         for (key, item) in value {
-            if key == "entries" || key == "rows" {
+            if key == "entries" || key == "rows" || key == "providers" {
                 guard let rows = item as? [JSON] else { return nil }
                 for row in rows {
                     let id = row.string("id")
@@ -202,14 +202,32 @@ nonisolated enum SyncProtocol {
             return canonicalHash(local) >= canonicalHash(remote) ? local : remote
         }
         if kind == .model {
-            if isBlank(kind: .model, value: local) { return remote }
-            if isBlank(kind: .model, value: remote) { return local }
+            if local.string("baseUrl").isEmpty { return remote }
+            if remote.string("baseUrl").isEmpty { return local }
+            if local["providers"] != nil && remote["providers"] != nil {
+                guard let a = fields(local), let b = fields(remote) else { return nil }
+                var providers: [JSON] = []
+                for key in Set(a.keys).union(b.keys).filter({ $0.hasPrefix(":") }).sorted() {
+                    let x = a[key] as? JSON, y = b[key] as? JSON
+                    let old = previous?[key]
+                    let row: JSON?
+                    if let x, let y, canonicalHash(x) == canonicalHash(y) { row = x }
+                    else if let x, canonicalHash([x]) == old { row = y }
+                    else if let y, canonicalHash([y]) == old { row = x }
+                    else if x == nil || y == nil { row = x ?? y }
+                    else { return nil }
+                    if let row { providers.append(row) }
+                }
+                let ids = [local, remote].map { $0.string("activeProviderId") }.sorted()
+                let preferred = ids.first { canonicalHash([$0]) != previous?["activeProviderId"] } ?? ids.first
+                guard let active = providers.first(where: { $0.string("id") == preferred }) ?? providers.first else { return nil }
+                return ["baseUrl": active.string("baseUrl"), "model": active.string("model"),
+                        "memoryModel": active.string("memoryModel"), "enabled": active.flag("enabled"),
+                        "activeProviderId": active.string("id"), "providers": providers]
+            }
             if local["providers"] != nil || remote["providers"] != nil {
-                let localHash = local["providers"].map { canonicalHash([$0]) }
-                let remoteHash = remote["providers"].map { canonicalHash([$0]) }
-                if let previous, localHash == previous["providers"] { return remote }
-                if let previous, remoteHash == previous["providers"] { return local }
-                return pickWinner(local, remote, localTime: localTime, remoteTime: remoteTime) as? JSON
+                guard local.string("baseUrl") == remote.string("baseUrl") else { return nil }
+                return local["providers"] != nil ? local : remote
             }
             let lBase = local.string("baseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let rBase = remote.string("baseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -287,6 +305,9 @@ nonisolated enum SyncProtocol {
                 return canonicalHash(copy)
             }
             if normalized(localValue) == normalized(remoteValue) { return .same }
+            let here = !localValue.string("baseUrl").isEmpty, there = !remoteValue.string("baseUrl").isEmpty
+            if here != there { return here ? .push : .pull }
+            if (localValue["providers"] == nil) != (remoteValue["providers"] == nil) { return .conflict }
         }
         if kind == .care, baseline == nil, (localValue["at"] == nil) != (remoteValue["at"] == nil) {
             return localValue["at"] == nil ? .pull : .push
@@ -522,6 +543,7 @@ nonisolated final class SyncCoordinator: Sendable {
         let desktopNeedsReview: Bool
         let cursor: String
         let supportsWs: Bool
+        let supportsModelKeys: Bool
         let supportsObjects: Bool
         let careActions: Bool
         let turns: Bool
@@ -550,6 +572,7 @@ nonisolated final class SyncCoordinator: Sendable {
             desktopNeedsReview: resp.flag("needsReview"),
             cursor: resp.string("cursor"),
             supportsWs: caps.contains("ws"),
+            supportsModelKeys: caps.contains("modelKeysV1"),
             supportsObjects: caps.contains("objects"),
             careActions: caps.contains("careAction"),
             turns: caps.contains("turns"),

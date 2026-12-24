@@ -777,12 +777,10 @@ nonisolated struct PocketPeerClient: Sendable {
         wsTask.resume()
         defer { live.close(); onClose() }
 
-        // Confirm upgrade via initial ping before declaring live
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            wsTask.sendPing { error in
-                if let error { cont.resume(throwing: error) } else { cont.resume() }
-            }
-        }
+        // URLSession queues writes until the upgrade succeeds. Waiting for a control
+        // pong before receive() can stall behind the server's initial events.ready.
+        try await wsTask.send(.string(#"{"type":"ping"}"#))
+        try Task.checkCancellation()
         await onOpen(live)
 
         let pingTask = Task {

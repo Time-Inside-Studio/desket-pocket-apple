@@ -25,11 +25,8 @@ struct SyncPage: View {
     @State private var showCode = false
     @State private var showScanner = false
     @State private var endpointInput = ""
-    @State private var sharedKeyInput = ""
     @State private var showAdvanced = false
     @State private var removingTarget: (kind: String, id: String, title: String)?
-    @State private var confirmShareKey = false
-    @State private var shareSavedKey = false
     @State private var showAddresses = false
 
     private var sync: SyncManager { app.sync }
@@ -37,7 +34,7 @@ struct SyncPage: View {
     // Settings remain editable anytime even while background sync is running.
     private var canEditSettings: Bool { !app.busy && sync.pendingID == nil }
     private var actionLocked: Bool {
-        app.busy || sync.running || sync.pendingID != nil || !receiver.preview.isEmpty
+        app.busy || app.savingModel || sync.running || sync.pendingID != nil || sync.preview != nil || !receiver.preview.isEmpty
     }
 
     var body: some View {
@@ -63,6 +60,7 @@ struct SyncPage: View {
             }
             if sync.pendingID != nil { pendingSection }
             if app.hasSyncGroup { memberSection }
+            if sync.paired && !sync.needsReview && sync.scopes.contains("model") { modelRecovery }
             scopesSection
             if sync.paired && !sync.needsReview { advancedSection }
         }
@@ -80,7 +78,6 @@ struct SyncPage: View {
         }
         .onChange(of: sync.selection) { _, _ in
             endpointInput = sync.address
-            sharedKeyInput = ""
         }
         .sheet(isPresented: $showCode, onDismiss: { receiver.cancelInvitation(); listenIfNeeded() }) {
             codeSheet
@@ -119,16 +116,6 @@ struct SyncPage: View {
             }
         } message: { item in
             Text("将「\(item.title)」移出设备组后将停止同步，已同步的角色与聊天记录都会保留")
-        }
-        .confirmationDialog("发送访问密钥？", isPresented: $confirmShareKey, titleVisibility: .visible) {
-            Button("确认发送到组内设备") {
-                let key = sharedKeyInput
-                let useSaved = shareSavedKey
-                sharedKeyInput = ""
-                Task { await sync.shareCredentials(apiKey: key, app: app, useSaved: useSaved) }
-            }
-        } message: {
-            Text(shareSavedKey ? "将向当前设备发送本机已保存的访问密钥，对方确认后保存" : "本机将保存并使用新密钥，对方确认后保存")
         }
     }
 
@@ -219,7 +206,8 @@ struct SyncPage: View {
                         .frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.body.weight(.medium))
-                        Text(id == sync.exchangingID ? "正在同步…" : (realtime || online ? "已连接" : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id))))
+                        Text(id == sync.exchangingID ? "正在同步…" : sync.conflicts(for: id).contains(.model)
+                            ? "模型服务待确认" : (realtime || online ? "已连接" : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id))))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -283,17 +271,44 @@ struct SyncPage: View {
                 Text("我的设备（\(app.syncOnlineCount)/\(app.syncTotalCount) 台在线）")
                 InfoTip(
                     title: "我的设备",
-                    detail: "前台通过实时连接即时同步，后台或待机时按计划自动同步，冲突自动合并"
+                    detail: "前台通过实时连接即时同步，后台或待机时按计划自动同步，无法合并时请手动选择"
                 )
             }
         } footer: {
-            Text("前台即时同步，冲突自动合并")
+            Text("前台即时同步，无法合并时请手动选择")
+        }
+    }
+
+    private var modelRecovery: some View {
+        Section("模型服务同步") {
+            if sync.devices.count > 1 {
+                Picker("目标设备", selection: Binding(get: { sync.selection }, set: { sync.selectDevice($0, app: app) })) {
+                    ForEach(sync.devices, id: \.self) { id in
+                        Text(deviceDisplayName(rawLabel: sync.coordinator.store.label(id), platform: sync.memberPlatform(id))).tag(id)
+                    }
+                }.disabled(actionLocked)
+            }
+            if sync.conflicts(for: sync.selection).contains(.model) {
+                Text("模型服务未同步，请核对两端地址与密钥，再选择来源").foregroundStyle(.orange)
+            }
+            if let preview = sync.preview {
+                Text(preview.summary)
+                Button("确认使用对方配置") { Task { await sync.applyPreview(app: app) } }.disabled(sync.running || app.busy)
+                Button("取消", role: .cancel) { sync.preview = nil }.disabled(sync.running)
+            } else {
+                Button("查看对方配置") { Task { await sync.pullPreview(kind: .model, app: app) } }.disabled(actionLocked)
+                Button("发送本机配置供对方确认") { Task { await sync.pushManual(kind: .model, app: app) } }
+                    .disabled(actionLocked || app.service.base.isEmpty)
+                if sync.conflicts(for: sync.selection).contains(.credentials) {
+                    Text("访问密钥尚未同步，请保持两端在线后点「立即同步」").foregroundStyle(.orange)
+                }
+            }
         }
     }
 
     private var pendingSection: some View {
-        Section("等待对方确认模型密钥") {
-            Text("请在对方设备的「设备同步」页面确认保存新密钥")
+        Section("等待对方确认") {
+            Text("请在对方设备的「设备同步」页面核对请求并确认")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -359,11 +374,11 @@ struct SyncPage: View {
                 Text("同步内容（\(sync.scopes.count)/\(SyncScopeKind.allCases.count)）")
                 InfoTip(
                     title: "同步内容",
-                    detail: "随时可调整并立即生效。仅同步两端都开启的项目，冲突自动合并；访问密钥需在接收端手动确认"
+                    detail: "随时可调整并立即生效。仅同步两端都开启的项目，无法合并时请手动选择，访问密钥随模型配置自动同步"
                 )
             }
         } footer: {
-            Text("仅同步双方开启项，访问密钥需确认后保存")
+            Text("仅同步双方开启的内容")
         }
         .disabled(!canEditSettings)
     }
@@ -388,31 +403,6 @@ struct SyncPage: View {
                 }
                 .padding(.vertical, 4)
 
-                if sync.scopes.contains("credentials") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("共享模型密钥")
-                            .font(.subheadline.weight(.medium))
-                        if app.service.base.hasPrefix("https://") {
-                            Text("服务：\(app.service.base)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if app.service.hasKey {
-                                Button("发送已保存的密钥") { shareSavedKey = true; confirmShareKey = true }
-                                    .buttonStyle(.bordered)
-                                    .disabled(sync.running)
-                            }
-                            SecureField("输入新的访问密钥", text: $sharedKeyInput)
-                            Button("保存并发送新密钥") { shareSavedKey = false; confirmShareKey = true }
-                                .buttonStyle(.bordered)
-                                .disabled(sharedKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
-                        } else {
-                            Text("请先在「设置 → 聊天与智能 → AI 聊天服务」保存服务地址")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
             }
         }
     }
