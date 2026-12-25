@@ -176,7 +176,7 @@ import Security
         let accepted: Bool
         if credential {
             if approve, let app, devices.contains(pendingOwner), app.foreground, !app.savingModel, !app.sync.needsReview,
-               app.sync.scopes.contains("credentials"), app.service.activeProviderID == request.string("provider"),
+               app.sync.scopes.contains("model"), app.service.activeProviderID == request.string("provider"),
                app.service.base == request.string("baseUrl"),
                let saved = try? app.service.saving(key: request.string("apiKey"), clear: false) {
                 app.service = saved
@@ -190,7 +190,7 @@ import Security
         pending = nil
         preview = ""
         status = accepted ? "已接收变更" : "已保留本机内容"
-        if accepted && !credential { relay(kind: request.object("body").object("scope").string("kind"), source: pendingOwner) }
+        if accepted { relay(kind: credential ? "model" : request.object("body").object("scope").string("kind"), source: pendingOwner) }
     }
     func changed(kind: String? = nil, source: String? = nil) {
         if let kind, !allowed.contains(kind) { return }
@@ -253,7 +253,7 @@ import Security
     }
 
     private func listen(app: Pocket, port: Int, retry: Bool) {
-        allowed = app.sync.scopes.subtracting(["credentials"])
+        allowed = app.sync.scopes
         do {
             hosts = PocketNet.listenerAddresses()
             guard !hosts.isEmpty else {
@@ -647,7 +647,7 @@ import Security
                updated {
                 Task { await app.sync.connectMeshIfNeeded(app: app) }
             }
-            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(app?.sync.scopes ?? allowed), "automatic": app?.sync.automatic == true, "group": true,
+            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(SyncScopeKind.grants(for: allowed)), "automatic": app?.sync.automatic == true, "group": true,
                                "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "careSnapshot", "careAction", "objects", "modelKeysV1"]]
             hello["otherMembers"] = max(0, devices.count - 1) + (app?.sync.devices.count ?? 0)
             if let current = app?.current { hello["activeCharacter"] = ["id": current.identity, "version": current.version] }
@@ -686,9 +686,9 @@ import Security
                 if body.string("op") == "put" { relay(kind: "model", source: owner) }
             } catch { send(connection, ["error": "模型服务或密钥已变化，请稍后同步"]) }
         case "credentials":
-            guard let app, app.foreground, !app.sync.needsReview, app.sync.scopes.contains("credentials"), pending == nil,
+            guard let app, app.foreground, !app.sync.needsReview, app.sync.scopes.contains("model"), pending == nil,
                   !app.service.base.isEmpty, body.string("baseUrl") == app.service.base else {
-                throw PocketError("请在两端选择同一模型服务并开启密钥共享")
+                throw PocketError("请在两端选择同一服务并开启模型配置同步")
             }
             let token = body.string("apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...4000).contains(token.count), !token.contains(where: { $0.isNewline || $0.asciiValue == 0 }) else { throw invalid }

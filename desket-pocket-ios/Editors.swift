@@ -369,13 +369,10 @@ struct ModelPage: View {
                     SecureField(service.hasKey ? "已保存访问密钥，留空保持不变" : "访问密钥", text: $key).disabled(clear)
                     InfoTip(
                         title: "访问密钥",
-                        detail: "访问密钥保存在系统安全凭据库，不会写入日志或诊断报告。可在「设备同步」关闭访问密钥同步"
+                        detail: "访问密钥保存在系统安全凭据库，不会写入日志或诊断报告。开启自动同步后，访问密钥随模型配置同步到已配对设备"
                     )
                 }
                 if service.hasKey { Toggle("清除已保存密钥", isOn: $clear) }
-                if app.hasSyncGroup && app.sync.automatic && app.sync.scopes.isSuperset(of: ["model", "credentials"]) {
-                    Text("更换或清除密钥会同步到已开启密钥同步的配对设备").font(.footnote).foregroundStyle(.secondary)
-                }
                 Button {
                     fetchModelList()
                 } label: {

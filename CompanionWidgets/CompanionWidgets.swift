@@ -2,6 +2,12 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
+private func widgetAppearanceLabel(_ value: String) -> String {
+    ["work": "工作服", "casual": "便服", "shirt": "衬衫", "suit": "西装",
+     "swim": "泳装", "matsuri": "祭典服", "underwear": "内衣",
+     "standing": "站立", "sitting": "坐下"] [value] ?? value
+}
+
 @main
 struct CompanionWidgets: WidgetBundle {
     var body: some Widget {
@@ -270,9 +276,15 @@ private struct StatusView: View {
     private func details(leadingPad: CGFloat, trailingPad: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(state.name).font(.headline).lineLimit(1)
-            meter("饱腹", state.hunger, .orange)
-            meter("精力", state.energy, .green)
-            meter("洁净", state.cleanliness, .blue)
+            if state.showMeters {
+                meter("饱腹", state.hunger, .orange)
+                meter("精力", state.energy, .green)
+                meter("洁净", state.cleanliness, .blue)
+            }
+            if !state.outfit.isEmpty {
+                Text([widgetAppearanceLabel(state.outfit), state.pose, state.expression].filter { !$0.isEmpty }.map(widgetAppearanceLabel).joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
             Text(state.updated, style: .relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 .accessibilityLabel("更新于" + state.updated.formatted())
         }
@@ -304,7 +316,8 @@ private struct StatusWidget: Widget {
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 }
-            }.containerBackground(.fill.tertiary, for: .widget).widgetURL(CompanionSnapshot.link)
+            }.containerBackground(.fill.tertiary, for: .widget)
+                .widgetURL(CompanionSnapshot.link(for: WidgetTapAction(rawValue: entry.snapshot?.tapAction ?? "") ?? .quickChat))
         }.contentMarginsDisabled()
             .configurationDisplayName("陪伴状态").description("查看角色最近一次更新的状态，轻点回到陪伴")
             .supportedFamilies([.systemSmall, .systemMedium])

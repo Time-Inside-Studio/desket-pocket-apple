@@ -60,7 +60,6 @@ struct SyncPage: View {
             }
             if sync.pendingID != nil { pendingSection }
             if app.hasSyncGroup { memberSection }
-            if sync.paired && !sync.needsReview && sync.scopes.contains("model") { modelRecovery }
             scopesSection
             if sync.paired && !sync.needsReview { advancedSection }
         }
@@ -221,6 +220,13 @@ struct SyncPage: View {
                     .buttonStyle(.borderless)
                     .disabled(!canEditSettings)
                 }
+                if !sync.needsReview, sync.scopes.contains("model"), sync.pendingID == nil {
+                    if id == sync.selection && (sync.preview != nil || sync.conflicts.contains(.model)) {
+                        modelConflictActions
+                    } else if sync.conflicts(for: id).contains(.model) {
+                        Button("处理配置冲突") { sync.selectDevice(id, app: app) }.disabled(actionLocked)
+                    }
+                }
             }
             ForEach(app.uniqueIncomingDevices, id: \.self) { id in
                 let realtime = receiver.connectedDevices.contains(id)
@@ -279,30 +285,15 @@ struct SyncPage: View {
         }
     }
 
-    private var modelRecovery: some View {
-        Section("模型服务同步") {
-            if sync.devices.count > 1 {
-                Picker("目标设备", selection: Binding(get: { sync.selection }, set: { sync.selectDevice($0, app: app) })) {
-                    ForEach(sync.devices, id: \.self) { id in
-                        Text(deviceDisplayName(rawLabel: sync.coordinator.store.label(id), platform: sync.memberPlatform(id))).tag(id)
-                    }
-                }.disabled(actionLocked)
-            }
-            if sync.conflicts(for: sync.selection).contains(.model) {
-                Text("模型服务未同步，请核对两端地址与密钥，再选择来源").foregroundStyle(.orange)
-            }
-            if let preview = sync.preview {
-                Text(preview.summary)
-                Button("确认使用对方配置") { Task { await sync.applyPreview(app: app) } }.disabled(sync.running || app.busy)
-                Button("取消", role: .cancel) { sync.preview = nil }.disabled(sync.running)
-            } else {
-                Button("查看对方配置") { Task { await sync.pullPreview(kind: .model, app: app) } }.disabled(actionLocked)
-                Button("发送本机配置供对方确认") { Task { await sync.pushManual(kind: .model, app: app) } }
-                    .disabled(actionLocked || app.service.base.isEmpty)
-                if sync.conflicts(for: sync.selection).contains(.credentials) {
-                    Text("访问密钥尚未同步，请保持两端在线后点「立即同步」").foregroundStyle(.orange)
-                }
-            }
+    @ViewBuilder private var modelConflictActions: some View {
+        if let preview = sync.preview {
+            Text(preview.summary)
+            Button("确认使用对方配置") { Task { await sync.applyPreview(app: app) } }.disabled(sync.running || app.busy)
+            Button("取消", role: .cancel) { sync.preview = nil }.disabled(sync.running)
+        } else {
+            Button("查看对方配置") { Task { await sync.pullPreview(kind: .model, app: app) } }.disabled(actionLocked)
+            Button("发送本机配置供对方确认") { Task { await sync.pushManual(kind: .model, app: app) } }
+                .disabled(actionLocked || app.service.base.isEmpty)
         }
     }
 
@@ -367,14 +358,13 @@ struct SyncPage: View {
             }))
             scopeGroup("角色与合集", icon: "shippingbox", kinds: [.characters, .collections])
             scopeGroup("相处与照顾", icon: "heart", kinds: [.preferences, .wardrobe, .care, .events])
-            scopeGroup("聊天与记忆", icon: "bubble.left.and.bubble.right", kinds: [.messages, .groups, .summaries, .memories, .worldbook])
-            scopeGroup("模型与服务", icon: "slider.horizontal.3", kinds: [.model, .credentials])
+            scopeGroup("聊天与记忆", icon: "bubble.left.and.bubble.right", kinds: [.messages, .groups, .summaries, .memories, .worldbook, .model])
         } header: {
             HStack(spacing: 4) {
                 Text("同步内容（\(sync.scopes.count)/\(SyncScopeKind.allCases.count)）")
                 InfoTip(
                     title: "同步内容",
-                    detail: "随时可调整并立即生效。仅同步两端都开启的项目，无法合并时请手动选择，访问密钥随模型配置自动同步"
+                    detail: "随时可调整并立即生效。仅同步两端都开启的项目，无法合并时请手动选择"
                 )
             }
         } footer: {

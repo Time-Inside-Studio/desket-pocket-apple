@@ -63,7 +63,7 @@
             }
         }
 
-        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool, onError: ((Error) -> Void)? = nil) {
+        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool, showMeters: Bool = true, tapAction: WidgetTapAction = .quickChat, onError: ((Error) -> Void)? = nil) {
             publishToken += 1
             let token = publishToken
             guard let file = CompanionSnapshot.file else {
@@ -89,7 +89,13 @@
             let energy = Int(view.number("energy"))
             let clean = Int(view.number("cleanliness"))
             let samePack = cachedID == pack.id
+            let settings = view.object("settings").isEmpty ? view.object("appearance") : view.object("settings")
+            let outfit = settings.string("outfit")
+            let pose = settings.string("pose")
+            let expression = settings.string("expression")
             if samePack, let cached, cached.hunger == hunger, cached.energy == energy, cached.cleanliness == clean,
+                cached.showMeters == showMeters, cached.outfit == outfit, cached.pose == pose, cached.expression == expression,
+                cached.tapAction == tapAction.rawValue,
                 Date.now.timeIntervalSince(cached.updated) < 900
             {
                 return
@@ -106,8 +112,9 @@
                             Textures.decode(url, maxSize: 512).flatMap { UIImage(cgImage: $0).pngData() }
                         }
                     let snapshot = CompanionSnapshot(
-                        name: packName, hunger: hunger, energy: energy,
-                        cleanliness: clean, avatar: avatar, updated: .now)
+                        name: packName, hunger: hunger, energy: energy, cleanliness: clean,
+                        showMeters: showMeters, outfit: settings.string("outfit"), pose: settings.string("pose"),
+                        expression: settings.string("expression"), tapAction: tapAction.rawValue, avatar: avatar, updated: .now)
                     try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
                     WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
                     await MainActor.run { [weak self] in
@@ -267,6 +274,9 @@
     struct ExternalSettings: View {
         @Environment(Pocket.self) private var app
         @AppStorage("widgetSharing") private var sharing = false
+        @AppStorage("widgetShowMeters") private var showMeters = true
+        @AppStorage("widgetTapAction") private var tapActionRaw = WidgetTapAction.quickChat.rawValue
+        private var tapAction: WidgetTapAction { WidgetTapAction(rawValue: tapActionRaw) ?? .quickChat }
         var body: some View {
             Section {
                 HStack {
@@ -276,6 +286,12 @@
                         detail: "开启后，应用会把角色名、头像和状态同步给系统小组件，刷新频率由系统决定"
                     )
                 }
+                Toggle("显示养成状态", isOn: $showMeters).onChange(of: showMeters) { app.updateWidget() }
+                Picker("点击小组件后", selection: $tapActionRaw) {
+                    ForEach(WidgetTapAction.allCases, id: \.rawValue) { action in
+                        Text(action.label).tag(action.rawValue)
+                    }
+                }.onChange(of: tapActionRaw) { app.updateWidget() }
             } header: {
                 Text("主屏幕小组件")
             } footer: {

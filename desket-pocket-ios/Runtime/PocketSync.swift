@@ -14,7 +14,6 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
     case model
     case characters
     case collections
-    case credentials
 
     var id: String { rawValue }
 
@@ -32,7 +31,6 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
         case .model: "模型配置"
         case .characters: "角色包"
         case .collections: "集合包"
-        case .credentials: "同步访问密钥"
         }
     }
 
@@ -47,10 +45,9 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
         case .wardrobe: "当前角色的衣服、配件、姿态与表情"
         case .messages: "同版本单人文字会话（手机保留最近 500 条）"
         case .groups: "已结束的 2–4 人共同文字聊天"
-        case .model: "同步服务地址、名称和模型选择"
+        case .model: "聊天与记忆使用的服务和模型"
         case .characters: "双向补齐双方缺失的 v4 角色包"
         case .collections: "双向补齐双方缺失的 v4 集合包"
-        case .credentials: "随模型配置自动同步，包括更换和清除密钥"
         }
     }
 
@@ -61,6 +58,17 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
         .preferences, .worldbook, .memories, .events, .summaries, .care, .wardrobe,
     ]
     static let defaults = Set(allCases.map(\.rawValue))
+
+    // v1 stores and advertises both grants. Respect an earlier opt-out on upgrade.
+    static func grants(for scopes: Set<String>) -> Set<String> {
+        let selected = defaults.intersection(scopes)
+        return selected.contains("model") ? selected.union(["credentials"]) : selected
+    }
+
+    static func savedScopes(_ grants: Set<String>) -> Set<String> {
+        let selected = defaults.intersection(grants)
+        return grants.contains("credentials") ? selected : selected.subtracting(["model"])
+    }
 }
 
 nonisolated enum SyncDirection: Equatable, Sendable {
@@ -572,7 +580,7 @@ nonisolated final class SyncCoordinator: Sendable {
             desktopNeedsReview: resp.flag("needsReview"),
             cursor: resp.string("cursor"),
             supportsWs: caps.contains("ws"),
-            supportsModelKeys: caps.contains("modelKeysV1"),
+            supportsModelKeys: scopes.contains("credentials") && caps.contains("modelKeysV1"),
             supportsObjects: caps.contains("objects"),
             careActions: caps.contains("careAction"),
             turns: caps.contains("turns"),

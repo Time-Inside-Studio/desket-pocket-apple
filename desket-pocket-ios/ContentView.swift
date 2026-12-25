@@ -139,13 +139,19 @@ struct ContentView: View {
         .onChange(of: phase) { _, new in if loaded { app.activity(new == .active) } }
         #if os(iOS)
             .onOpenURL { url in
-                guard url == CompanionSnapshot.link || url == CompanionSnapshot.groupsLink || url == CompanionSnapshot.syncLink else { return }
+                guard url == CompanionSnapshot.link || url == CompanionSnapshot.companionLink || url == CompanionSnapshot.wardrobeLink || url == CompanionSnapshot.settingsLink || url == CompanionSnapshot.groupsLink || url == CompanionSnapshot.syncLink else { return }
                 Task {
                     if !loaded {
                         loaded = true
                         await app.loadAsync()
                     }
                     switch url {
+                    case CompanionSnapshot.wardrobeLink:
+                        if app.current != nil { app.open(.wardrobe) } else { app.open(.home) }
+                    case CompanionSnapshot.settingsLink:
+                        app.open(.settings)
+                    case CompanionSnapshot.companionLink:
+                        if app.current != nil { app.open(.stage) } else { app.open(.home) }
                     case CompanionSnapshot.groupsLink:
                         app.open(.groups)
                         if app.groups.task == nil { app.external.endProgress(kind: .group) }

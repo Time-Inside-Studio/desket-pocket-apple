@@ -27,7 +27,7 @@
 | CompanionOverlay、OverlayPanel、OverlayPlacement | 应用内重写，跨应用改交互 | 应用内可选系统底部陪伴栏或可拖动悬浮角色（支持左右贴边 ±90° 探头、底部推入坐下、双指缩放、锁定、复原与集合主题气泡）。离开应用后由主屏小组件、限时实时活动（灵动岛/锁屏）及通知快捷回复承接。 |
 | CompanionWidget | WidgetKit 重写 | CompanionWidgets 支持小号和中号主屏幕小组件及限时实时活动。 |
 | PocketPeer、PocketDiscovery、BoundCodeScannerSheet、DesketBoundCode | 协议复用，网络、相机与识别重写 | 已完整接入：纯 Swift Reed-Solomon GF(256) 与 Desket Bound Code v1/v2 二进制及 8 位灰度光学解码器、相机实时扫码器（圆环码优先 + Vision 二维码回退 + 补光灯 + 文本邀请回退）、SHA-256 证书指纹绑定 TLS 客户端、LAN/Tailscale/IPv6 智能多路并发探测与路由缓存、展码与扫码入组、按组保存同步范围、四地址合并展码、mDNS 发现、组内身份签名验证和成员移除传播。 |
-| PocketSync、PocketSyncSchedule、后台任务 | 数据合同复用，后台改交互 | 已完整接入 13 项同步范围（双端独立授权、规范 JSON 三向比对、冲突保留原文与拉取预览/推送待电脑确认、新密钥共享、单聊最近 500 条分页合并、群聊合并、v4 资源包 512 KiB 分块双向传输与卸载防回装）。前台支持 90s `/changes` 长轮询、3s 修改合并防抖、网络变化重选路与指数退避，后台注册 `BGAppRefreshTask` 补同步。 |
+| PocketSync、PocketSyncSchedule、后台任务 | 数据合同复用，后台改交互 | 已完整接入 12 项同步范围（双端独立授权、规范 JSON 三向比对、冲突保留原文与拉取预览/推送待电脑确认、访问密钥随模型配置自动同步、单聊最近 500 条分页合并、群聊合并、v4 资源包 512 KiB 分块双向传输与卸载防回装）。前台支持 90s `/changes` 长轮询、3s 修改合并防抖、网络变化重选路与指数退避，后台注册 `BGAppRefreshTask` 补同步。 |
 | PocketReports、UsageJournal | 原生重写 | 已接入脱敏 `UsageJournal`（`model-usage.jsonl` + 2 MiB 轮转 + 500 条内存兜底）、用量统计页（总览、按服务与模型分组、分页明细）及快速调查与诊断页（脱敏系统状态、智能排查建议、一键复制与系统分享）。 |
 
 ## 悬浮陪伴的交互决定

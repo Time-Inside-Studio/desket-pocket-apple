@@ -376,11 +376,11 @@ nonisolated final class PeerStore: @unchecked Sendable {
     var scopes: Set<String> {
         get {
             if let saved = defaults.stringArray(forKey: groupKey + "scopes") {
-                return SyncScopeKind.defaults.intersection(saved)
+                return SyncScopeKind.savedScopes(Set(saved))
             }
             return SyncScopeKind.defaults
         }
-        set { defaults.set(Array(newValue.intersection(SyncScopeKind.defaults)).sorted(), forKey: groupKey + "scopes") }
+        set { defaults.set(SyncScopeKind.grants(for: newValue).sorted(), forKey: groupKey + "scopes") }
     }
 
     var automatic: Bool {
@@ -401,7 +401,7 @@ nonisolated final class PeerStore: @unchecked Sendable {
         let ranges = legacy.map { Set(defaults.stringArray(forKey: $0 + "scopes") ?? ["preferences", "worldbook", "model"]) }
         automatic = legacy.allSatisfy { defaults.bool(forKey: $0 + "automatic") }
         needsReview = received || legacy.count > 1 || legacy.contains { defaults.bool(forKey: $0 + "needsReview") }
-        scopes = ranges.reduce(SyncScopeKind.defaults) { $0.intersection($1) }
+        scopes = ranges.reduce(SyncScopeKind.defaults) { $0.intersection(SyncScopeKind.savedScopes($1)) }
     }
 
     var endpoints: [String] {

@@ -122,7 +122,9 @@ enum Page: String, Hashable, CaseIterable {
         let external = ExternalCompanion()
         func updateWidget() {
             let enabled = UserDefaults.standard.bool(forKey: "widgetSharing")
-            external.publish(current, view: view, enabled: enabled) { [weak self] error in
+            let showMeters = UserDefaults.standard.object(forKey: "widgetShowMeters") as? Bool ?? true
+            let tapAction = WidgetTapAction(rawValue: UserDefaults.standard.string(forKey: "widgetTapAction") ?? "") ?? .quickChat
+            external.publish(current, view: view, enabled: enabled, showMeters: showMeters, tapAction: tapAction) { [weak self] error in
                 self?.failure = error.localizedDescription
             }
         }

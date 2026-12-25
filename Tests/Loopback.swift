@@ -47,7 +47,8 @@ import Foundation
             revision = response.string("revision")
         }
         print("PASS · Swift client and desktop round trip single and multiple providers")
-        precondition(first.supportsModelKeys)
+        precondition(first.supportsModelKeys && first.desktopScopes.contains("model"))
+        precondition(!store.scopes.contains("credentials"))
         let keys = try await sync.request(route: "modelkeys", body: ["op": "index"])
         precondition(keys.rows("providers").count == 2)
         let row = keys.rows("providers")[0]

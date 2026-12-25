@@ -52,6 +52,7 @@ const repo = new SettingsRepository(realpathSync(process.argv[3]), {
 });
 const sync = createPocketSync(repo, () => {}, { addresses: () => ['127.0.0.1'], local: (ip: string) => ip === '127.0.0.1', port: 0 }, { resources });
 try {
+  await sync.command('pocket-options', { scopes: ['model', 'characters', 'collections'], automatic: true });
   const state = await sync.command('pocket-invite', {});
   console.log(state.invite);
   for await (const line of console) {

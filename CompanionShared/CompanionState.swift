@@ -7,6 +7,8 @@
         static let kind = "DesketCompanion"
         private static let scheme = Bundle.main.object(forInfoDictionaryKey: "DesketURLScheme") as? String ?? "desket-pocket"
         static let link = URL(string: "\(scheme)://companion")!
+        static let wardrobeLink = URL(string: "\(scheme)://wardrobe")!
+        static let settingsLink = URL(string: "\(scheme)://settings")!
         static let groupsLink = URL(string: "\(scheme)://groups")!
         static let syncLink = URL(string: "\(scheme)://sync")!
         static var groupDirectory: URL? {
@@ -27,8 +29,65 @@
         let hunger: Int
         let energy: Int
         let cleanliness: Int
+        let showMeters: Bool
+        let outfit: String
+        let pose: String
+        let expression: String
+        let tapAction: String
         let avatar: Data?
         let updated: Date
+
+        init(name: String, hunger: Int, energy: Int, cleanliness: Int, showMeters: Bool = true, outfit: String = "", pose: String = "", expression: String = "", tapAction: String = WidgetTapAction.quickChat.rawValue, avatar: Data?, updated: Date) {
+            self.name = name
+            self.hunger = hunger
+            self.energy = energy
+            self.cleanliness = cleanliness
+            self.showMeters = showMeters
+            self.outfit = outfit
+            self.pose = pose
+            self.expression = expression
+            self.tapAction = tapAction
+            self.avatar = avatar
+            self.updated = updated
+        }
+
+        enum CodingKeys: String, CodingKey { case name, hunger, energy, cleanliness, showMeters, outfit, pose, expression, tapAction, avatar, updated }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            name = try values.decode(String.self, forKey: .name)
+            hunger = try values.decode(Int.self, forKey: .hunger)
+            energy = try values.decode(Int.self, forKey: .energy)
+            cleanliness = try values.decode(Int.self, forKey: .cleanliness)
+            showMeters = try values.decodeIfPresent(Bool.self, forKey: .showMeters) ?? true
+            outfit = try values.decodeIfPresent(String.self, forKey: .outfit) ?? ""
+            pose = try values.decodeIfPresent(String.self, forKey: .pose) ?? ""
+            expression = try values.decodeIfPresent(String.self, forKey: .expression) ?? ""
+            tapAction = try values.decodeIfPresent(String.self, forKey: .tapAction) ?? WidgetTapAction.quickChat.rawValue
+            avatar = try values.decodeIfPresent(Data.self, forKey: .avatar)
+            updated = try values.decode(Date.self, forKey: .updated)
+        }
+
+        static func link(for action: WidgetTapAction) -> URL {
+            switch action {
+            case .quickChat: link
+            case .companion: companionLink
+            case .wardrobe: wardrobeLink
+            case .settings: settingsLink
+            }
+        }
+        static let companionLink = URL(string: "\(scheme)://home-companion")!
+    }
+
+    nonisolated enum WidgetTapAction: String, CaseIterable, Codable {
+        case quickChat, companion, wardrobe, settings
+        var label: String {
+            switch self {
+            case .quickChat: "快速聊天"
+            case .companion: "打开陪伴"
+            case .wardrobe: "打开衣柜"
+            case .settings: "打开设置"
+            }
+        }
     }
 
     nonisolated struct CompanionTimer: ActivityAttributes {

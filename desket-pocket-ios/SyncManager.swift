@@ -215,7 +215,7 @@ import SwiftUI
 
     func localModelKeys(_ body: JSON, app: Pocket, incoming: Bool = false) throws -> JSON {
         guard app.foreground, !app.savingModel, automatic, !needsReview,
-              scopes.isSuperset(of: ["credentials", "model"]) else { throw PocketError("模型密钥同步已关闭") }
+              scopes.contains("model") else { throw PocketError("模型配置同步已关闭") }
         var service = app.service
         let result = try service.exchangeKey(body)
         if body.string("op") == "put" {
@@ -232,7 +232,7 @@ import SwiftUI
             try Task.checkCancellation()
             guard !peer.isEmpty, peer == coordinator.store.serverFingerprint, !PocketGroup.shared.removed(peer),
                   app.foreground, coordinator.store.automatic, !coordinator.store.needsReview,
-                  coordinator.store.scopes.isSuperset(of: ["credentials", "model"]) else { throw PocketError("设备授权已变化") }
+                  coordinator.store.scopes.contains("model") else { throw PocketError("设备授权已变化") }
         }
         try verify()
         let local = try localModelKeys(["op": "index"], app: app).rows("providers")
@@ -460,9 +460,11 @@ import SwiftUI
 
     func selectDevice(_ id: String, app: Pocket) {
         guard !running, !app.busy, pendingID == nil, preview == nil else { return }
+        let unresolved = conflicts(for: id)
         stopSchedulers()
         coordinator.store.select(id)
         resetDevice()
+        conflicts = unresolved
         reloadFromStore()
         restartSchedulers(app: app)
         if automaticReady { scheduleMutationSync(immediate: true, app: app) }
@@ -511,7 +513,8 @@ import SwiftUI
         coordinator.store.automatic = newAuto
         if confirm { coordinator.store.needsReview = false }
         reloadFromStore()
-        conflicts = conflicts.filter { newScopes.contains($0.rawValue) }
+        conflicts = conflicts.filter { scopes.contains($0.rawValue) }
+        if let preview, !scopes.contains(preview.scope.kind.rawValue) { self.preview = nil }
         app.receiver.restart(app: app)
         message = ""
         #if os(iOS)
@@ -847,17 +850,16 @@ import SwiftUI
                     app.recordIssue("sync.model", error: error)
                 }
             }
+            var retryModel = false
             if hello.supportsModelKeys, hello.desktopAutomatic, automatic, effective.contains("model"),
-               shared.contains("credentials"), !newConflicts.contains(.model) {
+               !newConflicts.contains(.model) {
                 do {
                     updatedCount += try await syncModelKeys(app: app)
-                    newConflicts.remove(.credentials)
                 } catch {
                     if Task.isCancelled { return }
-                    newConflicts.insert(.credentials)
+                    if let peer = error as? PeerError, peer.kind == .forbidden { throw peer }
+                    retryModel = true
                 }
-            } else if !shared.contains("credentials") || !shared.contains("model") {
-                newConflicts.remove(.credentials)
             }
             conflicts = newConflicts
 
@@ -914,6 +916,8 @@ import SwiftUI
                 if up > 0 { updatedCount += up }
             }
 
+            // Finish unrelated work before retrying through the normal per-device backoff.
+            if retryModel { throw PocketError("模型配置尚未同步完成，稍后会自动重试") }
             if scopedKinds == nil { lastFullCheck = Date().timeIntervalSince1970 }
             if !supportsWs || !activeCursor.isEmpty { coordinator.store.failures = 0 }
             let timeStr = Date().formatted(date: .omitted, time: .shortened)
@@ -988,7 +992,7 @@ import SwiftUI
         }
     }
 
-    // MARK: - Manual Pull Preview / Apply / Push / Credentials
+    // MARK: - Manual Pull Preview / Apply / Push
 
     func pullPreview(kind: SyncScopeKind, app: Pocket) async {
         guard paired, !running, scopes.contains(kind.rawValue) else { return }
@@ -1030,7 +1034,8 @@ import SwiftUI
                 throw PocketError("手机端内容已发生变化，请重新获取预览")
             }
             let revResp = try await coordinator.request(route: "revision", body: ["scope": preview.scope.json])
-            guard app.foreground, let current = readLocalScope(preview.scope, app: app),
+            guard app.foreground, self.preview == preview, !needsReview, scopes.contains(preview.scope.kind.rawValue),
+                  let current = readLocalScope(preview.scope, app: app),
                   SyncProtocol.canonicalHash(current) == preview.localRevision,
                   revResp.string("revision") == preview.remoteRevision else {
                 self.preview = nil
@@ -1044,9 +1049,12 @@ import SwiftUI
             if !preview.remoteRevision.isEmpty {
                 coordinator.store.setRemoteRevision(preview.remoteRevision, for: key)
             }
-            if preview.scope.kind == .model { app.receivedSyncChange(kind: "model") }
             conflicts.remove(preview.scope.kind)
             self.preview = nil
+            if preview.scope.kind == .model {
+                app.receivedSyncChange(kind: "model")
+                scheduleMutationSync(immediate: true, kind: "model", app: app)
+            }
             message = "已用对方设备上的「\(preview.scope.kind.label)」替换本机内容"
         } catch {
             message = error.localizedDescription
@@ -1098,6 +1106,7 @@ import SwiftUI
                 pendingScope = nil
                 pendingSentHash = nil
                 message = "对方设备已确认并应用变更"
+                scheduleMutationSync(immediate: true, app: app)
             case "rejected":
                 pendingID = nil
                 pendingScope = nil

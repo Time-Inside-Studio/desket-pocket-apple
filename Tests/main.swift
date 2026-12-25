@@ -691,6 +691,10 @@ do {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let peers = PeerStore(defaults: defaults, useKeychain: false)
+    precondition(peers.scopes.count == 12 && !peers.scopes.contains("credentials"))
+    precondition(SyncScopeKind.grants(for: ["model"]) == ["model", "credentials"])
+    precondition(SyncScopeKind.savedScopes(["model", "messages"]) == ["messages"])
+    precondition(SyncScopeKind.savedScopes(["credentials"]).isEmpty)
     precondition(peers.scopes == Set(SyncScopeKind.allCases.map(\.rawValue)) && peers.automatic && !peers.needsReview)
     peers.address = "192.168.1.1:39761"
     try peers.saveCredentials(fingerprint: "first", bearer: "one")
