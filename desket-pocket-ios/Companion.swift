@@ -212,14 +212,11 @@ struct MiniCompanion: View {
                                 x = min(1, max(0, rawX / dx))
                             }
 
-                            // Bottom-sit trigger: push >= 18pt past bottom edge; pull >= 28pt up to stand
+                            // Bottom-sit trigger: push >= 18pt past bottom edge
                             let isSitting = app.view.string("edgePose") == "sitting"
                             if edgeRaw == MiniPeekEdge.none.rawValue && !app.view.flag("sleeping") {
                                 if rawY >= dy + 18 && !isSitting {
                                     app.command("overlay.edge", ["pose": "sitting"])
-                                    hapticTick()
-                                } else if isSitting && ty <= -28 {
-                                    app.command("overlay.edge", ["pose": "standing"])
                                     hapticTick()
                                 }
                             }
