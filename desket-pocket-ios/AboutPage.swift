@@ -100,6 +100,13 @@ private enum AboutCredits {
             profileURL: URL(string: "https://github.com/colour93")!,
             role: "工程化开发"
         ),
+        AboutPerson(
+            name: "阿泰",
+            github: "torahiko",
+            email: "srkgou@gmail.com",
+            profileURL: URL(string: "https://github.com/torahiko")!,
+            role: "协助开发"
+        ),
     ]
 
     static let specialThanks: [AboutPerson] = [
