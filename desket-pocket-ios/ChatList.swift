@@ -327,6 +327,7 @@ private struct DirectChat: View {
     let pack: ResourcePack
     let owner: Pocket
     @State private var chat = Pocket()
+    @Environment(GuideController.self) private var guide
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     var body: some View {
@@ -337,7 +338,7 @@ private struct DirectChat: View {
                     ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(chat.busy) }
                 }
                 .navigationDestination(for: Page.self) { _ in Records(page: .sessions).navigationTitle("会话管理") }
-        }.environment(chat).interactiveDismissDisabled(chat.busy)
+        }.environment(chat).environment(guide).guideSpotlightOverlay(controller: guide).interactiveDismissDisabled(chat.busy)
             .onAppear {
                 guard chat.current == nil else { return }
                 owner.transferDrafts(for: pack.identity, to: chat)

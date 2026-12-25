@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Binding var betaNoticePending: Bool
     @State private var app = Pocket()
+    @State private var guide = GuideController()
     @Environment(\.scenePhase) private var phase
     @AppStorage("miniEnabled") private var mini = false
     @AppStorage("miniHidden") private var hidden = false
@@ -123,9 +124,11 @@ struct ContentView: View {
             Text("beta_notice_description")
         }
         .environment(app)
+        .environment(guide)
         .tint(activeThemeAccent)
         .environment(\.themeAccent, activeThemeAccent)
         .environment(\.themeAccentForeground, activeThemeAccentForeground)
+        .guideSpotlightOverlay(controller: guide, suppressed: !brandIntroSeen || betaNoticePending)
         .task {
             if !loaded {
                 loaded = true
@@ -187,6 +190,7 @@ struct ContentView: View {
                         }
                         .help("陪伴菜单")
                         .accessibilityLabel("陪伴菜单")
+                        .guideTarget("companion-menu-btn")
                     }
                 }
                 .navigationDestination(for: Page.self) { page in
@@ -213,6 +217,7 @@ struct ContentView: View {
                         Button("设置", systemImage: Page.settings.symbol) { app.open(.settings) }
                             .help("设置")
                             .accessibilityLabel("设置")
+                            .guideTarget("top-settings-btn")
                     }
                 }
             }

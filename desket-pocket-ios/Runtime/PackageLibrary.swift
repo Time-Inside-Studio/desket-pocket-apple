@@ -148,7 +148,7 @@ nonisolated struct ResourcePack: Identifiable {
             ["layered-v1", "bunji-v1"].contains(adapter),
             Set(common + (adapter == "bunji-v1" ? bunji : [])).isSubset(of: entries.keys)
         else { throw invalid }
-        for key in common + bunji + ["wardrobe", "clothing"] where entries[key] != nil {
+        for key in common + bunji + ["wardrobe", "clothing", "storyStates"] where entries[key] != nil {
             pack[key] = try Self.document(resource(entries.string(key)))
         }
         let art = pack.object("appearance").object("composition")
@@ -179,7 +179,10 @@ nonisolated struct ResourcePack: Identifiable {
             !entries.isEmpty, (1...512).contains(members.count), Set(members).count == members.count,
             !members.contains(""), identity != "ungrouped"
         else { throw PocketError("集合资料格式无效") }
-        var result: JSON = ["id": identity, "revision": id, "name": name, "enabled": enabled, "spoilers": spoilers]
+        var result: JSON = [
+            "id": identity, "revision": id, "name": name, "enabled": enabled, "spoilers": spoilers,
+            "members": manifest.rows("members"),
+        ]
         for key in entries.keys {
             guard ["relations", "worldbook", "timeline", "theme", "ui", "scenes", "archive"].contains(key) else {
                 throw PocketError("未知的集合入口")
@@ -198,6 +201,9 @@ nonisolated struct ResourcePack: Identifiable {
                         }
                     })
                 else { throw PocketError("集合世界书条目无效") }
+                result[key] = doc
+            }
+            if key == "timeline" {
                 result[key] = doc
             }
             if key == "scenes" { _ = try scenes() }

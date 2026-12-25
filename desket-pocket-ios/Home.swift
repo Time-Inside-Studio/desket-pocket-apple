@@ -117,6 +117,7 @@ struct StartPrompt: View {
                     .buttonStyle(.themeProminent)
                     .controlSize(.large)
                     .disabled(app.busy)
+                    .guideTarget("home-primary")
 
                     if first {
                         Button {
@@ -154,6 +155,7 @@ struct StartPrompt: View {
 
 struct Home: View {
     @Environment(Pocket.self) private var app
+    @Environment(GuideController.self) private var guide
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorScheme) private var scheme
     @Environment(\.themeAccent) private var themeAccent
@@ -241,6 +243,7 @@ struct Home: View {
                         .controlSize(.large)
                     }
                     .padding(.vertical, 10)
+                    .guideTarget("home-primary")
                 }
 
                 if app.hasSyncGroup {
@@ -317,11 +320,52 @@ struct Home: View {
             }
             .grouped()
             .scrollContentBackground(.hidden)
+            .task(id: "\(app.current?.id ?? "")-\(app.characters.count)-\(guide.skipped)-\(guide.dismissed.count)") {
+                guard guide.isEligible(.home) else { return }
+                try? await Task.sleep(for: .milliseconds(380))
+                guard !Task.isCancelled else { return }
+                guide.startIfEligible(.home, steps: [
+                    GuideStep(
+                        targetID: "home-primary",
+                        title: "当前陪伴状态",
+                        body: "从这里可以一键进入全屏陪伴画布或打开对话，随时互动与换装"
+                    ),
+                    GuideStep(
+                        targetID: "top-settings-btn",
+                        title: "AI 聊天与设备同步",
+                        body: "点右上角进入「设置」，配置 AI 聊天服务、主题配色与多设备同步。随时可在「帮助与关于」重看引导"
+                    ),
+                ])
+            }
         } else if app.initializing {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             StartPrompt()
+                .task(id: "empty-\(app.characters.count)-\(guide.skipped)-\(guide.dismissed.count)") {
+                    guard guide.isEligible(.home) else { return }
+                    try? await Task.sleep(for: .milliseconds(380))
+                    guard !Task.isCancelled else { return }
+                    let firstStep = app.characters.isEmpty
+                        ? GuideStep(
+                            targetID: "home-primary",
+                            title: "导入或同步角色",
+                            body: "导入 .petpkg 角色包，或通过设备同步从电脑无线传过来，随时在手机上陪伴与聊天"
+                        )
+                        : GuideStep(
+                            targetID: "home-primary",
+                            title: "启动一位角色",
+                            body: "前往角色库选择已安装的角色包即可开始陪伴，离线也能互动与换装"
+                        )
+                    guide.startIfEligible(.home, steps: [
+                        firstStep,
+                        GuideStep(
+                            targetID: "top-settings-btn",
+                            title: "AI 聊天与设备同步",
+                            body: "点右上角进入「设置」，配置 AI 聊天服务、主题配色与多设备同步。随时可在「帮助与关于」重看引导"
+                        ),
+                    ])
+                }
         }
     }
 

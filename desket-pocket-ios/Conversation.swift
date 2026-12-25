@@ -32,6 +32,7 @@ private enum ChatDrawerSize: Int, CaseIterable {
 
 struct Stage: View {
     @Environment(Pocket.self) private var app
+    @Environment(GuideController.self) private var guide
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var textSize
@@ -42,6 +43,7 @@ struct Stage: View {
     @State private var drawerSize: ChatDrawerSize = .compact
     @State private var dragFraction: CGFloat? = nil
     @State private var composerHeight: CGFloat = 64
+    @State private var timelineExpanded = false
     @State private var showTouchBubble = false
     @State private var lastReplyID = ""
     @State private var lastMessageID = ""
@@ -90,6 +92,7 @@ struct Stage: View {
                     .padding(.horizontal, 8)
                     .padding(.top, visibleMeters ? 68 : 8)
                     .padding(.bottom, 128)
+                    .guideTarget("companion-stage")
                     .animation(reduced ? nil : .snappy, value: visibleMeters)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(app.view.string("name"))
@@ -161,8 +164,12 @@ struct Stage: View {
                     // Translucent Chat Drawer Sheet (aligned with Android ChatDrawer)
                     VStack(spacing: 0) {
                         drawerHandleBar(expandable: expandable, handleHeight: handleHeight)
+                            .guideTarget("companion-drawer-handle")
 
                         if activeFraction > 0.02 {
+                            if app.hasStoryTimeline {
+                                StoryTimelineStrip(expanded: $timelineExpanded)
+                            }
                             TranscriptView()
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .opacity(min(1, Double(activeFraction / 0.18)))
@@ -210,6 +217,40 @@ struct Stage: View {
             syncFromAppState()
             lastReplyID = app.view.string("replyId")
             lastMessageID = app.view.rows("messages").last?.string("id") ?? ""
+        }
+        .task(id: "stage-\(app.current?.id ?? "")-\(guide.skipped)-\(guide.dismissed.count)") {
+            guard guide.isEligible(.companion) else { return }
+            try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled else { return }
+            guide.startIfEligible(.companion, steps: [
+                GuideStep(
+                    targetID: "companion-stage",
+                    title: "轻触角色互动",
+                    body: "点击角色不同部位可以触发动作与台词回应，离线也能使用角色包内置台词"
+                ),
+                GuideStep(
+                    targetID: "companion-drawer-handle",
+                    title: "展开对话抽屉",
+                    body: "向上拖动或点击右侧按钮展开完整对话，也可以在这里管理会话或切换故事进度"
+                ),
+                GuideStep(
+                    targetID: "companion-menu-btn",
+                    title: "陪伴菜单",
+                    body: "点击右上角随时打开衣柜换装、切换陪伴背景、管理长期记忆与单角色「角色设置」"
+                ),
+            ])
+        }
+        .task(id: "stage-story-\(app.hasStoryTimeline)-\(drawerSize.rawValue)-\(guide.skipped)-\(guide.dismissed.count)") {
+            guard app.hasStoryTimeline, drawerSize != .compact, guide.isEligible(.story) else { return }
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
+            guide.startIfEligible(.story, steps: [
+                GuideStep(
+                    targetID: "story-timeline-pill",
+                    title: "选择故事进度",
+                    body: "点这里可以展开原作故事进度并切换到指定剧情节点，也可以随时切回「日常陪伴」。剧情对话与日常长期记忆互相隔离，避免剧透或串线"
+                ),
+            ])
         }
         .onChange(of: app.showingConversation) { _, wantOpen in
             if wantOpen && drawerSize == .compact {
@@ -504,6 +545,8 @@ private struct Composer: View {
 /// Standalone full-screen conversation used by Direct Chat (`Page.direct` and inactive character sheets).
 struct Conversation: View {
     @Environment(Pocket.self) private var app
+    @Environment(GuideController.self) private var guide
+    @State private var timelineExpanded = false
     var close: (() -> Void)?
     var sessions: (() -> Void)?
 
@@ -556,6 +599,9 @@ struct Conversation: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if app.hasStoryTimeline {
+                StoryTimelineStrip(expanded: $timelineExpanded)
+            }
             TranscriptView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Composer(sessions: manage)
@@ -565,6 +611,18 @@ struct Conversation: View {
                 .frame(maxWidth: 680)
         }
         .frame(maxWidth: 800)
+        .task(id: "chat-story-\(app.hasStoryTimeline)-\(guide.skipped)-\(guide.dismissed.count)") {
+            guard app.hasStoryTimeline, guide.isEligible(.story) else { return }
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
+            guide.startIfEligible(.story, steps: [
+                GuideStep(
+                    targetID: "story-timeline-pill",
+                    title: "选择故事进度",
+                    body: "点这里可以展开原作故事进度并切换到指定剧情节点，也可以随时切回「日常陪伴」。剧情对话与日常长期记忆互相隔离，避免剧透或串线"
+                ),
+            ])
+        }
         .compactTitle()
         .toolbar {
             ToolbarItem(placement: headerPlacement) {
@@ -727,6 +785,9 @@ private struct TranscriptView: View {
                         ForEach(rows.indices, id: \.self) { i in
                             let row = rows[i]
                             let isEvent = row.string("kind") == "event"
+                            let rowStoryKey = row.string("storyKey")
+                            let prevStoryKey = i > 0 ? rows[i - 1].string("storyKey") : ""
+                            let showStoryDivider = i == 0 ? !rowStoryKey.isEmpty : rowStoryKey != prevStoryKey
                             let timeMs = row.number("time")
                             let prevTimeMs = i > 0 ? rows[i - 1].number("time") : 0
                             let showDivider = timeMs > 0 && (prevTimeMs <= 0 || timeMs - prevTimeMs >= 5 * 60 * 1000)
@@ -734,6 +795,20 @@ private struct TranscriptView: View {
                             let isUser = row.string("role") == "user"
 
                             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+                                if showStoryDivider {
+                                    let storyTitle = formatStoryLabel(row.string("storyLabel"))
+                                    Text(storyTitle.isEmpty ? "日常陪伴" : storyTitle)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(rowStoryKey.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(themeAccent))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            rowStoryKey.isEmpty ? Color.secondary.opacity(0.14) : themeAccent.opacity(0.14),
+                                            in: Capsule()
+                                        )
+                                        .frame(maxWidth: .infinity, alignment: .center)
+                                        .padding(.vertical, 3)
+                                }
                                 if showDivider {
                                     Text(formatImDividerTime(timeMs))
                                         .font(.caption2)
@@ -747,7 +822,7 @@ private struct TranscriptView: View {
 
                                 message(row.string("text"), user: isUser, proactive: isEvent)
                                     .contextMenu {
-                                        if isUser && !app.service.memory.isEmpty {
+                                        if isUser && rowStoryKey.isEmpty && !app.service.memory.isEmpty {
                                             Button("整理为记忆", systemImage: "brain.head.profile") {
                                                 app.command(
                                                     "memory.remember",

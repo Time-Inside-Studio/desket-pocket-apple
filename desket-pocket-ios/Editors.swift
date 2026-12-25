@@ -7,6 +7,7 @@ import UserNotifications
 
 struct SettingsPage: View {
     @Environment(Pocket.self) private var app
+    @Environment(GuideController.self) private var guide
     @AppStorage("miniEnabled") private var mini = false
     @AppStorage("miniHidden") private var hidden = false
     @AppStorage("motionFPS") private var fps = 24
@@ -35,6 +36,7 @@ struct SettingsPage: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .guideTarget("settings-global-group")
                 NavigationLink {
                     BackdropSettingsPage()
                 } label: {
@@ -95,6 +97,9 @@ struct SettingsPage: View {
             }
 
             Section("帮助与关于") {
+                GuideHelpSection {
+                    app.open(.home)
+                }
                 links([.feedback])
                 NavigationLink(value: Page.about) {
                     HStack {
@@ -108,6 +113,18 @@ struct SettingsPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .task(id: "settings-\(guide.skipped)-\(guide.dismissed.count)") {
+            guard guide.isEligible(.settings) else { return }
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            guide.startIfEligible(.settings, steps: [
+                GuideStep(
+                    targetID: "settings-global-group",
+                    title: "全局设置与角色设置分工",
+                    body: "这里的「设置」对整个应用生效（外观、迷你陪伴、AI 服务与设备同步）；单个角色的称呼、主动关心与背景资料请在角色的「角色设置」中单独调整"
+                ),
+            ])
+        }
     }
 }
 
@@ -1019,10 +1036,22 @@ struct Records: View {
                                     .foregroundStyle(.secondary)
                             }
                             if page == .sessions {
-                                Text(
-                                    (row.flag("archived") ? "已归档 / " : "") + String(Int(row.number("messageCount")))
-                                        + " 条消息"
-                                ).font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text(
+                                        (row.flag("archived") ? "已归档 / " : "") + String(Int(row.number("messageCount")))
+                                            + " 条消息"
+                                    ).font(.caption).foregroundStyle(.secondary)
+                                    let storyKey = row.string("storyKey")
+                                    if !storyKey.isEmpty {
+                                        let nodeName = app.storyChoices.first { $0.key == storyKey }?.name ?? "故事进度"
+                                        Text(nodeName)
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(.tint.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(.tint)
+                                    }
+                                }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
