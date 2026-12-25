@@ -1188,6 +1188,7 @@ import SwiftUI
                 }
             }
             next.base = newBase
+            next.wireProtocol = "chat"
             next.model = value.string("model")
             next.memory = value.string("memoryModel")
             next.enabled = value.flag("enabled")

@@ -333,12 +333,12 @@ private struct DirectChat: View {
     var body: some View {
         @Bindable var chat = chat
         NavigationStack(path: $chat.path) {
-            Conversation()
+            Conversation(inSheet: true)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(chat.busy) }
                 }
                 .navigationDestination(for: Page.self) { _ in Records(page: .sessions).navigationTitle("会话管理") }
-        }.environment(chat).environment(guide).guideSpotlightOverlay(controller: guide).interactiveDismissDisabled(chat.busy)
+        }.environment(chat).environment(guide).guideSpotlightOverlay(controller: guide, inSheet: true).interactiveDismissDisabled(chat.busy)
             .onAppear {
                 guard chat.current == nil else { return }
                 owner.transferDrafts(for: pack.identity, to: chat)

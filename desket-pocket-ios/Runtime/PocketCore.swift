@@ -43,15 +43,20 @@ nonisolated final class PocketCore: @unchecked Sendable {
     private var serial = 0
     private var pending = false
 
-    init(resources: URL) throws {
+    static func verifiedScript(_ resources: URL) throws -> String {
         let vendor = try Data(contentsOf: resources.appendingPathComponent("vendor.json")).object()
         let core = try Data(contentsOf: resources.appendingPathComponent("desket-core.js"))
-        guard core.digest == vendor.string("coreSha256"), let js = JSContext() else {
+        guard core.digest == vendor.string("coreSha256") else {
             throw PocketError("Core 初始化或摘要校验失败")
         }
+        return String(decoding: core, as: UTF8.self)
+    }
+
+    init(resources: URL) throws {
+        guard let js = JSContext() else { throw PocketError("Core 初始化失败") }
         context = js
         let host = try String(contentsOf: resources.appendingPathComponent("pocket-host.js"), encoding: .utf8)
-        for source in [String(decoding: core, as: UTF8.self), host] {
+        for source in [try Self.verifiedScript(resources), host] {
             js.evaluateScript(source)
             if let exception = js.exception { throw PocketError(exception.toString()) }
         }
@@ -87,6 +92,7 @@ nonisolated final class PocketCore: @unchecked Sendable {
         var events: [JSON] = []
         var save: JSON?
         var transport: JSON?
+        var contextChars: JSON?
     }
 
     private var wall: Int { Int(Date().timeIntervalSince1970 * 1000) }
@@ -105,7 +111,7 @@ nonisolated final class PocketCore: @unchecked Sendable {
         let result = try Data(text.utf8).object()
         if let request = result["transport"] as? JSON {
             pending = true
-            return Reply(transport: request)
+            return Reply(transport: request, contextChars: result.object("diagnostics")["contextChars"] as? JSON)
         }
         pending = false
         let packets = result.rows("packets")

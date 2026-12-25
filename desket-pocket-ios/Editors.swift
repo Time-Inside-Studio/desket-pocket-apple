@@ -113,15 +113,16 @@ struct SettingsPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .onDisappear { guide.cancel(.settings) }
         .task(id: "settings-\(guide.skipped)-\(guide.dismissed.count)") {
-            guard guide.isEligible(.settings) else { return }
+            guard guide.isEligible(.settings), app.page == .settings else { return }
             try? await Task.sleep(for: .milliseconds(320))
             guard !Task.isCancelled else { return }
             guide.startIfEligible(.settings, steps: [
                 GuideStep(
                     targetID: "settings-global-group",
-                    title: "全局设置与角色设置分工",
-                    body: "这里的「设置」对整个应用生效（外观、迷你陪伴、AI 服务与设备同步）；单个角色的称呼、主动关心与背景资料请在角色的「角色设置」中单独调整"
+                    title: "设置范围",
+                    body: "外观和 AI 聊天全局生效。称呼在「角色设置」中调整"
                 ),
             ])
         }
@@ -340,6 +341,44 @@ struct ModelPage: View {
     @State private var providerID = ""
     @State private var providerName = "当前服务"
 
+    private static let vendor: JSON = (try? Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent("vendor.json")).object()) ?? [:]
+
+    private func newService(_ preset: JSON = [:]) {
+        resetRequest()
+        service = app.service
+        service.base = preset.string("baseUrl")
+        service.wireProtocol = preset["protocol"] as? String ?? "chat"
+        service.model = ""
+        service.memory = ""
+        service.enabled = false
+        service.hasKey = false
+        providerID = ""
+        providerName = service.base.isEmpty ? "新模型服务" : preset.string("name")
+        key = ""
+        clear = false
+    }
+
+    private var providerMenus: some View {
+        let presets = Self.vendor.rows("modelProviders")
+        let protocols = Self.vendor.object("modelProtocols")
+        let match = presets.first { !$0.string("baseUrl").isEmpty && $0.string("baseUrl") == service.base && $0.string("protocol") == service.wireProtocol }
+        return Group {
+            Menu {
+                ForEach(presets.indices, id: \.self) { index in
+                    let name = presets[index].string("name")
+                    Button(name == "custom" ? "自定义" : name) { newService(presets[index]) }
+                }
+            } label: {
+                LabeledContent("提供商", value: match?.string("name") ?? "自定义")
+            }
+            Picker("接口类型", selection: $service.wireProtocol) {
+                ForEach(ModelService.routes.keys.sorted(), id: \.self) { kind in
+                    Text(protocols.string(kind)).tag(kind)
+                }
+            }
+        }
+    }
+
     var body: some View {
         Form {
             Section("模型服务提供商") {
@@ -356,21 +395,10 @@ struct ModelPage: View {
                 } else {
                     Text(providerName)
                 }
-                Button("添加模型服务") {
-                    resetRequest()
-                    service = app.service
-                    service.base = ""
-                    service.model = ""
-                    service.memory = ""
-                    service.enabled = false
-                    service.hasKey = false
-                    providerID = ""
-                    providerName = "新模型服务"
-                    key = ""
-                    clear = false
-                }
+                Button("添加模型服务") { newService() }
             }
             Section("AI 聊天服务") {
+                providerMenus
                 TextField("服务名称", text: $providerName).autocorrectionDisabled()
                 HStack {
                     TextField("服务地址", text: $service.base).autocorrectionDisabled()
@@ -498,6 +526,7 @@ struct ModelPage: View {
         }
         .scrollContentBackground(.hidden)
         .onChange(of: service.base) { _, _ in resetRequest() }
+        .onChange(of: service.wireProtocol) { _, _ in resetRequest() }
         .onChange(of: key) { _, _ in resetRequest() }
         .onChange(of: clear) { _, _ in resetRequest() }
         .onDisappear { resetRequest() }

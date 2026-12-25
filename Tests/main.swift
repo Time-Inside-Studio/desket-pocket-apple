@@ -2,6 +2,18 @@
 import Foundation
 import CryptoKit
 
+for reason in [nil, "stop"] as [String?] {
+    var stream = ChatStream()
+    if let reason {
+        _ = try stream.push(#"data: {"choices":[{"index":0,"finish_reason":"\#(reason)"}]}"#)
+        _ = try stream.push("")
+    }
+    _ = try stream.push("data: [DONE]")
+    _ = try stream.push("")
+    let choice = try stream.result().rows("choices").first
+    precondition(choice?["finish_reason"] as? String == reason)
+}
+
 MainActor.assumeIsolated {
     let events = DeviceEvents()
     let lan = NSObject(), nearby = NSObject()
@@ -785,8 +797,10 @@ let usageRow = UsageRecord.make(
     body: ["model": "demo-chat", "messages": [["role": "user", "content": "你好世界"]]],
     response: [
         "choices": [["message": ["content": "你好！"]]],
-        "usage": ["prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18],
-    ])
+        "usage": ["prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18, "prompt_tokens_details": ["cached_tokens": 8]],
+    ], contextChars: ["history": 76, "raw": "不可记录"])
+precondition(usageRow.object("contextChars").count == 1)
+precondition(usageRow.number("cachedInput") == 8)
 journal.append(usageRow)
 let readUsage = journal.read()
 precondition(readUsage.records.count == 1 && !readUsage.hasUnsaved)
@@ -928,6 +942,31 @@ do {
     first = try first.saving(key: "", clear: false, providerID: "", providerName: "A", defaults: defaults)
     precondition(first.providers.count == 1 && first.syncPayload.rows("providers").count == 1)
     precondition(first.syncPayload.rows("providers")[0]["hasKey"] == nil)
+    precondition(first.syncPayload.rows("providers")[0]["protocol"] == nil)
+    for (kind, header) in [("messages", "x-api-key"), ("interactions", "x-goog-api-key"), ("responses", "Authorization")] {
+        var service = first
+        service.wireProtocol = kind
+        service.base += "/" + kind
+        let saved = try service.saving(key: "", clear: false, defaults: defaults)
+        let received = try ModelService().importingPortable(saved.syncPayload, defaults: defaults)
+        precondition(received.settings.string("protocol") == kind)
+        precondition(ModelService.load(defaults: defaults).wireProtocol == kind)
+        let models = try received.modelListRequest(key: "fixture")
+        precondition(models.url?.absoluteString == "https://a.example/v1/models")
+        precondition(models.value(forHTTPHeaderField: header) == (kind == "responses" ? "Bearer fixture" : "fixture"))
+    }
+    _ = try first.saving(key: "", clear: false, defaults: defaults)
+    let codec = try ModelCodec("responses", resources: scripts)
+    let encoded = try codec.call("encode", ["body": ["messages": [["role":"user", "content":"test"]], "model":"demo", "stream":true]])
+    precondition(encoded.flag("stream") && encoded.rows("input").count == 1)
+    var stream = ChatStream(codec: codec)
+    _ = try stream.push(#"data: {"type":"response.output_text.delta","delta":"你好"}"#)
+    let draftText = try stream.push("")
+    precondition(draftText == "你好" && (try? stream.result()) == nil)
+    _ = try stream.push(#"data: {"type":"response.completed","response":{"status":"completed"}}"#)
+    _ = try stream.push("")
+    let reply = try stream.result()
+    precondition(reply.rows("choices").first?.object("message").string("content") == "你好")
     var editing = first
     editing.providers[0].hasKey = true
     editing.base = " https://b.example/v1/ "

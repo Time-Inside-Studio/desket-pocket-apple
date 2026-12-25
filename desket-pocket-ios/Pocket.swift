@@ -791,8 +791,10 @@ enum Page: String, Hashable, CaseIterable {
             return true
         }
         do {
+            let turnStart = ProcessInfo.processInfo.systemUptime
             let reply = try core.call(name, params)
-            if let body = reply.transport {
+            if reply.transport != nil {
+                let preparedMs = Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)
                 busy = true
                 let charID = current?.identity ?? ""
                 let isChatSend = name == "chat.send"
@@ -837,42 +839,66 @@ enum Page: String, Hashable, CaseIterable {
                         #endif
                         syncActivity()
                     }
-                    let result: JSON
                     var reservation: JSON?
                     let previous = view.rows("messages").last?.string("id")
-                    do {
-                        if let livePack {
-                            reservation = try await sync.reserve(pack: livePack, session: view.object("session").string("id"))
-                        }
-                        let response = try await service.request(body, character: charID, feature: name) { text in
-                            let partial = try core.delta(text)
-                            self.streaming = partial
-                            #if os(iOS)
-                                if let livePack, self.chatLivePosted || !self.foreground {
-                                    self.chatLivePosted = true
-                                    self.external.startOrUpdateProgress(
-                                        kind: .chat,
-                                        accentHex: accentHex,
-                                        state: .init(
-                                            title: String(livePack.name.prefix(40)),
-                                            subtitle: "",
-                                            detail: ExternalCompanion.snippet(partial),
-                                            avatarFile: avatarFile,
-                                            step: nil,
-                                            totalSteps: nil,
-                                            progress: nil,
-                                            completed: false),
-                                        throttle: 0.9)
-                                }
-                            #endif
-                        }
-                        result = ["body": response]
-                    } catch {
-                        recordIssue(name, error: error)
-                        result = ["error": error.localizedDescription]
+                    let target = service
+                    @MainActor func checkTarget() throws {
+                        guard self.core === core, self.service.enabled, self.service.base == target.base,
+                              self.service.activeProviderID == target.activeProviderID,
+                              self.service.model == target.model, self.service.wireProtocol == target.wireProtocol
+                        else { throw PocketError("模型设置已更新") }
                     }
+                    let deadline = turnStart + 30
                     do {
-                        let final = try core.finish(result)
+                        var final = reply
+                        var requests = 0
+                        while let body = final.transport {
+                            requests += 1
+                            guard requests <= 2 else { throw PocketError("本轮查询次数已达上限") }
+                            let result: JSON
+                            do {
+                                if requests == 1, let livePack {
+                                    reservation = try await sync.reserve(pack: livePack, session: view.object("session").string("id"))
+                                }
+                                try Task.checkCancellation()
+                                try checkTarget()
+                                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                                guard remaining > 0 else { throw PocketError("等待回复超时") }
+                                let response = try await target.requestWithDraft(body, character: charID, feature: name,
+                                    timeout: remaining, contextChars: final.contextChars, turnStart: turnStart, preparedMs: preparedMs) { text in
+                                    try checkTarget()
+                                    let partial = try core.delta(text)
+                                    self.streaming = partial
+                                    #if os(iOS)
+                                        if let livePack, self.chatLivePosted || !self.foreground {
+                                            self.chatLivePosted = true
+                                            self.external.startOrUpdateProgress(
+                                                kind: .chat,
+                                                accentHex: accentHex,
+                                                state: .init(
+                                                    title: String(livePack.name.prefix(40)),
+                                                    subtitle: "",
+                                                    detail: ExternalCompanion.snippet(partial),
+                                                    avatarFile: avatarFile,
+                                                    step: nil,
+                                                    totalSteps: nil,
+                                                    progress: nil,
+                                                    completed: false),
+                                                throttle: 0.9)
+                                        }
+                                    #endif
+                                    return !partial.isEmpty
+                                }
+                                try Task.checkCancellation()
+                                try checkTarget()
+                                result = ["body": response]
+                            } catch {
+                                recordIssue(name, error: error)
+                                result = ["error": error.localizedDescription, "httpStatus": (error as? ChatHTTPError)?.status ?? 0]
+                            }
+                            final = try core.finish(result)
+                        }
+                        guard self.core === core else { throw PocketError("会话已切换") }
                         try publish(final)
                         var synchronized = false
                         if let reservation {

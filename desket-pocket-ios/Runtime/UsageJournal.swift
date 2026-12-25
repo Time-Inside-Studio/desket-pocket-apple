@@ -14,6 +14,10 @@ nonisolated struct UsageRecord: Identifiable, Sendable {
     let input: Int64?
     let output: Int64?
     let total: Int64?
+    let cachedInput: Int64?
+    let contextChars: [String: Int]?
+    let firstTextMs: Int64?
+    let contextReadyMs: Int64?
 
     var featureLabel: String {
         switch feature {
@@ -45,7 +49,8 @@ nonisolated struct UsageRecord: Identifiable, Sendable {
         feature: String,
         status: String,
         body: JSON,
-        response: JSON?
+        response: JSON?,
+        contextChars: JSON? = nil
     ) -> JSON {
         func codePoints(_ value: Any?) -> Int {
             switch value {
@@ -81,6 +86,17 @@ nonisolated struct UsageRecord: Identifiable, Sendable {
             "inputLength": codePoints(body["messages"]),
             "outputLength": codePoints(response?["choices"]),
         ]
+        let details = usage?["prompt_tokens_details"] as? JSON
+        if let cached = tokenCount("prompt_cache_hit_tokens") ?? (details?["cached_tokens"] as? NSNumber)?.int64Value, cached >= 0 {
+            row["cachedInput"] = cached
+        }
+        if let contextChars {
+            var counts = [String: Int]()
+            for key in ["prefix", "history", "summary", "earlier", "memories", "worldbook", "evidence", "input", "state", "constraints"] {
+                if let count = contextChars[key] as? Int, count >= 0 { counts[key] = count }
+            }
+            row["contextChars"] = counts
+        }
         if let inputTokens { row["input"] = inputTokens }
         if let outputTokens { row["output"] = outputTokens }
         if let totalTokens { row["total"] = totalTokens }
@@ -101,6 +117,10 @@ nonisolated struct UsageRecord: Identifiable, Sendable {
         input = (json["input"] as? NSNumber)?.int64Value
         output = (json["output"] as? NSNumber)?.int64Value
         total = (json["total"] as? NSNumber)?.int64Value
+        cachedInput = (json["cachedInput"] as? NSNumber)?.int64Value
+        contextChars = json["contextChars"] as? [String: Int]
+        firstTextMs = (json["firstTextMs"] as? NSNumber)?.int64Value
+        contextReadyMs = (json["contextReadyMs"] as? NSNumber)?.int64Value
         id = "\(time)-\(index)-\(model)"
     }
 }

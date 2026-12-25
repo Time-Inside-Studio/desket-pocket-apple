@@ -46,95 +46,102 @@ struct CompanionEmptyPrompt: View {
 }
 
 struct StartPrompt: View {
+    @Environment(GuideController.self) private var guide
     @Environment(Pocket.self) private var app
     @Environment(\.themeAccent) private var themeAccent
     @Environment(\.themeAccentForeground) private var themeAccentForeground
 
     var body: some View {
         let first = app.characters.isEmpty
-        ScrollView {
-            VStack(spacing: 24) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [themeAccent.opacity(0.22), themeAccent.opacity(0.08), .clear],
-                                center: .center, startRadius: 0, endRadius: 64))
-                        .frame(width: 128, height: 128)
-                    Image("desket_icon")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 84, height: 84)
-                        .clipShape(RoundedRectangle(cornerRadius: 22))
-                }
-                .accessibilityHidden(true)
-
-                VStack(spacing: 10) {
-                    if first {
-                        Text("欢迎来到")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Image("desket_pocket_wordmark")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 24) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [themeAccent.opacity(0.22), themeAccent.opacity(0.08), .clear],
+                                    center: .center, startRadius: 0, endRadius: 64))
+                            .frame(width: 128, height: 128)
+                        Image("desket_icon")
                             .resizable()
                             .scaledToFit()
-                            .frame(height: 26)
-                            .accessibilityLabel("Desket Pocket")
-                    } else {
-                        Text("选择一位伙伴")
-                            .font(.title2.bold())
+                            .frame(width: 84, height: 84)
+                            .clipShape(RoundedRectangle(cornerRadius: 22))
                     }
-                    Text(
-                        first
-                            ? "导入角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装"
-                            : "从角色库选择伙伴，继续上次的陪伴与对话"
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
-                }
+                    .accessibilityHidden(true)
 
-                if first {
-                    VStack(alignment: .leading, spacing: 12) {
-                        stepRow(number: "1", title: "导入或同步角色包", detail: "支持从本地选取角色包，或连接其他设备自动补齐")
-                        Divider()
-                        stepRow(number: "2", title: "启动角色开始陪伴", detail: "轻触立绘互动、换装试穿，离线也能使用包内本地台词")
-                        Divider()
-                        stepRow(number: "3", title: "按需接入模型与同步", detail: "配置 AI 聊天服务解锁逐字回复、主动关心与长期记忆")
+                    VStack(spacing: 10) {
+                        if first {
+                            Text("欢迎来到")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Image("desket_pocket_wordmark")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(height: 26)
+                                .accessibilityLabel("Desket Pocket")
+                        } else {
+                            Text("选择一位伙伴")
+                                .font(.title2.bold())
+                        }
+                        Text(
+                            first
+                                ? "导入角色包，或连接其他设备同步已有角色，随时在手机上聊天、互动与换装"
+                                : "从角色库选择伙伴，继续上次的陪伴与对话"
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 320)
                     }
-                    .padding(16)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-                    .frame(maxWidth: 420)
-                }
-
-                VStack(spacing: 10) {
-                    Button {
-                        if first { app.importing = true } else { app.open(.characters) }
-                    } label: {
-                        Label(first ? "导入角色包" : "打开角色库", systemImage: first ? "folder.badge.plus" : "person.2")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.themeProminent)
-                    .controlSize(.large)
-                    .disabled(app.busy)
-                    .guideTarget("home-primary")
 
                     if first {
+                        VStack(alignment: .leading, spacing: 12) {
+                            stepRow(number: "1", title: "导入或同步角色包", detail: "支持从本地选取角色包，或连接其他设备自动补齐")
+                            Divider()
+                            stepRow(number: "2", title: "启动角色开始陪伴", detail: "轻触立绘互动、换装试穿，离线也能使用包内本地台词")
+                            Divider()
+                            stepRow(number: "3", title: "按需接入模型与同步", detail: "配置 AI 聊天服务解锁逐字回复、主动关心与长期记忆")
+                        }
+                        .padding(16)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                        .frame(maxWidth: 420)
+                    }
+
+                    VStack(spacing: 10) {
                         Button {
-                            app.open(.sync)
+                            if first { app.importing = true } else { app.open(.characters) }
                         } label: {
-                            Label("连接设备同步角色", systemImage: "laptopcomputer.and.iphone")
+                            Label(first ? "导入角色包" : "打开角色库", systemImage: first ? "folder.badge.plus" : "person.2")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.themeProminent)
                         .controlSize(.large)
+                        .disabled(app.busy)
+
+                        if first {
+                            Button {
+                                app.open(.sync)
+                            } label: {
+                                Label("连接设备同步角色", systemImage: "laptopcomputer.and.iphone")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                        }
                     }
+                    .frame(maxWidth: 360)
+                    .guideTarget("home-primary")
+                    .id("home-primary")
                 }
-                .frame(maxWidth: 360)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 32)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 32)
-            .frame(maxWidth: .infinity)
+            .onChange(of: guide.activeTask) { _, task in
+                if task == .home { proxy.scrollTo("home-primary", anchor: .center) }
+            }
         }
     }
 
@@ -241,9 +248,9 @@ struct Home: View {
                             .buttonStyle(.bordered)
                         }
                         .controlSize(.large)
+                        .guideTarget("home-primary")
                     }
                     .padding(.vertical, 10)
-                    .guideTarget("home-primary")
                 }
 
                 if app.hasSyncGroup {
@@ -320,20 +327,21 @@ struct Home: View {
             }
             .grouped()
             .scrollContentBackground(.hidden)
+            .onDisappear { guide.cancel(.home) }
             .task(id: "\(app.current?.id ?? "")-\(app.characters.count)-\(guide.skipped)-\(guide.dismissed.count)") {
-                guard guide.isEligible(.home) else { return }
+                guard guide.isEligible(.home), app.page == .home else { return }
                 try? await Task.sleep(for: .milliseconds(380))
                 guard !Task.isCancelled else { return }
                 guide.startIfEligible(.home, steps: [
                     GuideStep(
                         targetID: "home-primary",
-                        title: "当前陪伴状态",
-                        body: "从这里可以一键进入全屏陪伴画布或打开对话，随时互动与换装"
+                        title: "陪伴与对话",
+                        body: "轻触角色互动，或直接聊天"
                     ),
                     GuideStep(
                         targetID: "top-settings-btn",
                         title: "AI 聊天与设备同步",
-                        body: "点右上角进入「设置」，配置 AI 聊天服务、主题配色与多设备同步。随时可在「帮助与关于」重看引导"
+                        body: "打开设置，配置 AI 聊天和设备同步。可在「帮助与关于」重看引导"
                     ),
                 ])
             }
@@ -342,15 +350,16 @@ struct Home: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             StartPrompt()
+                .onDisappear { guide.cancel(.home) }
                 .task(id: "empty-\(app.characters.count)-\(guide.skipped)-\(guide.dismissed.count)") {
-                    guard guide.isEligible(.home) else { return }
+                    guard guide.isEligible(.home), app.page == .home else { return }
                     try? await Task.sleep(for: .milliseconds(380))
                     guard !Task.isCancelled else { return }
                     let firstStep = app.characters.isEmpty
                         ? GuideStep(
                             targetID: "home-primary",
                             title: "导入或同步角色",
-                            body: "导入 .petpkg 角色包，或通过设备同步从电脑无线传过来，随时在手机上陪伴与聊天"
+                            body: "选择本地角色包，或连接电脑同步已有角色"
                         )
                         : GuideStep(
                             targetID: "home-primary",
@@ -362,7 +371,7 @@ struct Home: View {
                         GuideStep(
                             targetID: "top-settings-btn",
                             title: "AI 聊天与设备同步",
-                            body: "点右上角进入「设置」，配置 AI 聊天服务、主题配色与多设备同步。随时可在「帮助与关于」重看引导"
+                            body: "打开设置，配置 AI 聊天和设备同步。可在「帮助与关于」重看引导"
                         ),
                     ])
                 }

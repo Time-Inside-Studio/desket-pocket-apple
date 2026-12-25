@@ -184,13 +184,15 @@ struct ContentView: View {
                         .accessibilityLabel("返回")
                     }
                     ToolbarItem(placement: .primaryAction) {
-                        Button("陪伴菜单", systemImage: Page.menu.symbol) {
+                        Button {
                             app.showingConversation = false
                             app.open(.menu)
+                        } label: {
+                            Image(systemName: Page.menu.symbol)
+                                .guideToolbarTarget("companion-menu-btn")
                         }
                         .help("陪伴菜单")
                         .accessibilityLabel("陪伴菜单")
-                        .guideTarget("companion-menu-btn")
                     }
                 }
                 .navigationDestination(for: Page.self) { page in
@@ -214,10 +216,12 @@ struct ContentView: View {
             .toolbar {
                 if tab == .home || tab == .manage {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("设置", systemImage: Page.settings.symbol) { app.open(.settings) }
-                            .help("设置")
-                            .accessibilityLabel("设置")
-                            .guideTarget("top-settings-btn")
+                        Button { app.open(.settings) } label: {
+                            Image(systemName: Page.settings.symbol)
+                                .guideToolbarTarget("top-settings-btn", enabled: tab == .home)
+                        }
+                        .help("设置")
+                        .accessibilityLabel("设置")
                     }
                 }
             }

@@ -89,10 +89,18 @@ struct Stage: View {
                         #endif
                         app.touch(pt)
                     }
+                    .overlay {
+                        GeometryReader { proxy in
+                            Color.clear
+                                .frame(width: min(proxy.size.width, 240), height: min(proxy.size.height, 260))
+                                .guideTarget("companion-stage")
+                                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                        }
+                        .allowsHitTesting(false)
+                    }
                     .padding(.horizontal, 8)
                     .padding(.top, visibleMeters ? 68 : 8)
                     .padding(.bottom, 128)
-                    .guideTarget("companion-stage")
                     .animation(reduced ? nil : .snappy, value: visibleMeters)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(app.view.string("name"))
@@ -218,8 +226,8 @@ struct Stage: View {
             lastReplyID = app.view.string("replyId")
             lastMessageID = app.view.rows("messages").last?.string("id") ?? ""
         }
-        .task(id: "stage-\(app.current?.id ?? "")-\(guide.skipped)-\(guide.dismissed.count)") {
-            guard guide.isEligible(.companion) else { return }
+        .task(id: "stage-\(app.current?.id ?? "")-\(drawerSize.rawValue)-\(guide.skipped)-\(guide.dismissed.count)") {
+            guard guide.isEligible(.companion), app.page == .stage, drawerSize != .full else { return }
             try? await Task.sleep(for: .milliseconds(420))
             guard !Task.isCancelled else { return }
             guide.startIfEligible(.companion, steps: [
@@ -241,14 +249,15 @@ struct Stage: View {
             ])
         }
         .task(id: "stage-story-\(app.hasStoryTimeline)-\(drawerSize.rawValue)-\(guide.skipped)-\(guide.dismissed.count)") {
-            guard app.hasStoryTimeline, drawerSize != .compact, guide.isEligible(.story) else { return }
+            guard app.hasStoryTimeline, drawerSize != .compact, guide.isEligible(.story),
+                (!guide.isEligible(.companion) || drawerSize == .full), app.page == .stage else { return }
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled else { return }
             guide.startIfEligible(.story, steps: [
                 GuideStep(
                     targetID: "story-timeline-pill",
                     title: "选择故事进度",
-                    body: "点这里可以展开原作故事进度并切换到指定剧情节点，也可以随时切回「日常陪伴」。剧情对话与日常长期记忆互相隔离，避免剧透或串线"
+                    body: "选择剧情节点，或随时切回「日常陪伴」。剧情对话和日常记忆分开保存"
                 ),
             ])
         }
@@ -278,6 +287,8 @@ struct Stage: View {
         }
         .onDisappear {
             bubbleDismissTask?.cancel()
+            guide.cancel(.companion)
+            guide.cancel(.story)
         }
     }
 
@@ -547,6 +558,7 @@ struct Conversation: View {
     @Environment(Pocket.self) private var app
     @Environment(GuideController.self) private var guide
     @State private var timelineExpanded = false
+    var inSheet = false
     var close: (() -> Void)?
     var sessions: (() -> Void)?
 
@@ -612,17 +624,18 @@ struct Conversation: View {
         }
         .frame(maxWidth: 800)
         .task(id: "chat-story-\(app.hasStoryTimeline)-\(guide.skipped)-\(guide.dismissed.count)") {
-            guard app.hasStoryTimeline, guide.isEligible(.story) else { return }
+            guard app.hasStoryTimeline, guide.isEligible(.story), inSheet || app.page == .direct else { return }
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled else { return }
             guide.startIfEligible(.story, steps: [
                 GuideStep(
                     targetID: "story-timeline-pill",
                     title: "选择故事进度",
-                    body: "点这里可以展开原作故事进度并切换到指定剧情节点，也可以随时切回「日常陪伴」。剧情对话与日常长期记忆互相隔离，避免剧透或串线"
+                    body: "选择剧情节点，或随时切回「日常陪伴」。剧情对话和日常记忆分开保存"
                 ),
-            ])
+            ], inSheet: inSheet)
         }
+        .onDisappear { if guide.activeSheet == inSheet { guide.cancel(.story) } }
         .compactTitle()
         .toolbar {
             ToolbarItem(placement: headerPlacement) {
