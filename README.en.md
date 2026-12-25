@@ -4,26 +4,32 @@
 
 ### for Apple
 
-Native Apple client for Desket Pocket — crafted for iPhone and iPad with SwiftUI and JavaScriptCore
+Native Apple client bringing desktop pets and deep roleplay (RP) to iPhone and iPad, with fan-made packages, seamless sync, and native low overhead
 
 [简体中文](README.md) · **English**
 
 [![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-1D1815?style=flat-square)](#download)
-[![Stack](https://img.shields.io/badge/stack-SwiftUI%20%C2%B7%20JavaScriptCore-4A423C?style=flat-square)](#build-from-source)
+[![Stack](https://img.shields.io/badge/stack-SwiftUI%20%C2%B7%20JavaScriptCore-4A423C?style=flat-square)](#architecture-and-engineering)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-1D1815?style=flat-square)](LICENSE)
 
-[Features](#features) · [Download](#download) · [Quick Start](#quick-start) · [Build from Source](#build-from-source)
+[Experience](#experience) · [Architecture and Engineering](#architecture-and-engineering) · [Download](#download) · [Quick Start](#quick-start) · [Build from Source](#build-from-source)
 
 </div>
 
-## Features
+## Experience
 
-- **Native SwiftUI experience**: Built with SwiftUI and JavaScriptCore, adapting cleanly across iPhone, iPad split views, Light/Dark appearance, Dynamic Type, and VoiceOver.
-- **In-app mini companion**: Enable either the docked bottom companion bar or a draggable, edge-peeking floating character so your companion stays visible while browsing chats, profiles, and settings.
-- **Home Screen widgets & Dynamic Island Live Activities**: Share companion state to Home Screen widgets, or start a 30 / 60 minute timed companion countdown displayed on the Lock Screen and Dynamic Island on supported devices.
-- **Visual wardrobe & custom backgrounds**: Preview outfits, accessories, poses, and expressions with hold-to-compare; customize the app backdrop from the active character, a collection, or Photos, and choose Smooth, Balanced, or Power Saving motion profiles.
-- **Offline lines & online AI chat**: Local interactions, lines, and wardrobe switching work offline. Connect any OpenAI-compatible AI chat service for streaming replies, long-term memory, worldbooks, chat assist, proactive care, and 2–4 character group chat.
-- **Peer-to-peer sync & Keychain protection**: Pair with Desket desktop or Android clients via pairing codes over LAN (Bonjour) or Tailscale with no cloud server. API keys are stored in the system Keychain and packages are verified via Ed25519 signatures.
+Designed for everyday companionship on iPhone and iPad, with no technical background needed:
+
+- **Desktop pets & roleplay (RP) on the go**: Combines interactive visual companionship with rich roleplay on iPhone and iPad. Try on outfits with hold-to-compare, customize app backdrops, keep characters visible via the in-app mini companion (docked bottom bar or draggable floating character), check status on Home Screen widgets, and run timed companion countdowns on the Lock Screen and Dynamic Island. Built-in lines work offline; connect an AI chat service for long-term memory, worldbooks, chat assist, proactive care, and 2–4 character group chats.
+- **Carry fan-made character packages effortlessly**: Import `.petpkg` character and collection packages created on [Desket desktop](https://github.com/Time-Inside-Studio/desket) (via the Character Editor or AI-assisted authoring workflow) directly from the Files app to enjoy full artwork, outfits, and lore anywhere.
+- **Seamless cross-device sync**: Pair with Desket desktop or Android clients using a pairing code to sync packages, chats, long-term memories, preferences, and outfits peer-to-peer over LAN or private networks. Switch devices seamlessly with no public cloud relay.
+
+## Architecture and Engineering
+
+For developers exploring native Apple integration, efficiency, and cross-platform architecture:
+
+- **Pure SwiftUI & low resource footprint**: Built natively with **SwiftUI** and Apple system frameworks (no cross-platform UI wrapper), adapting cleanly to iPhone, iPad split views, Light/Dark appearance, Dynamic Type, VoiceOver, WidgetKit, and Live Activities. Smooth / Balanced / Power Saving schedules keep memory and power usage modest, and API keys are protected in the system Keychain.
+- **Unified Core architecture & extensibility**: Embeds the same [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core) engine shared with desktop and Android inside system JavaScriptCore, driving the native player and `CompanionWidgets` extension via Host Protocol v1 and Presentation IR / Plan. Combined with Bonjour / Tailscale discovery and Ed25519 signature verification, behavior and `.petpkg` v4 packages remain consistent and extensible across platforms.
 
 ## Download
 

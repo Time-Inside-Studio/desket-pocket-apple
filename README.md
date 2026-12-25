@@ -4,26 +4,32 @@
 
 ### for Apple
 
-Desket Pocket 的 Apple 平台原生客户端，面向 iPhone 与 iPad 打造流畅的移动端角色陪伴体验
+将「桌宠 + 角色扮演（RP）」带到 iPhone 与 iPad 的 Apple 原生客户端，支持导入同人角色包、多端无感同步与原生低占用
 
 **简体中文** · [English](README.en.md)
 
 [![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-1D1815?style=flat-square)](#获取与安装)
-[![Stack](https://img.shields.io/badge/stack-SwiftUI%20%C2%B7%20JavaScriptCore-4A423C?style=flat-square)](#从源码构建)
+[![Stack](https://img.shields.io/badge/stack-SwiftUI%20%C2%B7%20JavaScriptCore-4A423C?style=flat-square)](#架构与工程设计)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-1D1815?style=flat-square)](LICENSE)
 
-[功能](#功能) · [获取与安装](#获取与安装) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
+[核心体验](#核心体验) · [架构与工程设计](#架构与工程设计) · [获取与安装](#获取与安装) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
 
 </div>
 
-## 功能
+## 核心体验
 
-- **原生 SwiftUI 体验**：基于 SwiftUI 与 JavaScriptCore 构建，适配 iPhone 窄屏、iPad 分栏、深浅色外观、动态字体与 VoiceOver 辅助功能。
-- **应用内迷你陪伴**：在「设置 → 陪伴与交互 → 应用内迷你陪伴」中开启「底部陪伴栏」或可拖动、贴边探头的「悬浮角色」，浏览对话记录与档案时角色持续陪伴。
-- **主屏幕小组件与灵动岛限时陪伴**：开启共享陪伴状态后可添加主屏幕小组件；启动角色后可开启 30 / 60 分钟限时陪伴，在锁屏与支持灵动岛的设备上实时显示倒计时。
-- **衣柜换装与背景定制**：可视化试穿服装、配饰、姿态与表情并按住对比；支持跟随角色、指定合集或相册图片作为应用背景，提供流畅 / 均衡 / 省电三档省电与流畅度设置。
-- **离线台词与在线 AI 聊天**：本地互动、台词与换装离线可用；接入兼容 OpenAI 协议的 AI 聊天服务后，解锁逐字显示回复、长期记忆、背景资料（世界书）、对话辅助、主动关心与 2–4 人群聊。
-- **点对点设备同步与钥匙串保护**：通过配对码与 Desket 桌面端或 Android 端组成设备组，在局域网（Bonjour）或 Tailscale 下点对点同步数据；访问密钥由系统 Keychain 保护，资源包经 Ed25519 来源验证。
+面向日常陪伴与移动端使用，无需了解底层技术即可上手：
+
+- **桌宠与角色扮演（RP）随身融合**：在 iPhone 与 iPad 上把看得见的互动陪伴和沉浸式角色扮演合二为一。支持可视化衣柜换装与按住对比、自定义应用背景、「底部陪伴栏 / 悬浮角色」应用内迷你陪伴、主屏幕小组件，以及锁屏与灵动岛限时陪伴；离线可用内置台词，接入 AI 聊天服务后拥有长期记忆、背景资料、对话辅助、主动关心与 2–4 人群聊。
+- **轻松把同人角色包带在身边**：从系统「文件」直接导入通过 [Desket 桌面端](https://github.com/Time-Inside-Studio/desket)（图形化角色编辑器或 AI 助手一键制包引导）制作的 `.petpkg` 角色包与合集包，核对来源后即可在移动设备上完整体验角色立绘、服装与世界观设定。
+- **方便无感的跨设备同步**：与电脑端或 Android 端扫码组成设备组，在局域网或私人网络下自动点对点同步角色包、聊天记录、长期记忆、相处设定与衣柜搭配。换台设备打开就能接着聊，数据直连流转，不经过公共云端服务器。
+
+## 架构与工程设计
+
+面向关注原生体验、系统集成与跨端架构的开发者：
+
+- **纯原生 SwiftUI 与低资源占用**：基于 **SwiftUI** 与系统原生框架构建（无跨端套壳开销），自然适配 iPhone 窄屏、iPad 分栏、深浅色外观、动态字体、VoiceOver、WidgetKit 与 Live Activities；配合「流畅 / 均衡 / 省电」三档调度保持轻量常驻与低功耗，访问密钥由系统 Keychain 加密保护。
+- **统一的 Core 设计与可扩展性**：内置与桌面端、Android 端同源的 [`@desket/core`](https://github.com/Time-Inside-Studio/desket-core)（运行于系统 JavaScriptCore），通过 Host Protocol v1 与 Presentation IR / Plan 驱动原生播放器与 `CompanionWidgets` 扩展，结合 Bonjour / Tailscale 选路与 Ed25519 来源验证，确保三端规则、数据模型与 `.petpkg` v4 生态完全互通且易于扩展。
 
 ## 获取与安装
 
