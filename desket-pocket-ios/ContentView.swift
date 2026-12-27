@@ -29,7 +29,7 @@ struct ContentView: View {
 
     private var showsMini: Bool {
         mini && !hidden && app.current != nil && !app.showingWardrobe && !inActiveStage
-            && ![Page.stage, .direct, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback, .about]
+            && ![Page.stage, .direct, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback, .changelog, .about]
                 .contains(app.page)
             && (app.page != .home || !app.homePortraitVisible)
     }
@@ -285,6 +285,7 @@ struct ContentView: View {
         case .sync: SyncPage()
         case .usage: UsagePage()
         case .feedback: FeedbackPage()
+        case .changelog: ChangelogPage()
         case .about: AboutPage()
         case .menu: CompanionMenu()
         case .relations: Relationships()

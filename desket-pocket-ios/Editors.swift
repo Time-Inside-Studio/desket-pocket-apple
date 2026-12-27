@@ -101,6 +101,9 @@ struct SettingsPage: View {
                     app.open(.home)
                 }
                 links([.feedback])
+                NavigationLink(value: Page.changelog) {
+                    Label(Page.changelog.rawValue, systemImage: Page.changelog.symbol)
+                }
                 NavigationLink(value: Page.about) {
                     HStack {
                         Label(Page.about.rawValue, systemImage: Page.about.symbol)

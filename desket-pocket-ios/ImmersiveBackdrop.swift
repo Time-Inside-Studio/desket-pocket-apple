@@ -176,7 +176,7 @@ struct ImmersiveBackdropLayer: View {
     }
 
     private var isDimmed: Bool {
-        [.direct, .groups, .settings, .model, .preferences, .sync, .usage, .feedback, .assist, .care].contains(page)
+        [.direct, .groups, .settings, .model, .preferences, .sync, .usage, .feedback, .changelog, .assist, .care].contains(page)
     }
 
     private struct SourceRequest: @unchecked Sendable {

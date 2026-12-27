@@ -87,3 +87,17 @@
 "sampling_frequency" = "Discourage frequently repeated tokens; negative values encourage repetition";
 "sampling_presence" = "Discourage tokens already present; negative values encourage repetition";
 "about_license_notice" = "MITNC-1.0 permits use, modification, distribution, and commercial use under its terms. Copies and substantial portions must retain the copyright notice, permission notice, and Section 2, which sets out the exclusion of Anthropic and related parties and the reservation of rights.";
+
+"changelog_current" = "Current development build";
+"changelog_intro" = "A version-based summary of additions, improvements, removals, and fixes for this app.";
+"changelog_date_label" = "Prepared";
+"新增" = "Added";
+"优化" = "Improved";
+"移除" = "Removed";
+"修复" = "Fixed";
+"changelog_entry_model" = "Advanced chat model parameters for finer control over generated replies";
+"changelog_entry_care" = "Proactive messages let characters start interactions at suitable moments";
+"changelog_entry_widget" = "Home Screen widget configuration for choosing displayed content and tap actions";
+"changelog_entry_group" = "Group chat and embedded core synchronization with fewer inconsistent multi-character states";
+"changelog_entry_brand" = "Brand marks and app icons now use a consistent visual treatment";
+"changelog_entry_floating" = "Floating companion drag posture handling that could cause unexpected pose changes";
