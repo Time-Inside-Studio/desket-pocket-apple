@@ -340,6 +340,8 @@ struct ModelPage: View {
     @State private var guideSecondary = ""
     @State private var providerID = ""
     @State private var providerName = "当前服务"
+    @State private var advanced = false
+    @State private var samplingDraft: [String: String] = [:]
 
     private static let vendor: JSON = (try? Data(contentsOf: Bundle.main.bundleURL.appendingPathComponent("vendor.json")).object()) ?? [:]
 
@@ -482,6 +484,29 @@ struct ModelPage: View {
             }
 
             Section {
+                DisclosureGroup("sampling_advanced", isExpanded: $advanced) {
+                    Text("sampling_help").font(.footnote).foregroundStyle(.secondary)
+                    ForEach(ModelService.samplingParameters, id: \.name) { parameter in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(parameter.name + " (" + parameter.rangeLabel + ")")
+                                InfoTip(title: parameter.name, detail: NSLocalizedString(parameter.tip, comment: ""))
+                            }
+                            TextField("sampling_default", text: Binding(
+                                get: { samplingDraft[parameter.name] ?? "" },
+                                set: { samplingDraft[parameter.name] = $0 }
+                            )).autocorrectionDisabled()
+                                .accessibilityLabel(parameter.name)
+                                #if os(iOS)
+                                    .keyboardType(.numbersAndPunctuation)
+                                #endif
+                        }
+                    }
+                    Button("sampling_reset") { samplingDraft = [:] }
+                }
+            }
+
+            Section {
                 Button {
                     guideStep = 0
                     guideMode = ""
@@ -533,6 +558,7 @@ struct ModelPage: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
+            samplingDraft = (service.sampling ?? [:]).mapValues { String($0) }
             providerID = service.activeProviderID
             providerName = service.providers.first(where: { $0.id == providerID })?.name ?? "当前服务"
         }
@@ -693,9 +719,13 @@ struct ModelPage: View {
             testStatus = "模型服务已更新，请重新选择后再保存"
             return
         }
+        let sampling: [String: Double]
+        do { sampling = try ModelService.validatedSampling(samplingDraft) }
+        catch { app.failure = error.localizedDescription; return }
         app.savingModel = true
         saving = true
         var updatedService = service
+        updatedService.sampling = sampling.isEmpty ? nil : sampling
         updatedService.providers = app.service.providers
         if guide != nil { updatedService.enabled = true }
         let pending = updatedService

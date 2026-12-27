@@ -33,6 +33,32 @@ nonisolated struct ChatHTTPError: LocalizedError {
 }
 
 nonisolated struct ModelService: Codable, Sendable {
+    nonisolated struct SamplingParameter: Sendable {
+        let name: String
+        let range: ClosedRange<Double>
+        let rangeLabel: String
+        let tip: String
+    }
+    static let samplingParameters = [
+        SamplingParameter(name: "temperature", range: 0...2, rangeLabel: "0–2", tip: "sampling_temperature"),
+        SamplingParameter(name: "top_p", range: 0...1, rangeLabel: "0–1", tip: "sampling_top_p"),
+        SamplingParameter(name: "top_k", range: 1...9007199254740991, rangeLabel: "1+", tip: "sampling_top_k"),
+        SamplingParameter(name: "frequency_penalty", range: -2...2, rangeLabel: "−2–2", tip: "sampling_frequency"),
+        SamplingParameter(name: "presence_penalty", range: -2...2, rangeLabel: "−2–2", tip: "sampling_presence"),
+    ]
+    static func validatedSampling(_ draft: [String: String]) throws -> [String: Double] {
+        var result: [String: Double] = [:]
+        for parameter in samplingParameters {
+            let text = (draft[parameter.name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            guard let value = Double(text), value.isFinite, parameter.range.contains(value),
+                  parameter.name != "top_k" || value.rounded() == value else {
+                throw PocketError(parameter.name + " 参数无效")
+            }
+            result[parameter.name] = value
+        }
+        return result
+    }
     static let routes = ["chat": "chat/completions", "responses": "responses", "messages": "messages", "interactions": "interactions"]
     var wireProtocol = "chat"
     var base = ""
@@ -43,9 +69,10 @@ nonisolated struct ModelService: Codable, Sendable {
     var hasKey = false
     var providers: [ModelProvider] = []
     var activeProviderID = ""
+    var sampling: [String: Double]? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case base, model, memory, streaming, enabled, hasKey, providers, activeProviderID, wireProtocol
+        case base, model, memory, streaming, enabled, hasKey, providers, activeProviderID, wireProtocol, sampling
     }
 
     init() {}
@@ -61,6 +88,7 @@ nonisolated struct ModelService: Codable, Sendable {
         hasKey = try values.decodeIfPresent(Bool.self, forKey: .hasKey) ?? false
         providers = try values.decodeIfPresent([ModelProvider].self, forKey: .providers) ?? []
         activeProviderID = try values.decodeIfPresent(String.self, forKey: .activeProviderID) ?? ""
+        sampling = try values.decodeIfPresent([String: Double].self, forKey: .sampling)
     }
 
     private func normalized() -> Self {
@@ -439,6 +467,16 @@ nonisolated struct ModelService: Codable, Sendable {
         var body = rawBody
         let isStream = body.flag("stream")
         let codec = wireProtocol == "chat" ? nil : try ModelCodec(wireProtocol)
+        if let sampling, ["chat.send", "group", "care"].contains(feature) {
+            if codec == nil {
+                let host = URL(string: base)?.host?.lowercased()
+                for (name, value) in sampling where name != "top_k" || host != "api.openai.com" {
+                    body[name] = value
+                }
+            } else {
+                body["sampling"] = sampling
+            }
+        }
         if let codec {
             body = try codec.call("encode", ["baseUrl": base, "body": body])
         } else if isStream && body["stream_options"] == nil {

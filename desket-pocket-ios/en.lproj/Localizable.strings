@@ -77,4 +77,13 @@
 "beta_notice_confirm" = "I understand";
 "about_license" = "License";
 "about_license_name" = "MIT + NO CLAUDE License (MITNC-1.0)";
+"sampling_advanced" = "Advanced parameters";
+"sampling_help" = "Leave blank to use defaults. Chat parameters are stored on this device. Chat Completions uses model-supported parameters, Responses supports temperature and top_p, and the official native Claude and Gemini APIs use server-side sampling";
+"sampling_default" = "Default";
+"sampling_reset" = "Restore defaults";
+"sampling_temperature" = "Randomness of replies; higher values generally give more variety. Some models support a smaller range";
+"sampling_top_p" = "Cumulative probability of candidate tokens; lower values narrow the selection";
+"sampling_top_k" = "Maximum number of candidate tokens; enter a positive integer. Available with compatible services that support this parameter";
+"sampling_frequency" = "Discourage frequently repeated tokens; negative values encourage repetition";
+"sampling_presence" = "Discourage tokens already present; negative values encourage repetition";
 "about_license_notice" = "MITNC-1.0 permits use, modification, distribution, and commercial use under its terms. Copies and substantial portions must retain the copyright notice, permission notice, and Section 2, which sets out the exclusion of Anthropic and related parties and the reservation of rights.";

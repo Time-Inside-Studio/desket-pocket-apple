@@ -875,7 +875,8 @@ enum Page: String, Hashable, CaseIterable {
                     @MainActor func checkTarget() throws {
                         guard self.core === core, self.service.enabled, self.service.base == target.base,
                               self.service.activeProviderID == target.activeProviderID,
-                              self.service.model == target.model, self.service.wireProtocol == target.wireProtocol
+                              self.service.model == target.model, self.service.wireProtocol == target.wireProtocol,
+                              self.service.sampling == target.sampling
                         else { throw PocketError("模型设置已更新") }
                     }
                     let deadline = turnStart + 30
