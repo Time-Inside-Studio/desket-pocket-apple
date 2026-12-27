@@ -34,10 +34,13 @@
         let pose: String
         let expression: String
         let tapAction: String
+        let avatarMode: String
+        // Full artwork and close-up come from the same sampled outfit and expression.
         let avatar: Data?
+        let faceAvatar: Data?
         let updated: Date
 
-        init(name: String, hunger: Int, energy: Int, cleanliness: Int, showMeters: Bool = true, outfit: String = "", pose: String = "", expression: String = "", tapAction: String = WidgetTapAction.quickChat.rawValue, avatar: Data?, updated: Date) {
+        init(name: String, hunger: Int, energy: Int, cleanliness: Int, showMeters: Bool = true, outfit: String = "", pose: String = "", expression: String = "", tapAction: String = WidgetTapAction.quickChat.rawValue, avatarMode: String = WidgetAvatarMode.bust.rawValue, avatar: Data?, faceAvatar: Data? = nil, updated: Date) {
             self.name = name
             self.hunger = hunger
             self.energy = energy
@@ -47,11 +50,13 @@
             self.pose = pose
             self.expression = expression
             self.tapAction = tapAction
+            self.avatarMode = avatarMode
             self.avatar = avatar
+            self.faceAvatar = faceAvatar
             self.updated = updated
         }
 
-        enum CodingKeys: String, CodingKey { case name, hunger, energy, cleanliness, showMeters, outfit, pose, expression, tapAction, avatar, updated }
+        enum CodingKeys: String, CodingKey { case name, hunger, energy, cleanliness, showMeters, outfit, pose, expression, tapAction, avatarMode, avatar, faceAvatar, updated }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             name = try values.decode(String.self, forKey: .name)
@@ -63,7 +68,9 @@
             pose = try values.decodeIfPresent(String.self, forKey: .pose) ?? ""
             expression = try values.decodeIfPresent(String.self, forKey: .expression) ?? ""
             tapAction = try values.decodeIfPresent(String.self, forKey: .tapAction) ?? WidgetTapAction.quickChat.rawValue
+            avatarMode = try values.decodeIfPresent(String.self, forKey: .avatarMode) ?? WidgetAvatarMode.large.rawValue
             avatar = try values.decodeIfPresent(Data.self, forKey: .avatar)
+            faceAvatar = try values.decodeIfPresent(Data.self, forKey: .faceAvatar)
             updated = try values.decode(Date.self, forKey: .updated)
         }
 

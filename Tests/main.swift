@@ -2,6 +2,37 @@
 import Foundation
 import CryptoKit
 
+// Widget framing uses the unmirrored pose canvas, including transparent margins.
+do {
+    let crop: JSON = ["x": 0.25, "y": 0.05, "width": 0.5, "height": 0.25]
+    let poses: JSON = ["standing": ["avatarCrop": crop], "sitting": ["avatarCrop": ["x": false, "y": 0, "width": 1, "height": 1]]]
+    let head: JSON = ["head": ["x": 0.75, "y": 0.31]]
+    let profile: JSON = ["defaults": ["head": ["x": 0.5, "y": 0.06]], "states": ["hat": head]]
+    let profiles: JSON = ["poses": ["sitting": ["outfits": ["base": profile]]]]
+    let portrait = WidgetPortrait(composition: ["poses": poses, "anchorProfiles": profiles])
+    let eyes: JSON = ["dynamic": true, "x": 35, "y": 30, "width": 30, "height": 10]
+    let mouth: JSON = ["dynamic": true, "x": 45, "y": 55, "width": 10, "height": 5]
+    let accessory: JSON = ["dynamic": true, "frames": ["a", "b"], "x": 10, "y": 120, "width": 40, "height": 40]
+    var frame: JSON = ["pose": "standing", "outfit": "base", "substate": "hat", "width": 100, "height": 200,
+                       "pool": [eyes, mouth, accessory], "contentTop": 0.25]
+    precondition(portrait.crop(frame: frame) == CGRect(x: 25, y: 10, width: 50, height: 50))
+    frame["pose"] = "sitting"
+    precondition(portrait.crop(frame: frame) == CGRect(x: 25, y: 20, width: 50, height: 50))
+    frame["pool"] = [accessory]
+    precondition(portrait.crop(frame: frame) == CGRect(x: 25, y: 50, width: 75, height: 75))
+    frame["substate"] = "original"
+    precondition(portrait.crop(frame: frame) == CGRect(x: 8, y: 0, width: 84, height: 84))
+    frame["pose"] = "other"
+    precondition(portrait.crop(frame: frame) == CGRect(x: 13, y: 50, width: 75, height: 75))
+    for mode in WidgetAvatarMode.allCases {
+        precondition(mode.cropHeight(width: 100, height: 100) == 100)
+    }
+    precondition(WidgetAvatarMode.large.cropHeight(width: 100, height: 145) == 145)
+    precondition(WidgetAvatarMode.large.cropHeight(width: 100, height: 146) == 125)
+    precondition(WidgetAvatarMode.bust.cropHeight(width: 100, height: 200) == 85)
+    precondition(WidgetAvatarMode.full.cropHeight(width: 100, height: 200) == 200)
+}
+
 for reason in [nil, "stop"] as [String?] {
     var stream = ChatStream()
     if let reason {

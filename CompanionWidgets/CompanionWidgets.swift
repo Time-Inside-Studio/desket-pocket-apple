@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -19,26 +20,91 @@ struct CompanionWidgets: WidgetBundle {
 
 private struct Entry: TimelineEntry {
     let snapshot: CompanionSnapshot?
+    let avatarMode: WidgetAvatarMode
+    let showMeters: Bool
+    let tapAction: WidgetTapAction
     let date = Date.now
 }
 
-private struct Provider: TimelineProvider {
+enum WidgetAvatarModeOption: String, AppEnum {
+    case followApp, large, bust, full
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "角色取景")
+    static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .followApp: "跟随 App",
+        .large: DisplayRepresentation(title: "大头像"),
+        .bust: DisplayRepresentation(title: "上半身"),
+        .full: DisplayRepresentation(title: "全身"),
+    ]
+}
+
+enum WidgetTapActionOption: String, AppEnum {
+    case followApp, quickChat, companion, wardrobe, settings
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "点击小组件后")
+    static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .followApp: "跟随 App",
+        .quickChat: DisplayRepresentation(title: "快速聊天"),
+        .companion: DisplayRepresentation(title: "打开陪伴"),
+        .wardrobe: DisplayRepresentation(title: "打开衣柜"),
+        .settings: DisplayRepresentation(title: "打开设置"),
+    ]
+}
+
+enum WidgetMetersOption: String, AppEnum {
+    case followApp, show, hide
+
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "养成状态")
+    static var caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .followApp: "跟随 App", .show: "显示", .hide: "隐藏",
+    ]
+}
+
+// WidgetKit also creates the intent when no App Group snapshot is available.
+// Only the provider should read the snapshot, once per request.
+struct StatusWidgetConfigurationIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "陪伴状态"
+    static var description = IntentDescription("选择角色取景、养成状态和点击小组件后的操作")
+
+    @Parameter(title: "角色取景", default: .followApp)
+    var avatarMode: WidgetAvatarModeOption
+    @Parameter(title: "养成状态", default: .followApp)
+    var meters: WidgetMetersOption
+    @Parameter(title: "点击小组件后", default: .followApp)
+    var tapAction: WidgetTapActionOption
+}
+
+private struct Provider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> Entry {
-        Entry(
-            snapshot: CompanionSnapshot(
-                name: "Desket", hunger: 75, energy: 83, cleanliness: 84, avatar: nil, updated: .now))
+        Entry(snapshot: nil, avatarMode: .bust, showMeters: true, tapAction: .quickChat)
     }
-    private func read() -> Entry {
-        guard let url = CompanionSnapshot.file, let data = try? Data(contentsOf: url) else {
-            return Entry(snapshot: nil)
+
+    func snapshot(for configuration: StatusWidgetConfigurationIntent, in context: Context) async -> Entry {
+        read(configuration)
+    }
+
+    func timeline(for configuration: StatusWidgetConfigurationIntent, in context: Context) async -> Timeline<Entry> {
+        let entry = read(configuration)
+        // A refresh can race the first publish or a protected file becoming available.
+        let retryInterval: TimeInterval = 15 * 60
+        let policy: TimelineReloadPolicy = entry.snapshot == nil ? .after(entry.date.addingTimeInterval(retryInterval)) : .never
+        return Timeline(entries: [entry], policy: policy)
+    }
+
+    private func read(_ configuration: StatusWidgetConfigurationIntent) -> Entry {
+        let snapshot = CompanionSnapshot.file.flatMap { url in
+            try? JSONDecoder().decode(CompanionSnapshot.self, from: Data(contentsOf: url))
         }
-        return Entry(snapshot: try? JSONDecoder().decode(CompanionSnapshot.self, from: data))
-    }
-    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : read())
-    }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        completion(Timeline(entries: [read()], policy: .never))
+        let mode = WidgetAvatarMode(rawValue: configuration.avatarMode.rawValue)
+            ?? snapshot.flatMap { WidgetAvatarMode(rawValue: $0.avatarMode) } ?? .bust
+        let action = WidgetTapAction(rawValue: configuration.tapAction.rawValue)
+            ?? snapshot.flatMap { WidgetTapAction(rawValue: $0.tapAction) } ?? .quickChat
+        let showMeters = switch configuration.meters {
+        case .followApp: snapshot?.showMeters ?? true
+        case .show: true
+        case .hide: false
+        }
+        return Entry(snapshot: snapshot, avatarMode: mode, showMeters: showMeters, tapAction: action)
     }
 }
 
@@ -54,7 +120,15 @@ private struct AvatarFraming {
     let placement: AvatarPlacement
     let topCropped: Bool
 
-    static func analyze(_ picture: UIImage) -> AvatarFraming {
+    static func widget(_ state: CompanionSnapshot, mode: WidgetAvatarMode) -> AvatarFraming? {
+        // The close-up already includes the author's intended margins, even when transparent.
+        if mode == .large, let face = state.faceAvatar.flatMap(UIImage.init(data:)) {
+            return AvatarFraming(image: face, placement: .bottomCenterLeading, topCropped: true)
+        }
+        return state.avatar.flatMap(UIImage.init(data:)).map { analyze($0, mode: mode) }
+    }
+
+    static func analyze(_ picture: UIImage, mode: WidgetAvatarMode) -> AvatarFraming {
         guard let cg = picture.cgImage else {
             return AvatarFraming(image: picture, placement: .bottomCenterLeading, topCropped: false)
         }
@@ -77,8 +151,6 @@ private struct AvatarFraming {
         let alphaThreshold: UInt8 = 16
         let edgeCoverageThreshold: Float = 0.12
         let opaqueBorderThreshold: Float = 0.90
-        let tallAspectThreshold: Float = 1.45
-        let upperBodyAspect: Float = 1.25
 
         func alpha(_ x: Int, _ y: Int) -> UInt8 {
             pixels[y * bytesPerRow + x * 4 + 3]
@@ -120,15 +192,8 @@ private struct AvatarFraming {
 
         let rawW = maxX - minX + 1
         let rawH = maxY - minY + 1
-        var cropBottom = maxY
-        if Float(rawH) / Float(rawW) > tallAspectThreshold {
-            let targetH = max(1, Int((Float(rawW) * upperBodyAspect).rounded()))
-            if minY + targetH - 1 < maxY {
-                cropBottom = min(maxY, minY + targetH - 1)
-            }
-        }
-
-        let cropH = cropBottom - minY + 1
+        let cropH = mode.cropHeight(width: rawW, height: rawH)
+        let cropBottom = minY + cropH - 1
         func rowCoverage(_ row: Int) -> Float {
             var count = 0
             for x in minX...maxX where alpha(x, row) > alphaThreshold { count += 1 }
@@ -166,9 +231,11 @@ private struct AvatarFraming {
 
 private struct StatusView: View {
     let state: CompanionSnapshot
+    let avatarMode: WidgetAvatarMode
+    let showMeters: Bool
     @Environment(\.widgetFamily) private var family
     var body: some View {
-        let framing = state.avatar.flatMap(UIImage.init(data:)).map(AvatarFraming.analyze)
+        let framing = AvatarFraming.widget(state, mode: avatarMode)
         Group {
             if family == .systemMedium {
                 let trailing = framing?.placement == .bottomTrailing
@@ -276,7 +343,7 @@ private struct StatusView: View {
     private func details(leadingPad: CGFloat, trailingPad: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(state.name).font(.headline).lineLimit(1)
-            if state.showMeters {
+            if showMeters {
                 meter("饱腹", state.hunger, .orange)
                 meter("精力", state.energy, .green)
                 meter("洁净", state.cleanliness, .blue)
@@ -304,10 +371,10 @@ private struct StatusView: View {
 
 private struct StatusWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: CompanionSnapshot.kind, provider: Provider()) { entry in
+        AppIntentConfiguration(kind: CompanionSnapshot.kind, intent: StatusWidgetConfigurationIntent.self, provider: Provider()) { entry in
             Group {
                 if let snapshot = entry.snapshot {
-                    StatusView(state: snapshot)
+                    StatusView(state: snapshot, avatarMode: entry.avatarMode, showMeters: entry.showMeters)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Desket", systemImage: "heart").font(.headline)
@@ -317,7 +384,7 @@ private struct StatusWidget: Widget {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 }
             }.containerBackground(.fill.tertiary, for: .widget)
-                .widgetURL(CompanionSnapshot.link(for: WidgetTapAction(rawValue: entry.snapshot?.tapAction ?? "") ?? .quickChat))
+                .widgetURL(entry.snapshot == nil ? CompanionSnapshot.settingsLink : CompanionSnapshot.link(for: entry.tapAction))
         }.contentMarginsDisabled()
             .configurationDisplayName("陪伴状态").description("查看角色最近一次更新的状态，轻点回到陪伴")
             .supportedFamilies([.systemSmall, .systemMedium])
@@ -393,7 +460,7 @@ private struct LiveLockScreenPortrait: View {
 
     var body: some View {
         if let image {
-            let framing = AvatarFraming.analyze(image)
+            let framing = AvatarFraming.analyze(image, mode: .large)
             Image(uiImage: framing.image)
                 .resizable()
                 .scaledToFit()

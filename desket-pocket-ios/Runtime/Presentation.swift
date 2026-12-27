@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 nonisolated struct PresentationKeyframe: Equatable {
@@ -73,6 +74,49 @@ nonisolated struct TrackRuntimeEntry: Equatable {
     let startedAt: Date
 }
 
+nonisolated func presentationLayerTransform(_ layer: JSON, frame: JSON) -> CGAffineTransform {
+    let w = layer.number("width", frame.number("width"))
+    let h = layer.number("height", frame.number("height"))
+    let factor = layer.number("scale", 1)
+    return CGAffineTransform(translationX: layer.number("x") + w / 2, y: layer.number("y") + h / 2)
+        .rotated(by: layer.number("rotation") * .pi / 180).scaledBy(x: w * factor, y: h * factor)
+        .translatedBy(x: -0.5, y: -0.5)
+}
+
+nonisolated func presentationLayerIndices(frame: JSON, elapsedMs: Double) -> [Int] {
+    let base = frame["layers"] as? [Int] ?? []
+    let animation = frame.object("nativeAnimation")
+    guard !animation.flag("sleeping") else { return base }
+    let blink = elapsedMs.truncatingRemainder(dividingBy: 5100) >= 4950
+    let speech = animation.object("expression")
+    let parts = speech.rows("segments")
+    let length = parts.last?.number("end") ?? 0
+    let duration = min(5000, max(650, length * 105))
+    if !speech.isEmpty && elapsedMs < min(6500, max(2600, length * 120)) {
+        let cue = parts.first { $0.number("end") > elapsedMs * length / duration }
+        let emotion = elapsedMs < 500 ? speech.string("enter") : cue?.string("emotion") ?? speech.string("settle")
+        let options = frame.object("expressions")
+        let face = options.object(options[emotion] == nil ? "neutral" : emotion)
+        if elapsedMs >= 130 && elapsedMs < duration && speech.flag("speaking") {
+            let mouth = [0, 1, 0, 2, 0, 0, 1, 0][Int((elapsedMs - 130) / 115) % 8]
+            if mouth > 0, let groups = face[blink ? "blinkMouthLayers" : "mouthLayers"] as? [[Int]],
+                groups.count >= mouth
+            {
+                return groups[mouth - 1]
+            }
+            return face[blink ? "speakingBlinkLayers" : "speakingLayers"] as? [Int] ?? base
+        }
+        return face[blink ? "blinkLayers" : "layers"] as? [Int] ?? base
+    }
+    if blink, let closed = frame["blinkLayers"] as? [Int], !closed.isEmpty { return closed }
+    if elapsedMs >= 12000, elapsedMs.truncatingRemainder(dividingBy: 12000) < 600,
+        let gaze = frame["gazeLayers"] as? [[Int]], gaze.count == 2
+    {
+        return gaze[(Int(elapsedMs / 12000) - 1) % 2]
+    }
+    return base
+}
+
 nonisolated struct Player {
     private var generation = ""
     private var sequence = 0
@@ -142,6 +186,14 @@ nonisolated struct Player {
             }
         }
         return result
+    }
+
+    nonisolated func widgetFrame(at date: Date = .now) -> (frame: JSON, elapsedMs: Double)? {
+        guard !frame.isEmpty else { return nil }
+        let elapsedMs = max(0, date.timeIntervalSince(started) * 1000)
+        var snapshot = frame
+        snapshot["layers"] = presentationLayerIndices(frame: frame, elapsedMs: elapsedMs)
+        return (snapshot, elapsedMs)
     }
 
     mutating func apply(_ events: [JSON], available: (String) -> Bool) throws {

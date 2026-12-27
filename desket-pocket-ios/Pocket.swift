@@ -124,7 +124,9 @@ enum Page: String, Hashable, CaseIterable {
             let enabled = UserDefaults.standard.bool(forKey: "widgetSharing")
             let showMeters = UserDefaults.standard.object(forKey: "widgetShowMeters") as? Bool ?? true
             let tapAction = WidgetTapAction(rawValue: UserDefaults.standard.string(forKey: "widgetTapAction") ?? "") ?? .quickChat
-            external.publish(current, view: view, enabled: enabled, showMeters: showMeters, tapAction: tapAction) { [weak self] error in
+            let avatarMode = WidgetAvatarMode(rawValue: UserDefaults.standard.string(forKey: "widgetAvatarMode") ?? "") ?? .bust
+            external.publish(current, view: view, enabled: enabled, showMeters: showMeters, tapAction: tapAction,
+                             avatarMode: avatarMode, sampled: enabled ? player.widgetFrame() : nil, textures: textures) { [weak self] error in
                 self?.failure = error.localizedDescription
             }
         }
@@ -758,6 +760,7 @@ enum Page: String, Hashable, CaseIterable {
 
     private func publish(_ reply: PocketCore.Reply) throws {
         guard let current, let textures else { return }
+        let previousStoryKey = view.object("session").string("storyKey")
         var next = player
         do { try next.apply(reply.events) { textures.image($0) != nil } } catch {
             guard let core else { throw error }
@@ -768,6 +771,11 @@ enum Page: String, Hashable, CaseIterable {
         switchDraft(from: view, to: reply.view)
         player = next
         view = reply.view
+        let nextStoryKey = view.object("session").string("storyKey")
+        if previousStoryKey != nextStoryKey {
+            clearAssistSuggestions()
+            if nextStoryKey.isEmpty { refreshAutoSuggestionsIfNeeded() }
+        }
         scheduleMessage()
         if !textOnly {
             refreshReminders()
@@ -1144,8 +1152,13 @@ enum Page: String, Hashable, CaseIterable {
             suggestedReplies = []
             return
         }
+        guard view.object("session").string("storyKey").isEmpty else {
+            suggestedReplies = []
+            return
+        }
         let rows = view.rows("messages")
-        if let last = rows.last, last.string("role") == "user" {
+        if let last = rows.last,
+            last.string("role") != "assistant" || last.flag("incomplete") || last.string("channel") == "qq" {
             suggestedReplies = []
             return
         }
@@ -1173,7 +1186,8 @@ enum Page: String, Hashable, CaseIterable {
         draftCompletion = ""
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard service.enabled, assistSettings.complete.enabled,
-            foreground, !busy, !trimmed.isEmpty, draft.utf16.count < 2000
+            foreground, !busy, !trimmed.isEmpty, draft.utf16.count < 2000,
+            view.object("session").string("storyKey").isEmpty
         else { return }
         let snapshot = draft
         let sid = view.object("session").string("id")

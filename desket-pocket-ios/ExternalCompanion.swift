@@ -9,13 +9,11 @@
         @ObservationIgnored private var observed: Activity<CompanionTimer>?
         @ObservationIgnored private var watcher: Task<Void, Never>?
         @ObservationIgnored private var expiry: Task<Void, Never>?
-        @ObservationIgnored private var cached: CompanionSnapshot?
-        @ObservationIgnored private var cachedID: String?
+        @ObservationIgnored private let widgetWriter = WidgetSnapshotWriter()
+        @ObservationIgnored private var widgetTask: Task<Void, Never>?
         @ObservationIgnored private var progressActivities: [CompanionProgressKind: Activity<CompanionProgress>] = [:]
         @ObservationIgnored private var progressLastUpdate: [CompanionProgressKind: Date] = [:]
         @ObservationIgnored private var progressDismissTasks: [CompanionProgressKind: Task<Void, Never>] = [:]
-
-        @ObservationIgnored private var publishToken = 0
 
         static func snippet(_ raw: String, limit: Int = 56) -> String {
             let clean = raw.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
@@ -63,67 +61,37 @@
             }
         }
 
-        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool, showMeters: Bool = true, tapAction: WidgetTapAction = .quickChat, onError: ((Error) -> Void)? = nil) {
-            publishToken += 1
-            let token = publishToken
+        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool, showMeters: Bool, tapAction: WidgetTapAction,
+                     avatarMode: WidgetAvatarMode, sampled: (frame: JSON, elapsedMs: Double)?, textures: Textures?,
+                     onError: ((Error) -> Void)? = nil) {
+            widgetTask?.cancel()
             guard let file = CompanionSnapshot.file else {
                 if enabled { onError?(PocketError("无法访问小组件共享空间，请检查 App Group 签名")) }
                 return
             }
-            guard enabled, let pack else {
-                cached = nil
-                cachedID = nil
-                Task.detached(priority: .utility) {
-                    if FileManager.default.fileExists(atPath: file.path) {
-                        do {
-                            try FileManager.default.removeItem(at: file)
-                            WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
-                        } catch {
-                            await MainActor.run { onError?(error) }
-                        }
-                    }
-                }
-                return
-            }
-            let hunger = Int(view.number("hunger"))
-            let energy = Int(view.number("energy"))
-            let clean = Int(view.number("cleanliness"))
-            let samePack = cachedID == pack.id
+            let writer = widgetWriter
+            let packID = enabled ? pack?.id : nil
+            let name = String((pack?.name ?? "").prefix(40))
             let settings = view.object("settings").isEmpty ? view.object("appearance") : view.object("settings")
-            let outfit = settings.string("outfit")
-            let pose = settings.string("pose")
-            let expression = settings.string("expression")
-            if samePack, let cached, cached.hunger == hunger, cached.energy == energy, cached.cleanliness == clean,
-                cached.showMeters == showMeters, cached.outfit == outfit, cached.pose == pose, cached.expression == expression,
-                cached.tapAction == tapAction.rawValue,
-                Date.now.timeIntervalSince(cached.updated) < 900
-            {
-                return
-            }
-            let existingAvatar = samePack ? cached?.avatar : nil
-            let packID = pack.id
-            let packName = String(pack.name.prefix(40))
-            let avatarURL = pack.avatar
-            Task.detached(priority: .utility) { [weak self] in
+            let hunger = Int(view.number("hunger")), energy = Int(view.number("energy")), clean = Int(view.number("cleanliness"))
+            widgetTask = Task.detached(priority: .utility) {
                 do {
-                    let avatar =
-                        existingAvatar
-                        ?? avatarURL.flatMap { url in
-                            Textures.decode(url, maxSize: 512).flatMap { UIImage(cgImage: $0).pngData() }
-                        }
-                    let snapshot = CompanionSnapshot(
-                        name: packName, hunger: hunger, energy: energy, cleanliness: clean,
-                        showMeters: showMeters, outfit: settings.string("outfit"), pose: settings.string("pose"),
-                        expression: settings.string("expression"), tapAction: tapAction.rawValue, avatar: avatar, updated: .now)
-                    try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
-                    WidgetCenter.shared.reloadTimelines(ofKind: CompanionSnapshot.kind)
-                    await MainActor.run { [weak self] in
-                        guard let self, self.publishToken == token else { return }
-                        self.cachedID = packID
-                        self.cached = snapshot
+                    guard packID != nil else {
+                        try await writer.write(nil, packID: nil, to: file)
+                        return
                     }
+                    guard !Task.isCancelled else { return }
+                    let artwork = sampled.flatMap { sample in
+                        textures.flatMap { WidgetArtwork(frame: sample.frame, elapsedMs: sample.elapsedMs, textures: $0) }
+                    }
+                    let snapshot = CompanionSnapshot(
+                        name: name, hunger: hunger, energy: energy, cleanliness: clean,
+                        showMeters: showMeters, outfit: settings.string("outfit"), pose: settings.string("pose"),
+                        expression: settings.string("expression"), tapAction: tapAction.rawValue, avatarMode: avatarMode.rawValue,
+                        avatar: artwork?.full, faceAvatar: artwork?.face, updated: .now)
+                    try await writer.write(snapshot, packID: packID, to: file)
                 } catch {
-                    await MainActor.run { onError?(error) }
+                    await MainActor.run { if !Task.isCancelled { onError?(error) } }
                 }
             }
         }
@@ -276,7 +244,9 @@
         @AppStorage("widgetSharing") private var sharing = false
         @AppStorage("widgetShowMeters") private var showMeters = true
         @AppStorage("widgetTapAction") private var tapActionRaw = WidgetTapAction.quickChat.rawValue
+        @AppStorage("widgetAvatarMode") private var avatarModeRaw = WidgetAvatarMode.bust.rawValue
         private var tapAction: WidgetTapAction { WidgetTapAction(rawValue: tapActionRaw) ?? .quickChat }
+        private var avatarMode: WidgetAvatarMode { WidgetAvatarMode(rawValue: avatarModeRaw) ?? .bust }
         var body: some View {
             Section {
                 HStack {
@@ -292,10 +262,15 @@
                         Text(action.label).tag(action.rawValue)
                     }
                 }.onChange(of: tapActionRaw) { app.updateWidget() }
+                Picker("角色取景", selection: $avatarModeRaw) {
+                    ForEach(WidgetAvatarMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }.onChange(of: avatarModeRaw) { app.updateWidget() }
             } header: {
                 Text("主屏幕小组件")
             } footer: {
-                Text("长按主屏幕添加 Desket Pocket 即可查看")
+                Text("长按主屏幕上的小组件，选择“编辑小组件”可单独调整显示和点击操作")
             }
             TimerControls()
         }

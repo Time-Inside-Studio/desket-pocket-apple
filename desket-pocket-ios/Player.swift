@@ -4,10 +4,13 @@ import SwiftUI
 nonisolated final class Textures: @unchecked Sendable {
     private let pack: ResourcePack
     private let assets: JSON
+    let widgetPortrait: WidgetPortrait
     private let cache = NSCache<NSString, CGImage>()
     init(_ pack: ResourcePack, _ documents: JSON) {
         self.pack = pack
-        assets = documents.object("appearance").object("composition").object("assets")
+        let composition = documents.object("appearance").object("composition")
+        assets = composition.object("assets")
+        widgetPortrait = WidgetPortrait(composition: composition)
         cache.totalCostLimit = 48 << 20
     }
     nonisolated static func decode(_ url: URL, maxSize: Int = 2048) -> CGImage? {
@@ -29,7 +32,7 @@ nonisolated final class Textures: @unchecked Sendable {
     }
 }
 
-private struct PaintedLayer {
+nonisolated struct PaintedLayer {
     let image: CGImage
     let transform: CGAffineTransform
     let opacity: Double
@@ -168,43 +171,16 @@ struct Portrait: View {
         return tx
     }
 
-    private func indices(_ ms: Double) -> [Int] {
-        let base = frame["layers"] as? [Int] ?? []
-        let animation = frame.object("nativeAnimation")
-        guard !animation.flag("sleeping") else { return base }
-        let blink = ms.truncatingRemainder(dividingBy: 5100) >= 4950
-        let speech = animation.object("expression")
-        let parts = speech.rows("segments")
-        let length = parts.last?.number("end") ?? 0
-        let duration = min(5000, max(650, length * 105))
-        if !speech.isEmpty && ms < min(6500, max(2600, length * 120)) {
-            let cue = parts.first { $0.number("end") > ms * length / duration }
-            let emotion = ms < 500 ? speech.string("enter") : cue?.string("emotion") ?? speech.string("settle")
-            let options = frame.object("expressions")
-            let face = options.object(options[emotion] == nil ? "neutral" : emotion)
-            if ms >= 130 && ms < duration && speech.flag("speaking") {
-                let mouth = [0, 1, 0, 2, 0, 0, 1, 0][Int((ms - 130) / 115) % 8]
-                if mouth > 0, let groups = face[blink ? "blinkMouthLayers" : "mouthLayers"] as? [[Int]],
-                    groups.count >= mouth
-                {
-                    return groups[mouth - 1]
-                }
-                return face[blink ? "speakingBlinkLayers" : "speakingLayers"] as? [Int] ?? base
-            }
-            return face[blink ? "blinkLayers" : "layers"] as? [Int] ?? base
-        }
-        if blink, let closed = frame["blinkLayers"] as? [Int], !closed.isEmpty { return closed }
-        if ms >= 12000, ms.truncatingRemainder(dividingBy: 12000) < 600, let gaze = frame["gazeLayers"] as? [[Int]],
-            gaze.count == 2
-        {
-            return gaze[(Int(ms / 12000) - 1) % 2]
-        }
-        return base
-    }
-
     private func sample(_ ms: Double) -> [PaintedLayer] {
+        PaintedLayer.sample(frame: frame, indices: presentationLayerIndices(frame: frame, elapsedMs: ms),
+                            elapsedMs: ms, textures: textures)
+    }
+}
+
+nonisolated extension PaintedLayer {
+    static func sample(frame: JSON, indices: [Int], elapsedMs ms: Double, textures: Textures) -> [PaintedLayer] {
         let pool = frame.rows("pool")
-        return indices(ms).compactMap { index in
+        return indices.compactMap { index in
             guard pool.indices.contains(index) else { return nil }
             let layer = pool[index]
             var id = layer.string("assetId")
@@ -218,9 +194,7 @@ struct Portrait: View {
             let h = layer.number("height", frame.number("height"))
             let factor = layer.number("scale", 1)
             guard w > 0, h > 0, factor != 0 else { return nil }
-            let transform = CGAffineTransform(translationX: layer.number("x") + w / 2, y: layer.number("y") + h / 2)
-                .rotated(by: layer.number("rotation") * .pi / 180).scaledBy(x: w * factor, y: h * factor).translatedBy(
-                    x: -0.5, y: -0.5)
+            let transform = presentationLayerTransform(layer, frame: frame)
             return PaintedLayer(image: image, transform: transform, opacity: layer.number("opacity", 1))
         }
     }
