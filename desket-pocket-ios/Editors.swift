@@ -82,7 +82,7 @@ struct SettingsPage: View {
                     NavigationLink {
                         ExternalCompanionSettingsPage()
                     } label: {
-                        Label("小组件与限时陪伴", systemImage: "timer")
+                        Label("主屏幕小组件", systemImage: "square.grid.2x2")
                     }
                 #endif
             }
@@ -316,7 +316,7 @@ private struct SoundRemindersSettingsPage: View {
             }
             .scrollContentBackground(.hidden)
             .background { ImmersiveBackdropLayer(page: .settings) }
-            .navigationTitle("小组件与限时陪伴")
+            .navigationTitle("主屏幕小组件")
             .compactTitle()
         }
     }

@@ -59,9 +59,6 @@ struct CompanionMenu: View {
                 CareButtons(menu: true)
                 Toggle("显示状态条", isOn: $meters)
             }
-            #if os(iOS)
-                TimerControls()
-            #endif
             if let group = app.current.flatMap({ app.collectionPack(for: $0) }) { ScenePicker(group: group) }
             Section("角色与记录") {
                 Button("衣柜", systemImage: "tshirt") { app.open(.wardrobe) }

@@ -5,10 +5,6 @@
     import WidgetKit
 
     @Observable final class ExternalCompanion {
-        private(set) var deadline: Date?
-        @ObservationIgnored private var observed: Activity<CompanionTimer>?
-        @ObservationIgnored private var watcher: Task<Void, Never>?
-        @ObservationIgnored private var expiry: Task<Void, Never>?
         @ObservationIgnored private let widgetWriter = WidgetSnapshotWriter()
         @ObservationIgnored private var widgetTask: Task<Void, Never>?
         @ObservationIgnored private var progressActivities: [CompanionProgressKind: Activity<CompanionProgress>] = [:]
@@ -61,16 +57,16 @@
             }
         }
 
-        func publish(_ pack: ResourcePack?, view: JSON, enabled: Bool, showMeters: Bool, tapAction: WidgetTapAction,
+        func publish(_ pack: ResourcePack?, view: JSON, showMeters: Bool, tapAction: WidgetTapAction,
                      avatarMode: WidgetAvatarMode, sampled: (frame: JSON, elapsedMs: Double)?, textures: Textures?,
                      onError: ((Error) -> Void)? = nil) {
             widgetTask?.cancel()
             guard let file = CompanionSnapshot.file else {
-                if enabled { onError?(PocketError("无法访问小组件共享空间，请检查 App Group 签名")) }
+                onError?(PocketError("无法访问小组件共享空间，请检查 App Group 签名"))
                 return
             }
             let writer = widgetWriter
-            let packID = enabled ? pack?.id : nil
+            let packID = pack?.id
             let name = String((pack?.name ?? "").prefix(40))
             let settings = view.object("settings").isEmpty ? view.object("appearance") : view.object("settings")
             let hunger = Int(view.number("hunger")), energy = Int(view.number("energy")), clean = Int(view.number("cleanliness"))
@@ -94,23 +90,6 @@
                     await MainActor.run { if !Task.isCancelled { onError?(error) } }
                 }
             }
-        }
-
-        func start(_ pack: ResourcePack, minutes: Int, accentHex: String? = nil) throws {
-            guard deadline == nil else { return }
-            guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw PocketError("请在系统设置中允许实时活动") }
-            let start = Date.now
-            let end = start.addingTimeInterval(Double(minutes * 60))
-            let avatarFile = prepareAvatarFile(for: pack)
-            let info = CompanionTimer(
-                name: String(pack.name.prefix(40)),
-                packID: pack.id,
-                started: start,
-                avatarFile: avatarFile,
-                accentHex: accentHex)
-            let timer = try Activity.request(
-                attributes: info, content: ActivityContent(state: .init(deadline: end), staleDate: end))
-            track(timer)
         }
 
         func startOrUpdateProgress(
@@ -191,13 +170,10 @@
             }
         }
 
-        func restore(for pack: ResourcePack?) {
-            let all = Activity<CompanionTimer>.activities
-            let active = all.first {
-                $0.attributes.packID == pack?.id && $0.content.state.deadline > .now && $0.activityState == .active
+        func restore() {
+            for old in Activity<CompanionTimer>.activities {
+                Task { await old.end(nil, dismissalPolicy: .immediate) }
             }
-            for old in all where old.id != active?.id { Task { await old.end(nil, dismissalPolicy: .immediate) } }
-            if active?.id != observed?.id { track(active) }
             for orphan in Activity<CompanionProgress>.activities {
                 let kind = orphan.attributes.kind
                 if progressActivities[kind]?.id != orphan.id {
@@ -206,42 +182,10 @@
             }
         }
 
-        func end() {
-            let old = observed
-            track(nil)
-            Task { await old?.end(nil, dismissalPolicy: .immediate) }
-        }
-
-        private func track(_ activity: Activity<CompanionTimer>?) {
-            watcher?.cancel()
-            expiry?.cancel()
-            observed = activity
-            deadline = activity?.content.state.deadline
-            guard let activity, let deadline else { return }
-            watcher = Task { [weak self] in
-                for await state in activity.activityStateUpdates {
-                    guard !Task.isCancelled, self?.observed?.id == activity.id else { return }
-                    switch state {
-                    case .dismissed, .ended:
-                        self?.track(nil)
-                        return
-                    case .stale:
-                        self?.end()
-                        return
-                    default: break
-                    }
-                }
-            }
-            expiry = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
-                if self?.observed?.id == activity.id { self?.end() }
-            }
-        }
     }
 
     struct ExternalSettings: View {
         @Environment(Pocket.self) private var app
-        @AppStorage("widgetSharing") private var sharing = false
         @AppStorage("widgetShowMeters") private var showMeters = true
         @AppStorage("widgetTapAction") private var tapActionRaw = WidgetTapAction.quickChat.rawValue
         @AppStorage("widgetAvatarMode") private var avatarModeRaw = WidgetAvatarMode.bust.rawValue
@@ -249,13 +193,6 @@
         private var avatarMode: WidgetAvatarMode { WidgetAvatarMode(rawValue: avatarModeRaw) ?? .bust }
         var body: some View {
             Section {
-                HStack {
-                    Toggle("共享陪伴状态", isOn: $sharing).onChange(of: sharing) { app.updateWidget() }
-                    InfoTip(
-                        title: "主屏幕小组件",
-                        detail: "开启后，应用会把角色名、头像和状态同步给系统小组件，刷新频率由系统决定"
-                    )
-                }
                 Toggle("显示养成状态", isOn: $showMeters).onChange(of: showMeters) { app.updateWidget() }
                 Picker("点击小组件后", selection: $tapActionRaw) {
                     ForEach(WidgetTapAction.allCases, id: \.rawValue) { action in
@@ -272,47 +209,7 @@
             } footer: {
                 Text("长按主屏幕上的小组件，选择“编辑小组件”可单独调整显示和点击操作")
             }
-            TimerControls()
         }
     }
 
-    struct TimerControls: View {
-        @State private var choosing = false
-        @Environment(Pocket.self) private var app
-        var body: some View {
-            Section {
-                if let deadline = app.external.deadline {
-                    LabeledContent("结束时间") { Text(deadline, style: .time) }
-                    Button("结束计时", role: .destructive) { app.external.end() }
-                } else if let pack = app.current {
-                    HStack {
-                        Button("开始限时陪伴", systemImage: "timer") { choosing = true }
-                            .confirmationDialog("选择陪伴时长", isPresented: $choosing, titleVisibility: .visible) {
-                                ForEach([30, 60], id: \.self) { minutes in
-                                    Button("\(minutes) 分钟") {
-                                        do {
-                                            try app.external.start(
-                                                pack, minutes: minutes, accentHex: app.activePalette?.accent?.hexString ?? app.themeAccentPair.darkHex)
-                                        } catch {
-                                            app.failure = error.localizedDescription
-                                        }
-                                    }
-                                }
-                            }
-                        Spacer(minLength: 0)
-                        InfoTip(
-                            title: "限时陪伴",
-                            detail: "开启 30 或 60 分钟专注倒计时，角色将在锁屏与灵动岛（实时活动）安静陪伴。计时结束后系统可能暂时保留卡片"
-                        )
-                    }
-                } else {
-                    Text("启动角色后可开始限时陪伴").foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("限时陪伴")
-            } footer: {
-                Text("在锁屏和灵动岛显示倒计时")
-            }
-        }
-    }
 #endif

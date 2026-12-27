@@ -13,7 +13,6 @@ private func widgetAppearanceLabel(_ value: String) -> String {
 struct CompanionWidgets: WidgetBundle {
     var body: some Widget {
         StatusWidget()
-        TimerWidget()
         ProgressWidget()
     }
 }
@@ -507,100 +506,6 @@ private struct LiveProgressBar: View {
                 }
             }
             .frame(height: 5)
-        }
-    }
-}
-
-private struct TimerWidget: Widget {
-    var body: some WidgetConfiguration {
-        ActivityConfiguration(for: CompanionTimer.self) { context in
-            let accent = liveAccentColor(context.attributes.accentHex)
-            let avatar = loadLiveAvatar(context.attributes.avatarFile)
-            HStack(spacing: 12) {
-                LiveLockScreenPortrait(image: avatar, fallbackSymbol: "heart.fill", accent: accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(context.attributes.name).font(.headline).lineLimit(1).privacySensitive()
-                    Text(context.isStale ? "本次陪伴已结束" : "正在安静陪着你")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                countdown(context)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(accent)
-                    .frame(minWidth: 74, alignment: .trailing)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .widgetURL(CompanionSnapshot.link)
-        } dynamicIsland: { context in
-            let accent = liveAccentColor(context.attributes.accentHex)
-            let avatar = loadLiveAvatar(context.attributes.avatarFile)
-            return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 8) {
-                        LiveAvatarCircle(image: avatar, fallbackSymbol: "heart.fill", accent: accent, size: 30)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(context.attributes.name)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .privacySensitive()
-                            Text(context.isStale ? "陪伴已结束" : "限时陪伴中")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.leading, 4)
-                    .padding(.top, 2)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    countdown(context)
-                        .font(.headline)
-                        .foregroundStyle(accent)
-                        .frame(width: 78, alignment: .trailing)
-                        .padding(.trailing, 4)
-                        .padding(.top, 2)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack {
-                        Text(context.isStale ? "本次陪伴计时已结束" : "正在安静陪着你")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        Label("回到对话", systemImage: "bubble.left.and.bubble.right.fill")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(accent.opacity(0.16), in: Capsule())
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
-                }
-            } compactLeading: {
-                LiveAvatarCircle(image: avatar, fallbackSymbol: "heart.fill", accent: accent, size: 22)
-            } compactTrailing: {
-                countdown(context)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 46, alignment: .trailing)
-            } minimal: {
-                LiveAvatarCircle(image: avatar, fallbackSymbol: "heart.fill", accent: accent, size: 22)
-            }
-            .keylineTint(accent.opacity(0.45))
-            .widgetURL(CompanionSnapshot.link)
-        }
-    }
-    @ViewBuilder private func countdown(_ context: ActivityViewContext<CompanionTimer>) -> some View {
-        if context.isStale {
-            Image(systemName: "checkmark.circle.fill")
-        } else {
-            Text(timerInterval: context.attributes.started...context.state.deadline, countsDown: true)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
         }
     }
 }

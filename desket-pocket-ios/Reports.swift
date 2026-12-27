@@ -194,7 +194,6 @@ struct FeedbackPage: View {
     @Environment(Pocket.self) private var app
     @AppStorage("miniEnabled") private var miniEnabled = false
     @AppStorage("miniHidden") private var miniHidden = false
-    @AppStorage("widgetSharing") private var widgetSharing = false
     @AppStorage("motionFPS") private var fps = 24
     @State private var redact = true
     @State private var copied = false
@@ -219,7 +218,7 @@ struct FeedbackPage: View {
             "redacted=\(redact)",
             "characters=\(app.characters.count) collections=\(app.packages.filter(\.isCollection).count) active=\(app.current != nil)",
             "chat_enabled=\(app.service.enabled) streaming=\(app.service.streaming) service=\(serviceURL)",
-            "mini=\(miniEnabled ? (miniHidden ? "hidden" : "on") : "off") widget=\(widgetSharing)",
+            "mini=\(miniEnabled ? (miniHidden ? "hidden" : "on") : "off") widget=on",
             "fps=\(fps)",
             "sync_group=\(app.hasSyncGroup) online=\(app.syncOnlineCount)/\(app.syncTotalCount) endpoint=\(syncAddr) conflicts=\(app.sync.conflicts.count)",
             "sync_attempts=\(app.sync.syncAttempts) sync_failures=\(app.sync.syncFailures)",

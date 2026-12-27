@@ -123,12 +123,11 @@ enum Page: String, Hashable, CaseIterable {
     #if os(iOS)
         let external = ExternalCompanion()
         func updateWidget() {
-            let enabled = UserDefaults.standard.bool(forKey: "widgetSharing")
             let showMeters = UserDefaults.standard.object(forKey: "widgetShowMeters") as? Bool ?? true
             let tapAction = WidgetTapAction(rawValue: UserDefaults.standard.string(forKey: "widgetTapAction") ?? "") ?? .quickChat
             let avatarMode = WidgetAvatarMode(rawValue: UserDefaults.standard.string(forKey: "widgetAvatarMode") ?? "") ?? .bust
-            external.publish(current, view: view, enabled: enabled, showMeters: showMeters, tapAction: tapAction,
-                             avatarMode: avatarMode, sampled: enabled ? player.widgetFrame() : nil, textures: textures) { [weak self] error in
+            external.publish(current, view: view, showMeters: showMeters, tapAction: tapAction,
+                             avatarMode: avatarMode, sampled: player.widgetFrame(), textures: textures) { [weak self] error in
                 self?.failure = error.localizedDescription
             }
         }
@@ -314,7 +313,7 @@ enum Page: String, Hashable, CaseIterable {
         await syncRefresh
         #if os(iOS)
             if current == nil {
-                external.restore(for: nil)
+                external.restore()
                 updateWidget()
             }
         #endif
@@ -695,7 +694,7 @@ enum Page: String, Hashable, CaseIterable {
             core = prepared.core
             if textOnly { return }
             #if os(iOS)
-                external.restore(for: pack)
+                external.restore()
                 updateWidget()
             #endif
             effects.prepare(pack)
@@ -727,7 +726,6 @@ enum Page: String, Hashable, CaseIterable {
         view = [:]
         UserDefaults.standard.removeObject(forKey: "activePack")
         #if os(iOS)
-            external.end()
             updateWidget()
         #endif
         open(.home)
@@ -1253,7 +1251,7 @@ enum Page: String, Hashable, CaseIterable {
 
     func activity(_ active: Bool) {
         #if os(iOS)
-            if active && !textOnly { external.restore(for: current) }
+            if active && !textOnly { external.restore() }
             if active && chatLivePack == nil {
                 external.endProgress(kind: .chat)
             } else if !active, let livePack = chatLivePack {
