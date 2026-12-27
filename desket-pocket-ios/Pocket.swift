@@ -10,7 +10,7 @@ enum Page: String, Hashable, CaseIterable {
     case settings = "设置"
     case model = "AI 聊天服务"
     case assist = "对话辅助"
-    case care = "主动关心"
+    case care = "主动消息发送"
     case sync = "设备同步"
     case usage = "使用统计"
     case feedback = "日志与诊断"
@@ -203,6 +203,7 @@ enum Page: String, Hashable, CaseIterable {
     private var suggestTask: Task<Void, Never>?
     private var completeTask: Task<Void, Never>?
     private var textOnly = false
+    @ObservationIgnored private var messageTask: Task<Void, Never>?
     private var drafts: [String: (String, String)] = [:]
     private var draftKey: String { view.object("character").string("id") + "/" + view.object("session").string("id") }
 
@@ -729,6 +730,32 @@ enum Page: String, Hashable, CaseIterable {
         return true
     }
 
+    func syncNewMessage() {
+        if receiver.active { receiver.changed(kind: "messages") }
+        sync.scheduleMutationSync(immediate: true, kind: "messages", app: self)
+    }
+
+    private func scheduleMessage() {
+        messageTask?.cancel()
+        let next = view.object("nextMessage")
+        let id = next.string("id")
+        guard !id.isEmpty, let core else { return }
+        messageTask = Task { [weak self, weak core] in
+            let delay = max(0.001, next.number("due") / 1000 - Date().timeIntervalSince1970)
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                while self?.busy == true { try await Task.sleep(for: .milliseconds(100)) }
+            } catch { return }
+            guard !Task.isCancelled, let self, let core, self.core === core,
+                  self.view.object("nextMessage").string("id") == id else { return }
+            let visible = self.foreground && (self.showingConversation || self.page == .direct)
+            if let result = self.callCore("chat.advance", ["id": id, "visible": visible]),
+               result.rows("messages").last?.string("id") == id {
+                self.syncNewMessage()
+            }
+        }
+    }
+
     private func publish(_ reply: PocketCore.Reply) throws {
         guard let current, let textures else { return }
         var next = player
@@ -741,6 +768,7 @@ enum Page: String, Hashable, CaseIterable {
         switchDraft(from: view, to: reply.view)
         player = next
         view = reply.view
+        scheduleMessage()
         if !textOnly {
             refreshReminders()
             care.schedule(app: self)
@@ -792,7 +820,9 @@ enum Page: String, Hashable, CaseIterable {
         }
         do {
             let turnStart = ProcessInfo.processInfo.systemUptime
-            let reply = try core.call(name, params)
+            var input = params
+            if name == "chat.send" { input["visible"] = foreground && (showingConversation || page == .direct) }
+            let reply = try core.call(name, input)
             if reply.transport != nil {
                 let preparedMs = Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)
                 busy = true

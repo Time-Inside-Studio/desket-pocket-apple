@@ -23,8 +23,7 @@ import UserNotifications
             return
         }
         let proactive = app.view.object("proactive")
-        let config = proactive.object("config")
-        guard config.flag("enabled") else {
+        guard proactive.number("next") > 0 else {
             UserDefaults.standard.removeObject(forKey: "pocket.careNext")
             #if os(iOS)
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.bgCareIdentifier)
@@ -65,18 +64,23 @@ import UserNotifications
 
     func checkNow(app: Pocket, background: Bool) async {
         guard !checking, !app.busy, app.service.enabled, let pack = app.current else { return }
-        if !background && (!app.draft.isEmpty || app.showingConversation || app.showingWardrobe) { return }
+        let reply = !app.view.object("proactive").string("replyKind").isEmpty
+        let chatting = app.showingConversation || app.page == .direct
+        if !background && (!app.draft.isEmpty || (chatting && !reply) || app.showingWardrobe) { return }
         if background && !UserDefaults.standard.bool(forKey: "careNotifications") { return }
 
         checking = true
         defer { checking = false }
 
         guard let dueView = app.callCoreReadOnly("proactive.due"), dueView.flag("due") else { return }
-        let desktopHandles = await app.sync.coordinator.desktopHandlesCare(
-            characterID: pack.identity, version: pack.version)
+        var desktopHandles = false
+        if !reply {
+            desktopHandles = await app.sync.coordinator.desktopHandlesCare(
+                characterID: pack.identity, version: pack.version)
+        }
         guard !Task.isCancelled, app.current?.id == pack.id else { return }
 
-        guard let prepared = app.callCore("proactive.prepare", ["desktop": desktopHandles, "key": pack.id]) else {
+        guard let prepared = app.callCore("proactive.prepare", ["desktop": desktopHandles, "key": pack.id, "visible": !background && chatting]) else {
             return
         }
         let reqID = prepared.string("id")
@@ -97,7 +101,10 @@ import UserNotifications
             app.recordIssue("proactive.care", error: error)
         }
 
-        if let finished = app.callCore("proactive.finish", result) {
+        guard app.current?.id == pack.id else { return }
+        let cancelled = !app.draft.isEmpty || app.showingWardrobe || app.service.base != base || !app.service.enabled
+        if let finished = app.callCore("proactive.finish", cancelled ? ["id": reqID, "cancel": true] : result) {
+            if finished.flag("followupSent") { app.syncNewMessage() }
             let careMessage = finished.string("careMessage")
             if !careMessage.isEmpty && background {
                 app.effects.postCareNotification(
@@ -111,7 +118,10 @@ import UserNotifications
 struct ProactiveCarePage: View {
     @Environment(Pocket.self) private var app
     @AppStorage("careNotifications") private var careNotifications = false
-    @State private var enabled = false
+    @State private var messagingEnabled = false
+    @State private var followupEnabled = true
+    @State private var checkInEnabled = false
+    @State private var careEnabled = false
     @State private var minHours = 2.0
     @State private var maxHours = 6.0
     @State private var quietStart = 23
@@ -133,12 +143,32 @@ struct ProactiveCarePage: View {
                         Label("请先在「设置 → 聊天与智能 → AI 聊天服务」开启在线聊天", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
                     }
+                    Toggle("主动消息发送", isOn: $messagingEnabled)
+                    Toggle("对话后主动补充", isOn: $followupEnabled)
+                        .disabled(!messagingEnabled)
+                    Toggle("长时间未回复时主动跟进", isOn: $checkInEnabled)
+                        .disabled(!messagingEnabled)
                     HStack {
-                        Toggle("启用主动关心", isOn: $enabled)
+                        Toggle("日常主动关心", isOn: $careEnabled)
+                            .disabled(!messagingEnabled)
                         InfoTip(
                             title: "主动关心",
                             detail: "每次主动关心会调用聊天模型。发消息后冷却 30 分钟，电脑端负责时自动避让，可设免打扰时段与等待上限"
                         )
+                    }
+                    let active = proactive.object("activeSession")
+                    let sessions = app.view.rows("sessions")
+                    Picker("主动消息会话", selection: Binding(
+                        get: { active.string("mode") == "manual" ? active.string("id") : "" },
+                        set: { id in
+                            app.command("session.active", ["mode": id.isEmpty ? "last-used" : "manual", "id": id])
+                        }
+                    )) {
+                        Text("跟随最近使用的会话").tag("")
+                        ForEach(sessions.indices, id: \.self) { index in
+                            let row = sessions[index]
+                            Text(row.string("title").isEmpty ? "新会话" : row.string("title")).tag(row.string("id"))
+                        }
                     }
                     Toggle("后台关心通知", isOn: $careNotifications)
                         .onChange(of: careNotifications) { _, on in
@@ -154,10 +184,10 @@ struct ProactiveCarePage: View {
                 } header: {
                     Text(app.current?.name ?? "主动关心")
                 } footer: {
-                    Text("依据对话与记忆择机搭话，每日最多 3 次")
+                    Text("角色会根据话题在约半小时、一小时或三小时后考虑跟进，你回复后自动取消。三类主动消息每天合计最多尝试生成 3 次")
                 }
 
-                Section("触发间隔（小时）") {
+                Section("日常关心间隔（小时）") {
                     VStack(alignment: .leading, spacing: 6) {
                         LabeledContent("最短间隔", value: String(format: "%.1f 小时", minHours))
                         Slider(value: $minHours, in: 0.5...24.0, step: 0.5)
@@ -222,7 +252,10 @@ struct ProactiveCarePage: View {
         guard !loaded else { return }
         loaded = true
         let cfg = proactive.object("config")
-        enabled = cfg.flag("enabled")
+        messagingEnabled = cfg["messagingEnabled"] as? Bool ?? cfg.flag("enabled")
+        followupEnabled = cfg["followupEnabled"] as? Bool ?? true
+        checkInEnabled = cfg.flag("checkInEnabled")
+        careEnabled = cfg["careEnabled"] as? Bool ?? cfg.flag("enabled")
         minHours = max(0.5, min(24, cfg.number("minHours", 2.0)))
         maxHours = max(minHours, min(24, cfg.number("maxHours", 6.0)))
         quietStart = Int(cfg.number("quietStart", 23))
@@ -232,7 +265,10 @@ struct ProactiveCarePage: View {
 
     private func save() {
         let params: JSON = [
-            "enabled": enabled,
+            "messagingEnabled": messagingEnabled,
+            "followupEnabled": followupEnabled,
+            "checkInEnabled": checkInEnabled,
+            "careEnabled": careEnabled,
             "minHours": minHours,
             "maxHours": max(minHours, maxHours),
             "quietStart": quietStart,

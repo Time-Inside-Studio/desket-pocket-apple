@@ -105,7 +105,7 @@ nonisolated final class PocketCore: @unchecked Sendable {
     }
 
     func delta(_ text: String) throws -> String { try step("transportDelta", [text, wall]) }
-    func finish(_ result: JSON) throws -> Reply { try decode(step("transportResult", [result])) }
+    func finish(_ result: JSON) throws -> Reply { try decode(step("transportResult", [result, wall])) }
 
     private func decode(_ text: String) throws -> Reply {
         let result = try Data(text.utf8).object()

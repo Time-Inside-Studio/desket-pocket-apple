@@ -648,7 +648,7 @@ import Security
                 Task { await app.sync.connectMeshIfNeeded(app: app) }
             }
             var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(SyncScopeKind.grants(for: allowed)), "automatic": app?.sync.automatic == true, "group": true,
-                               "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "careSnapshot", "careAction", "objects", "modelKeysV1"]]
+                               "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "multiReply", "careSnapshot", "careAction", "objects", "modelKeysV1"]]
             hello["otherMembers"] = max(0, devices.count - 1) + (app?.sync.devices.count ?? 0)
             if let current = app?.current { hello["activeCharacter"] = ["id": current.identity, "version": current.version] }
             send(connection, hello)

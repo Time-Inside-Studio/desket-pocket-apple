@@ -1322,13 +1322,15 @@ import SwiftUI
             var currentLocalRev = localData.string("revision")
             var currentRemoteRev = remoteRev ?? ""
 
-            // Push new local Q&A pairs in batches of 20
+            // A later message can extend a previously synchronized turn.
             let additions = localRows.filter { !baseIDs.contains($0.string("id")) }
-            if desktopAuto && !additions.isEmpty && additions.count % 2 == 0 {
+            if desktopAuto && !additions.isEmpty {
                 let info = localData.object("info")
                 var cursor = 0
                 while cursor < additions.count {
-                    let end = min(additions.count, cursor + SyncProtocol.uploadMessageBatch)
+                    var end = min(additions.count, cursor + SyncProtocol.uploadMessageBatch)
+                    let last = additions[end - 1]
+                    if end < additions.count && last.string("role") == "user" && last.string("turnId").isEmpty { end -= 1 }
                     let batch = Array(additions[cursor..<end])
                     let appendResp = try await coordinator.request(route: "messages", body: [
                         "op": "append", "scope": baseScope, "id": sessionID,
@@ -1349,7 +1351,7 @@ import SwiftUI
                 while true {
                     let page = try await coordinator.request(route: "messages", body: [
                         "op": "read", "scope": baseScope, "id": sessionID,
-                        "revision": currentRemoteRev, "known": localIDs, "offset": offset,
+                        "revision": currentRemoteRev, "known": localIDs, "offset": offset, "multiReply": true,
                     ])
                     guard page.string("revision") == currentRemoteRev else { throw PocketError("会话已更新，请重新同步") }
                     if allRemoteOrder.isEmpty {
