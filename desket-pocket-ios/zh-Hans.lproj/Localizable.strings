@@ -88,13 +88,14 @@
 "sampling_presence" = "降低已经出现过的词再次出现的概率，负值提高重复概率";
 "about_license_notice" = "符合协议条件的个人及组织可以使用、修改、分发和商业使用本项目，须保留版权声明、许可声明及第 2 条约定。第 2 条规定了针对 Anthropic 及相关主体的授权排除和权利保留";
 
-"changelog_current" = "当前开发版";
+"changelog_current" = "0.1.3-dev";
 "changelog_intro" = "按仓库版本整理本端的新增、优化、移除与修复";
 "changelog_date_label" = "整理日期";
 "新增" = "新增";
 "优化" = "优化";
 "移除" = "移除";
 "修复" = "修复";
+"changelog_entry_history" = "更新日志，可在设置中查看各版本的变化";
 "changelog_entry_model" = "高级聊天模型参数，支持更细致地调整聊天生成效果";
 "changelog_entry_care" = "主动消息，让角色可以在合适时机发起互动";
 "changelog_entry_widget" = "主屏幕小组件配置，方便选择显示内容和点击后的操作";

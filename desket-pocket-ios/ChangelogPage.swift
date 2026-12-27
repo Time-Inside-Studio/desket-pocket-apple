@@ -7,6 +7,7 @@ private struct ChangelogItem: Identifiable {
 }
 
 private let changelogItems = [
+    ChangelogItem(id: "history", kind: "新增", text: "changelog_entry_history"),
     ChangelogItem(id: "model", kind: "新增", text: "changelog_entry_model"),
     ChangelogItem(id: "care", kind: "新增", text: "changelog_entry_care"),
     ChangelogItem(id: "widget", kind: "新增", text: "changelog_entry_widget"),
@@ -33,8 +34,8 @@ struct ChangelogPage: View {
                 Text("changelog_intro")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                LabeledContent("changelog_current", value: "v0.1.2-dev → 当前")
-                LabeledContent("changelog_date_label", value: "2026-12-27")
+                LabeledContent("changelog_current", value: "v0.1.2-dev → v0.1.3-dev")
+                LabeledContent("changelog_date_label", value: "2026-12-28")
             }
 
             Section("changelog_current") {
