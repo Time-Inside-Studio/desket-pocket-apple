@@ -133,6 +133,10 @@ nonisolated final class TranscriptStore {
 
     // Release SQLite before layout and file I/O. A concurrent edit invalidates the export.
     func export(_ selected: String?, consume: (String, String, JSON) throws -> Void) throws {
+        try export(selected.map { Set([$0]) }, consume: consume)
+    }
+
+    func export(_ selected: Set<String>?, consume: (String, String, JSON) throws -> Void) throws {
         let db = try TranscriptDatabase(file.deletingLastPathComponent())
         let (expected, directory) = try db.transaction { db in
             guard let header = try db.run("SELECT header FROM profiles WHERE owner=?", [owner]).first else { throw invalid }
@@ -140,7 +144,7 @@ nonisolated final class TranscriptStore {
         }
         for entry in directory {
             let info = entry.object("info"), id = info.string("id")
-            if let selected, selected != id { continue }
+            if let selected, !selected.contains(id) { continue }
             var cursor: Int64 = 0
             while true {
                 try Task.checkCancellation()
@@ -199,21 +203,39 @@ nonisolated final class TranscriptStore {
         return true
     }
 
+    func backupRecords() throws -> [JSON] {
+        try transaction { db in
+            guard try version(db) == revision,
+                  let header = try db.run("SELECT header FROM profiles WHERE owner=?", [owner]).first else { throw invalid }
+            var directory = try decode(header).rows("sessions")
+            // Bound bridge input before loading full rows, in addition to Core's 16 MiB archive limit.
+            guard let size = try db.run("SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) FROM messages WHERE owner=?", [owner]).first,
+                  let bytes = Int(size), bytes <= 32 * 1024 * 1024 else { throw invalid }
+            for index in directory.indices {
+                let id = directory[index].object("info").string("id")
+                directory[index]["messages"] = try db.run("SELECT payload FROM messages WHERE owner=? AND session=? ORDER BY position", [owner,id]).map(decode)
+            }
+            return directory
+        }
+    }
+
     func retry() throws { if let pending { try save(pending) } }
 
     func save(_ snapshot: JSON) throws {
         guard snapshot.string("storage") == "sqlite-v1", snapshot.string("characterId") == owner,
               snapshot["revision"] as? Int == revision else { throw invalid }
-        pending = snapshot
+        let replacing = snapshot.flag("replace")
+        if !replacing { pending = snapshot }
         let counts: [String: Int] = try transaction { db in
             guard try version(db) == revision else { throw PocketError("角色资料已改变，请重新打开") }
+            if replacing { try db.run("DELETE FROM messages WHERE owner=?", [owner]) }
             var counts: [String: Int] = [:]
             var directory: [JSON] = []
             for entry in snapshot.rows("sessions") {
                 let id = entry.object("info").string("id")
                 guard !id.isEmpty, counts[id] == nil, let additions = entry["additions"] as? [JSON],
                       let history = entry["history"] as? [JSON] else { throw invalid }
-                var total = totals[id, default: 0]
+                var total = replacing ? 0 : totals[id, default: 0]
                 let order = entry["order"] as? [String]
                 for row in additions {
                     let key = [owner, id, row.string("id")]
@@ -234,6 +256,7 @@ nonisolated final class TranscriptStore {
                 try db.run("DELETE FROM messages WHERE owner=? AND session=?", [owner, id])
             }
             var data = snapshot
+            data.removeValue(forKey: "replace")
             data.removeValue(forKey: "storage")
             data.removeValue(forKey: "revision")
             data["sessions"] = directory

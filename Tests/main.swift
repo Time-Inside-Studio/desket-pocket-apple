@@ -282,17 +282,35 @@ do {
     let imported = duplicate.view.rows("sessions").first { $0.string("memoryPolicy") == "isolated" }!
     let copy = try second.call("session.select", ["id": imported.string("id")])
     precondition(copy.view.number("historyTotal") == 502)
+    let subsetArchive = try files.prepare(.json, sessionIDs: [imported.string("id")])[0]
+    defer { try? FileManager.default.removeItem(at: subsetArchive.deletingLastPathComponent()) }
+    let (_, subsetCount) = try files.preview(subsetArchive)
+    precondition(subsetCount == 1)
+    let plain = try files.plainText()
+    precondition(plain.contains("测试🙂0") && plain.contains("稍后见"))
     let earlier = try second.call("session.history", ["offset": 480])
     precondition(earlier.view.rows("historyPage").first?.string("text") == "测试🙂0")
     _ = try second.call("session.select", ["id": active])
     _ = try second.call("session.delete", ["id": imported.string("id")])
+    let backupFile = try second.call("backup.export").view.string("file")
+    let roleBackup = try Data(backupFile.utf8).object()
+    precondition(roleBackup.string("format") == "desket.role" && !backupFile.contains("modelSettings"))
+    precondition(roleBackup.object("profile").object("memories").rows("rows").count == 1)
     let removed = try second.call("session.delete", ["id": active])
     precondition(removed.view.number("historyTotal") == 0)
     precondition((try? first.call("runtime.save")) == nil)
     let check = try TranscriptStore(file: file, owner: role.identity).load()!
     let untouched = try Data(contentsOf: file)
     precondition(check.rows("sessions").count == 1 && untouched == bytes)
-    print("PASS · SQLite migration, incremental saves, full history, stale writer and delete")
+    var wrong = roleBackup
+    wrong["packageVersion"] = "unknown"
+    let badFile = String(decoding: try JSONSerialization.data(withJSONObject: wrong), as: UTF8.self)
+    precondition((try? second.call("backup.restore", ["file":badFile])) == nil)
+    let restoredBackup = try second.call("backup.restore", ["file":backupFile])
+    precondition(restoredBackup.view.number("historyTotal") == 502)
+    let again = try PocketCore(resources: scripts).start(params,file:file,owner:role.identity)
+    precondition(again.view.number("historyTotal") == 502 && again.view.rows("events").count == 1)
+    print("PASS · SQLite migration, incremental saves, full history, stale writer, delete and role backup")
 }
 params["saved"] = chat.save
 params["instanceId"] = "reopened"

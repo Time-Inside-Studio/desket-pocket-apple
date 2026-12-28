@@ -1035,14 +1035,16 @@ struct Records: View {
     }
 
     var body: some View {
+        if page == .sessions {
+            SessionsView(onSelect: onSelect)
+        } else {
+            recordsBody
+        }
+    }
+
+    private var recordsBody: some View {
         let items = entries
-        List {
-            if page == .sessions, let pack = app.current {
-                let id = app.view.object("session").string("id")
-                ChatFileSection(source: ChatFiles(file: app.profile(pack), owner: pack.identity, session: id,
-                                                  name: pack.name, user: String(localized: "我")))
-                    .id(pack.id + "/" + id)
-            }
+        return List {
             if page == .book {
                 Section("触发设置") {
                     HStack {
@@ -1117,7 +1119,6 @@ struct Records: View {
                     case .memory: return ("暂无长期记忆", "记录重要偏好或事实，聊天时伙伴会自动召回")
                     case .events: return ("暂无重要日程", "记录生日、纪念日或约定时间，伙伴会按北京时间提醒你")
                     case .book: return ("暂无背景资料", "添加背景设定、人物约定或关键词触发的设定，丰富对话上下文")
-                    case .sessions: return ("暂无会话", "新建会话后，可按话题分开聊天与管理记忆范围")
                     default: return ("暂无" + page.rawValue, "轻点右上角加号新建")
                     }
                 }()
@@ -1130,13 +1131,7 @@ struct Records: View {
                 let id = row.string("id")
                 HStack {
                     Button {
-                        if page == .sessions {
-                            if app.command("session.select", ["id": id]) {
-                                selectedSession()
-                            }
-                        } else {
-                            edit(row)
-                        }
+                        edit(row)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(row.string(page == .memory ? "text" : "title")).lineLimit(4)
@@ -1153,41 +1148,11 @@ struct Records: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            if page == .sessions {
-                                HStack(spacing: 6) {
-                                    Text(
-                                        (row.flag("archived") ? "已归档 / " : "") + String(Int(row.number("messageCount")))
-                                            + " 条消息"
-                                    ).font(.caption).foregroundStyle(.secondary)
-                                    let storyKey = row.string("storyKey")
-                                    if !storyKey.isEmpty {
-                                        let nodeName = app.storyChoices.first { $0.key == storyKey }?.name ?? "故事进度"
-                                        Text(nodeName)
-                                            .font(.caption2.weight(.medium))
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(.tint.opacity(0.12), in: Capsule())
-                                            .foregroundStyle(.tint)
-                                    }
-                                }
-                            }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
 
                     if row.flag("pinned") { Image(systemName: "pin.fill").foregroundStyle(.tint) }
-                    if page == .sessions && app.view.object("session").string("id") == id {
-                        Image(systemName: "checkmark").foregroundStyle(.tint)
-                    }
                     Menu {
-                        if page == .sessions && app.service.enabled && Int(row.number("messageCount")) >= 2 {
-                            Button("用模型刷新标题", systemImage: "textformat") {
-                                Task {
-                                    do { _ = try await app.assist(.title, sessionID: id, forceEnable: true) } catch {
-                                        app.failure = error.localizedDescription
-                                    }
-                                }
-                            }
-                        }
                         Button("编辑", systemImage: "pencil") { edit(row) }
                         Button("删除", systemImage: "trash", role: .destructive) { deleting = id }
                     } label: {
@@ -1218,26 +1183,17 @@ struct Records: View {
             }
         }
         .sheet(item: $editor) { draft in
-            RecordEditor(page: page, draft: draft, onCreateSession: selectedSession).environment(app)
+            RecordEditor(page: page, draft: draft, onCreateSession: {}).environment(app)
         }
         .confirmationDialog(
             "删除后无法恢复", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             presenting: deleting
         ) { id in
             Button("确认删除", role: .destructive) {
-                let method = [Page.sessions: "session", .events: "event", .memory: "memory", .book: "book"][page]!
+                let method = [Page.events: "event", .memory: "memory", .book: "book"][page]!
                 app.command(method + ".delete", ["id": id])
             }
         }
-    }
-
-    private func selectedSession() {
-        if let onSelect {
-            onSelect()
-            return
-        }
-        if !app.path.isEmpty { app.path.removeLast() }
-        if app.page == .stage { app.showingConversation = true }
     }
 
     private func edit(_ row: JSON) {
@@ -1251,6 +1207,490 @@ struct Records: View {
             }
         } else {
             editor = RecordDraft(row)
+        }
+    }
+}
+
+private struct SessionShareItem: Identifiable {
+    let id: String
+    let title: String
+}
+
+private struct SessionRenameDraft: Identifiable {
+    let id: String
+    var title: String
+    var summary: String
+    var archived: Bool
+    var policy: String
+    let messageCount: Int
+}
+
+private struct SessionsView: View {
+    @Environment(Pocket.self) private var app
+    @Environment(\.themeAccent) private var themeAccent
+    var onSelect: (() -> Void)? = nil
+
+    @State private var creating = false
+    @State private var newTitle = ""
+    @State private var newTemporary = false
+    @State private var renaming: SessionRenameDraft?
+    @State private var sharing: SessionShareItem?
+    @State private var deletingID: String?
+    @State private var deleteForget = false
+
+    private var activeID: String { app.view.object("session").string("id") }
+
+    private var sortedSessions: [JSON] {
+        app.view.rows("sessions").sorted { lhs, rhs in
+            let la = lhs.flag("archived"), ra = rhs.flag("archived")
+            if la != ra { return !la }
+            let lp = lhs.flag("pinned"), rp = rhs.flag("pinned")
+            if lp != rp { return lp }
+            let lt = lhs.number("updatedAt", lhs.number("createdAt"))
+            let rt = rhs.number("updatedAt", rhs.number("createdAt"))
+            return lt > rt
+        }
+    }
+
+    private var groupedSessions: [(group: String, items: [JSON])] {
+        let cal = Calendar.current
+        let order = ["置顶", "今天", "昨天", "更早", "已归档"]
+        var buckets: [String: [JSON]] = [:]
+        for row in sortedSessions {
+            let group: String
+            if row.flag("archived") {
+                group = "已归档"
+            } else if row.flag("pinned") {
+                group = "置顶"
+            } else {
+                let ms = row.number("updatedAt", row.number("createdAt"))
+                let date = Date(timeIntervalSince1970: ms / 1000.0)
+                if cal.isDateInToday(date) {
+                    group = "今天"
+                } else if cal.isDateInYesterday(date) {
+                    group = "昨天"
+                } else {
+                    group = "更早"
+                }
+            }
+            buckets[group, default: []].append(row)
+        }
+        return order.compactMap { key in
+            guard let items = buckets[key], !items.isEmpty else { return nil }
+            return (key, items)
+        }
+    }
+
+    private func formatSessionTime(_ row: JSON) -> String {
+        let ms = row.number("updatedAt", row.number("createdAt"))
+        guard ms > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: ms / 1000.0)
+        let f = DateFormatter()
+        f.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM-dd"
+        return f.string(from: date)
+    }
+
+    var body: some View {
+        let allSessions = sortedSessions
+        let groups = groupedSessions
+        List {
+            Section {
+                Button {
+                    newTitle = ""
+                    newTemporary = false
+                    creating = true
+                } label: {
+                    Label("新建会话", systemImage: "plus.bubble")
+                }
+
+                HStack {
+                    Button {
+                        if app.command("session.create", ["title": "", "memoryPolicy": "isolated"]) {
+                            selectedSession()
+                        }
+                    } label: {
+                        Label("新建临时对话", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                    }
+                    Spacer()
+                    InfoTip(
+                        title: "新建临时对话",
+                        detail: "仅使用本次对话上下文，暂停读取和写入长期记忆，聊天记录仍会保留在会话列表"
+                    )
+                }
+
+                if let pack = app.current {
+                    ChatFileSection(
+                        source: ChatFiles(
+                            file: app.profile(pack),
+                            owner: pack.identity,
+                            session: activeID,
+                            name: pack.name,
+                            user: String(localized: "我"),
+                            avatar: pack.avatar
+                        )
+                    )
+                    .id(pack.id + "/" + activeID)
+                }
+            }
+
+            if allSessions.isEmpty {
+                ContentUnavailableView(
+                    "暂无会话",
+                    systemImage: Page.sessions.symbol,
+                    description: Text("新建会话后，可按话题分开聊天与管理记忆范围")
+                )
+                .listRowBackground(Color.clear)
+            }
+
+            ForEach(groups, id: \.group) { section in
+                Section(section.group) {
+                    ForEach(section.items.indices, id: \.self) { index in
+                        let row = section.items[index]
+                        let id = row.string("id")
+                        let title = row.string("title")
+                        let isCurrent = id == activeID
+                        let isPinned = row.flag("pinned")
+                        let isArchived = row.flag("archived")
+                        let isIsolated = row.string("memoryPolicy") == "isolated"
+                        let count = Int(row.number("messageCount"))
+                        let timeText = formatSessionTime(row)
+
+                        Button {
+                            if app.command("session.select", ["id": id]) {
+                                selectedSession()
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(title)
+                                            .font(.body.weight(isCurrent ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        if isCurrent {
+                                            Text("当前")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(themeAccent.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(themeAccent)
+                                        }
+                                    }
+                                    HStack(spacing: 6) {
+                                        Text(timeText.isEmpty ? "\(count) 条消息" : "\(count) 条消息 · \(timeText)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        let storyKey = row.string("storyKey")
+                                        if !storyKey.isEmpty {
+                                            let nodeName = app.storyChoices.first { $0.key == storyKey }?.name ?? "故事进度"
+                                            Text(nodeName)
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(.tint.opacity(0.12), in: Capsule())
+                                                .foregroundStyle(.tint)
+                                        }
+                                        if isIsolated {
+                                            Text("独立记忆")
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(.secondary.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if isArchived {
+                                            Text("已归档")
+                                                .font(.caption2.weight(.medium))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(.orange.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(.orange)
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                if isPinned {
+                                    Image(systemName: "pin.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(themeAccent)
+                                }
+                                if isCurrent {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(themeAccent)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if allSessions.count > 1 {
+                                Button("删除", systemImage: "trash", role: .destructive) {
+                                    deleteForget = false
+                                    deletingID = id
+                                }
+                            }
+                            Button("分享", systemImage: "square.and.arrow.up") {
+                                sharing = SessionShareItem(id: id, title: title)
+                            }
+                            .tint(.teal)
+                            Button("重命名", systemImage: "pencil") {
+                                openRename(row)
+                            }
+                            .tint(.indigo)
+                            Button(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin") {
+                                app.command("session.update", ["id": id, "patch": ["pinned": !isPinned]])
+                            }
+                            .tint(themeAccent)
+                        }
+                        .contextMenu {
+                            Button(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin") {
+                                app.command("session.update", ["id": id, "patch": ["pinned": !isPinned]])
+                            }
+                            Button("重命名", systemImage: "pencil") {
+                                openRename(row)
+                            }
+                            Button("分享", systemImage: "square.and.arrow.up") {
+                                sharing = SessionShareItem(id: id, title: title)
+                            }
+                            if allSessions.count > 1 {
+                                Divider()
+                                Button("删除", systemImage: "trash", role: .destructive) {
+                                    deleteForget = false
+                                    deletingID = id
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !allSessions.isEmpty {
+                Section {} footer: {
+                    Text("左滑或长按会话可执行置顶、重命名、分享与删除操作")
+                }
+            }
+        }
+        .grouped()
+        .scrollContentBackground(.hidden)
+        .disabled(app.busy)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("新建会话", systemImage: "plus") {
+                    newTitle = ""
+                    newTemporary = false
+                    creating = true
+                }
+                .disabled(app.busy)
+                .help("新建会话")
+                .accessibilityLabel("新建会话")
+            }
+        }
+        .sheet(isPresented: $creating) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("会话名称（可留空）", text: $newTitle)
+                        HStack {
+                            Toggle("新建临时对话", isOn: $newTemporary)
+                            InfoTip(
+                                title: "新建临时对话",
+                                detail: "仅使用本次对话上下文，暂停读取和写入长期记忆，聊天记录仍会保留在会话列表"
+                            )
+                        }
+                    }
+                }
+                .navigationTitle("新建会话")
+                .compactTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { creating = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("创建") {
+                            var params: JSON = ["title": newTitle]
+                            if newTemporary { params["memoryPolicy"] = "isolated" }
+                            if app.command("session.create", params) {
+                                creating = false
+                                selectedSession()
+                            }
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .sheet(item: $renaming) { draft in
+            SessionRenameSheet(draft: draft).environment(app)
+        }
+        .sheet(item: $sharing) { item in
+            if let pack = app.current {
+                ChatShareSheet(
+                    source: ChatFiles(
+                        file: app.profile(pack),
+                        owner: pack.identity,
+                        session: item.id,
+                        name: pack.name,
+                        user: String(localized: "我"),
+                        avatar: pack.avatar
+                    ),
+                    sessionTitle: item.title
+                )
+                .environment(app)
+            }
+        }
+        .sheet(
+            isPresented: Binding(get: { deletingID != nil }, set: { if !$0 { deletingID = nil } })
+        ) {
+            if let id = deletingID {
+                NavigationStack {
+                    Form {
+                        Section {
+                            Text("删除会话时会一并清理待整理消息，此操作无法撤销")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Toggle("同时忘记这个会话产生的长期记忆", isOn: $deleteForget)
+                        }
+                        Section {
+                            Button("确认删除", role: .destructive) {
+                                if app.command("session.delete", ["id": id, "forget": deleteForget]) {
+                                    deletingID = nil
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("删除会话")
+                    .compactTitle()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { deletingID = nil }
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+        }
+    }
+
+    private func openRename(_ row: JSON) {
+        renaming = SessionRenameDraft(
+            id: row.string("id"),
+            title: row.string("title"),
+            summary: row.string("summary"),
+            archived: row.flag("archived"),
+            policy: row.string("memoryPolicy").isEmpty ? "timeline" : row.string("memoryPolicy"),
+            messageCount: Int(row.number("messageCount"))
+        )
+    }
+
+    private func selectedSession() {
+        if let onSelect {
+            onSelect()
+            return
+        }
+        if !app.path.isEmpty { app.path.removeLast() }
+        if app.page == .stage { app.showingConversation = true }
+    }
+}
+
+private struct SessionRenameSheet: View {
+    @Environment(Pocket.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: SessionRenameDraft
+    @State private var generating = false
+    @State private var showMore = false
+
+    private var canGenerate: Bool {
+        app.service.enabled && !generating && !app.busy && draft.messageCount >= 2
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("会话名称") {
+                    TextField("输入会话名称", text: $draft.title)
+                        .disabled(generating)
+
+                    Button {
+                        generateTitle()
+                    } label: {
+                        HStack {
+                            if generating {
+                                ProgressView()
+                                Text("正在生成标题…")
+                            } else {
+                                Label("生成标题", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                    .disabled(!canGenerate)
+                }
+
+                Section {
+                    DisclosureGroup("更多会话设置", isExpanded: $showMore) {
+                        TextField("会话摘要", text: $draft.summary, axis: .vertical)
+                            .lineLimit(2...6)
+                        Toggle("归档会话", isOn: $draft.archived)
+                        HStack {
+                            Picker("记忆范围", selection: $draft.policy) {
+                                Text("顺延").tag("timeline")
+                                Text("独立").tag("isolated")
+                                Text("互通").tag("global")
+                            }
+                            InfoTip(
+                                title: "记忆范围",
+                                detail: "顺延（时间线）：仅参考此会话时间点之前的记忆；独立（隔离）：不读取其他会话的记忆，也不对外共享；互通（全局）：共享该角色的全部长期记忆"
+                            )
+                        }
+                    }
+                }
+            }
+            .navigationTitle("重命名会话")
+            .compactTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(generating)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let trimmed = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        if app.command(
+                            "session.update",
+                            [
+                                "id": draft.id,
+                                "patch": [
+                                    "title": trimmed,
+                                    "summary": draft.summary,
+                                    "archived": draft.archived,
+                                    "memoryPolicy": draft.policy,
+                                ] as JSON,
+                            ]
+                        ) {
+                            dismiss()
+                        }
+                    }
+                    .disabled(generating || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func generateTitle() {
+        guard canGenerate else { return }
+        generating = true
+        Task {
+            defer { generating = false }
+            do {
+                _ = try await app.assist(.title, sessionID: draft.id, forceEnable: true)
+                if let updated = app.view.rows("sessions").first(where: { $0.string("id") == draft.id })?.string("title"),
+                   !updated.isEmpty {
+                    draft.title = updated
+                }
+            } catch {
+                app.failure = error.localizedDescription
+            }
         }
     }
 }

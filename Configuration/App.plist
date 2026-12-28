@@ -31,6 +31,8 @@
 	<array><string>_desket-sync._tcp</string></array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在局域网或 Tailscale 中发现并与同一网络下的 Desket 电脑端同步数据。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>将你选择导出的聊天长图保存到相册</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择自定义图片作为应用的沉浸式背景。</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>

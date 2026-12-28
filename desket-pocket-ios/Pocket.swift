@@ -811,6 +811,28 @@ enum Page: String, Hashable, CaseIterable {
         }
     }
 
+    func roleBackup(owner: String) async -> String? {
+        guard !busy, let core, current?.identity == owner else { return nil }
+        busy = true
+        defer { busy = false; syncActivity() }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { try core.call("backup.export").view.string("file") }.value
+            return result
+        } catch { failure = error.localizedDescription; return nil }
+    }
+
+    func restoreRoleBackup(_ file: String, owner: String) async -> Bool {
+        guard !busy, let core, current?.identity == owner else { return false }
+        busy = true
+        defer { busy = false; syncActivity() }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { try core.call("backup.restore", ["file": file]) }.value
+            guard self.core === core else { return false }
+            try publish(result)
+            return true
+        } catch { failure = error.localizedDescription; return false }
+    }
+
     @discardableResult func command(_ name: String, _ params: JSON = [:]) -> Bool {
         guard !busy, let core else { return false }
         if name == "role.action", sync.automaticReady, sync.careActions, sync.memberOnline(sync.selection), sync.scopes.contains("care"), let current,

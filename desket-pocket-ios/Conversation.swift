@@ -185,7 +185,6 @@ struct Stage: View {
                         }
 
                         Composer(
-                            sessions: { app.open(.sessions) },
                             onSendExpand: {
                                 if drawerSize == .compact { setDrawer(.half) }
                             }
@@ -412,9 +411,9 @@ private extension Pocket {
 private struct Composer: View {
     @Environment(Pocket.self) private var app
     @State private var addingAction = false
+    @State private var sharing = false
     @State private var assist: Assistance?
     @FocusState private var focused: Bool
-    let sessions: () -> Void
     var onSendExpand: (() -> Void)? = nil
 
     var body: some View {
@@ -507,15 +506,43 @@ private struct Composer: View {
 
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
-                    Button("添加附加动作", systemImage: "figure.walk") { addingAction = true }
+                    Button(
+                        addingAction || !app.action.isEmpty ? "收起附加动作" : "添加附加动作",
+                        systemImage: "figure.walk"
+                    ) {
+                        if addingAction || !app.action.isEmpty {
+                            app.action = ""
+                            addingAction = false
+                        } else {
+                            addingAction = true
+                        }
+                    }
+                    Button("分享对话", systemImage: "square.and.arrow.up") { sharing = true }
+                        .disabled(app.current == nil)
                     AssistanceMenu(selection: $assist)
-                    Button("会话管理", systemImage: "bubble.left.and.text.bubble.right", action: sessions)
                 } label: {
                     Label("对话选项", systemImage: "plus").labelStyle(.iconOnly)
                 }
                 .tooltipIcon("对话选项", systemImage: "plus")
                 .disabled(app.busy).glassEffect(.regular.interactive(), in: .circle)
                 .modifier(AssistanceDialogs(selection: $assist))
+                .sheet(isPresented: $sharing) {
+                    if let pack = app.current {
+                        let sessionObj = app.view.object("session")
+                        ChatShareSheet(
+                            source: ChatFiles(
+                                file: app.profile(pack),
+                                owner: pack.identity,
+                                session: sessionObj.string("id"),
+                                name: pack.name,
+                                user: String(localized: "我"),
+                                avatar: pack.avatar
+                            ),
+                            sessionTitle: sessionObj.string("title")
+                        )
+                        .environment(app)
+                    }
+                }
 
                 HStack(alignment: .bottom, spacing: 2) {
                     TextField("和 \(app.conversationName) 说句话…", text: $app.draft, axis: .vertical)
@@ -616,7 +643,7 @@ struct Conversation: View {
             }
             TranscriptView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Composer(sessions: manage)
+            Composer()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)

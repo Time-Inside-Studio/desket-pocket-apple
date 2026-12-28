@@ -114,12 +114,15 @@ nonisolated final class PocketCore: @unchecked Sendable {
         try transcript?.retry()
         try transcript?.validateSync(method, params)
         var input = params
+        if method == "backup.export", let transcript { input = ["records": try transcript.backupRecords()] }
         if method == "session.history", let transcript, let offset = params["offset"] as? Int, offset > 0 {
             input = try transcript.history(offset)
         }
         let clock = ["wall": wall, "mono": Int(ProcessInfo.processInfo.systemUptime * 1000), "revision": transcript?.revision ?? 0]
         let packet: JSON = ["id": serial, "method": method, "params": input]
-        return try decode(step("receive", [packet, clock]))
+        let reply = try decode(step("receive", [packet, clock]))
+        if method == "backup.restore" { return try call("backup.committed") }
+        return reply
     }
 
     func delta(_ text: String) throws -> String { try step("transportDelta", [text, wall]) }
