@@ -658,17 +658,19 @@ import Security
             try app.groups.load()
             let records = app.groups.records.filter(SyncProtocol.isSyncableGroupRecord)
             switch body.string("op") {
-            case "index": send(connection, ["ids": records.map { $0.string("id") }])
+            case "index":
+                let heads = Dictionary(uniqueKeysWithValues: records.map { ($0.string("id"), SyncProtocol.groupHead($0)) })
+                send(connection, ["ids": Array(heads.keys), "heads": heads])
             case "read":
                 guard let row = records.first(where: { $0.string("id") == body.string("id") }) else { throw invalid }
                 send(connection, ["record": SyncProtocol.sanitizedGroupForUpload(row)])
             case "append":
                 let row = SyncProtocol.sanitizedGroupForUpload(body.object("record"))
                 guard SyncProtocol.isSyncableGroupRecord(row), !row.string("id").isEmpty else { throw invalid }
-                let count = app.groups.records.count
-                try app.groups.importSynced(row)
-                if app.groups.records.count > count { relay(kind: "groups", source: owner) }
-                send(connection, ["added": app.groups.records.count > count])
+                let hidden = app.sync.coordinator.store.hiddenGroups.contains(row.string("id"))
+                let changed = hidden ? false : try app.groups.importSynced(row)
+                if changed { relay(kind: "groups", source: owner) }
+                send(connection, ["added": changed])
             default: throw invalid
             }
         case "changes":

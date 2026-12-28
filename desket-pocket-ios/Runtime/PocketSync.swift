@@ -414,8 +414,14 @@ nonisolated enum SyncProtocol {
         let ids = Set(participants.map { $0.string("characterId") }.filter { !$0.isEmpty })
         guard (2...4).contains(participants.count), ids.count == participants.count else { return false }
         let lines = record.rows("lines")
-        guard (1...80).contains(lines.count) else { return false }
+        guard (1...2000).contains(lines.count) else { return false }
         return lines.allSatisfy { $0.string("text").count <= 2000 }
+    }
+
+    static func groupHead(_ record: JSON) -> String {
+        let lines = record.rows("lines")
+        let renamed = Int(record.number("renamedAt"))
+        return [String(lines.count), lines.last?.string("id") ?? "", String(renamed), renamed > 0 ? record.string("topic") : ""].joined(separator: ":")
     }
 
     /// Strips local-only memory candidate/confirmation fields before uploading a group record.

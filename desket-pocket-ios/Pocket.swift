@@ -88,6 +88,11 @@ enum Page: String, Hashable, CaseIterable {
     var draft = ""
     var action = ""
     var sending = ""
+    var canSendMessage: Bool { !busy || !sending.isEmpty }
+    @ObservationIgnored private var collectionTask: Task<Void, Never>?
+    @ObservationIgnored private var transportTask: Task<Void, Never>?
+    private var sendRevision = 0
+    private var autoTitleSession: String?
     var streaming = ""
     var service = ModelService.load()
     let reality = PocketReality()
@@ -832,7 +837,7 @@ enum Page: String, Hashable, CaseIterable {
             var input = params
             if name == "chat.send" { input["visible"] = foreground && (showingConversation || page == .direct) }
             let reply = try core.call(name, input)
-            if reply.transport != nil {
+            if reply.transport != nil || reply.deliveryMs != nil {
                 let preparedMs = Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)
                 busy = true
                 let charID = current?.identity ?? ""
@@ -868,11 +873,15 @@ enum Page: String, Hashable, CaseIterable {
                         }
                     }
                 #endif
-                Task {
+                let ticket = sendRevision
+                let transport = Task {
                     defer {
-                        busy = false
-                        streaming = ""
-                        sending = ""
+                        if !isChatSend || ticket == sendRevision {
+                            busy = false
+                            streaming = ""
+                            sending = ""
+                            if isChatSend { transportTask = nil }
+                        }
                         #if os(iOS)
                             external.endBackgroundWork(bgTask)
                         #endif
@@ -882,7 +891,7 @@ enum Page: String, Hashable, CaseIterable {
                     let previous = view.rows("messages").last?.string("id")
                     let target = service
                     @MainActor func checkTarget() throws {
-                        guard self.core === core, self.service.enabled, self.service.base == target.base,
+                        guard (!isChatSend || ticket == sendRevision), self.core === core, self.service.enabled, self.service.base == target.base,
                               self.service.activeProviderID == target.activeProviderID,
                               self.service.model == target.model, self.service.wireProtocol == target.wireProtocol,
                               self.service.sampling == target.sampling
@@ -908,6 +917,7 @@ enum Page: String, Hashable, CaseIterable {
                                     timeout: remaining, contextChars: final.contextChars, turnStart: turnStart, preparedMs: preparedMs) { text in
                                     try checkTarget()
                                     let partial = try core.delta(text)
+                                    if input.string("replySpeed") == "slow" { return !partial.isEmpty }
                                     self.streaming = partial
                                     #if os(iOS)
                                         if let livePack, self.chatLivePosted || !self.foreground {
@@ -933,19 +943,32 @@ enum Page: String, Hashable, CaseIterable {
                                 try checkTarget()
                                 result = ["body": response]
                             } catch {
-                                recordIssue(name, error: error)
-                                result = ["error": error.localizedDescription, "httpStatus": (error as? ChatHTTPError)?.status ?? 0]
+                                if isChatSend && ticket != sendRevision {
+                                    result = ["superseded": true]
+                                } else {
+                                    recordIssue(name, error: error)
+                                    result = ["error": error.localizedDescription, "httpStatus": (error as? ChatHTTPError)?.status ?? 0]
+                                }
                             }
                             final = try core.finish(result)
                         }
+                        if let delay = final.deliveryMs {
+                            try? await Task.sleep(for: .milliseconds(delay))
+                            let interrupted = Task.isCancelled || ticket != sendRevision || self.core !== core
+                            final = try core.finish(interrupted ? ["superseded": true] : [:])
+                        }
                         guard self.core === core else { throw PocketError("会话已切换") }
+                        if isChatSend && ticket != sendRevision {
+                            if let reservation { await sync.finishTurn(reservation, committed: false, app: self) }
+                            return
+                        }
                         try publish(final)
                         var synchronized = false
                         if let reservation {
                             synchronized = await sync.finishTurn(reservation, committed: previous != view.rows("messages").last?.string("id"), app: self)
                         }
+                        if isChatSend && ticket != sendRevision { return }
                         if isChatSend {
-                            clearSentMessage(final)
                             postChatHooks()
                         }
                         #if os(iOS)
@@ -985,6 +1008,7 @@ enum Page: String, Hashable, CaseIterable {
                         }
                     } catch {
                         if let reservation { await sync.finishTurn(reservation, committed: false, app: self) }
+                        if isChatSend && ticket != sendRevision { return }
                         #if os(iOS)
                             if livePack != nil {
                                 chatLiveTimer?.cancel()
@@ -998,10 +1022,10 @@ enum Page: String, Hashable, CaseIterable {
                         recordIssue(name + ".finish", error: error)
                     }
                 }
+                if isChatSend { transportTask = transport }
             } else {
                 try publish(reply)
                 if name == "chat.send" {
-                    clearSentMessage(reply)
                     postChatHooks()
                 }
                 if Self.syncTriggeringCommands.contains(name) && (!textOnly || name == "chat.send") {
@@ -1124,8 +1148,8 @@ enum Page: String, Hashable, CaseIterable {
         // 1. Auto-title on first turn of auto-titled sessions
         if service.enabled && assistSettings.title.enabled {
             let sess = view.object("session")
-            let isAuto = sess["automaticTitle"] != nil && !(sess["automaticTitle"] is NSNull)
-            if isAuto && Int(sess.number("messageCount")) >= 2 {
+            if autoTitleSession == sess.string("id"), view.rows("messages").last?.string("role") == "assistant" {
+                autoTitleSession = nil
                 let sid = sess.string("id")
                 Task { [weak self] in
                     _ = try? await self?.assist(.title, sessionID: sid)
@@ -1216,54 +1240,102 @@ enum Page: String, Hashable, CaseIterable {
         draftCompletion = ""
     }
 
+    struct Outgoing: Identifiable {
+        let id = UUID()
+        let text: String
+        let action: String
+    }
+    private(set) var outgoing: [Outgoing] = []
+
     func send() {
-        guard !busy else { return }
-        clearAssistSuggestions()
-        previousMessageID = view.rows("messages").last?.string("id") ?? ""
-        sending = draft
-        sendDialogue(["text": draft, "action": action, "textOnly": textOnly || page == .direct])
+        guard canSendMessage, core != nil else { return }
+        let message = Outgoing(text: draft, action: action)
+        guard !message.text.isEmpty || !message.action.isEmpty else { return }
+        draft = ""
+        action = ""
+        enqueue(message)
     }
 
     func sendQuickReply(_ text: String) {
-        guard !busy, current != nil else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        clearAssistSuggestions()
-        previousMessageID = view.rows("messages").last?.string("id") ?? ""
-        sending = trimmed
-        sendDialogue(["text": trimmed, "action": "", "textOnly": true])
+        guard canSendMessage, core != nil, !trimmed.isEmpty else { return }
+        enqueue(Outgoing(text: trimmed, action: ""))
     }
 
-    private func sendDialogue(_ params: JSON) {
+    func retryMessage() {
+        guard !busy, let row = view.rows("messages").last, row.string("role") == "user" else { return }
+        enqueue(nil, retryID: row.string("id"))
+    }
+
+    private func enqueue(_ message: Outgoing?, retryID: String = "") {
+        guard let core, let pack = current else { return }
         let session = view.object("session")
-        guard let pack = current, let core, service.enabled, session.string("storyKey").isEmpty,
-              reality.options(pack.identity).contains(.time) else {
-            command("chat.send", params)
-            if !busy { sending = "" }
-            return
-        }
+        let speed = ReplySpeed.direct
         let target = service
+        clearAssistSuggestions()
+        if !busy { autoTitleSession = nil }
+        if session["automaticTitle"] != nil && !(session["automaticTitle"] is NSNull) { autoTitleSession = session.string("id") }
+        if let message { outgoing.append(message) }
+        sendRevision += 1
+        let ticket = sendRevision
+        collectionTask?.cancel()
+        let previous = transportTask
+        previous?.cancel()
+        chatLiveTimer?.cancel()
+        #if os(iOS)
+            if chatLivePosted { external.endProgress(kind: .chat) }
+        #endif
+        chatLivePack = nil
+        chatLivePosted = false
         busy = true
-        Task {
-            var input = params
-            input["reality"] = await reality.snapshot(role: pack.identity, session: session.string("id"),
-                                                     foreground: foreground, care: false)
-            busy = false
-            defer { if !busy { sending = "" } }
-            guard !Task.isCancelled, self.core === core, current?.id == pack.id,
-                  view.object("session").string("id") == session.string("id"), service.enabled,
-                  service.base == target.base, service.activeProviderID == target.activeProviderID,
-                  service.model == target.model else { return }
-            command("chat.send", input)
-        }
-    }
-
-    private func clearSentMessage(_ reply: PocketCore.Reply) {
-        if let last = reply.view.rows("messages").last, last.string("role") == "assistant",
-            last.string("id") != previousMessageID, reply.save != nil
-        {
-            draft = ""
-            action = ""
+        streaming = ""
+        sending = message.map { $0.text.isEmpty ? $0.action : $0.text } ?? retryID
+        collectionTask = Task {
+            await previous?.value
+            guard ticket == sendRevision else { return }
+            transportTask = nil
+            defer {
+                if ticket == sendRevision && transportTask == nil { busy = false; sending = "" }
+            }
+            guard self.core === core, current?.id == pack.id, view.object("session").string("id") == session.string("id") else {
+                outgoing.removeAll()
+                return
+            }
+            var accepted = retryID
+            do {
+                while let next = outgoing.first {
+                    let receipt = try core.call("chat.accept", ["sessionId": session.string("id"), "text": next.text, "action": next.action, "replySpeed": speed])
+                    try publish(receipt)
+                    accepted = receipt.view.flag("localReply") ? "" : receipt.view.string("acceptedId")
+                    outgoing.removeFirst()
+                    if receipt.view.flag("localReply") {
+                        sync.scheduleMutationSync(app: self)
+                    } else { syncNewMessage() }
+                }
+                guard !accepted.isEmpty else { return }
+                previousMessageID = accepted
+                try await Task.sleep(for: .milliseconds(view.number("collectMs")))
+                var input: JSON = ["acceptedId": accepted, "textOnly": textOnly || page == .direct, "replySpeed": speed]
+                if service.enabled && session.string("storyKey").isEmpty && reality.options(pack.identity).contains(.time) {
+                    input["reality"] = await reality.snapshot(role: pack.identity, session: session.string("id"),
+                                                             foreground: foreground, care: false)
+                }
+                guard !Task.isCancelled, ticket == sendRevision, self.core === core, current?.id == pack.id,
+                      view.object("session").string("id") == session.string("id"), service.enabled == target.enabled,
+                      service.base == target.base, service.activeProviderID == target.activeProviderID,
+                      service.model == target.model else { return }
+                busy = false
+                command("chat.send", input)
+            } catch is CancellationError {
+                return
+            } catch {
+                if !outgoing.isEmpty {
+                    draft = (outgoing.map(\.text) + [draft]).filter { !$0.isEmpty }.joined(separator: "\n")
+                    action = (outgoing.map(\.action) + [action]).filter { !$0.isEmpty }.joined(separator: "\n")
+                    outgoing.removeAll()
+                }
+                failure = error.localizedDescription
+            }
         }
     }
 

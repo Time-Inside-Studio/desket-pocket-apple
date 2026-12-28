@@ -11,6 +11,14 @@ private nonisolated struct ChatPreview {
     }
 }
 
+extension Pocket {
+    var chatCharacters: [ResourcePack] {
+        Dictionary(grouping: characters, by: \.identity).values.compactMap { versions in
+            versions.first { $0.id == current?.id } ?? versions.first
+        }
+    }
+}
+
 struct ChatList: View {
     @Environment(Pocket.self) private var app
     @State private var query = ""
@@ -30,8 +38,7 @@ struct ChatList: View {
     }
 
     private var characters: [ResourcePack] {
-        let choices = Dictionary(grouping: app.characters, by: \.identity)
-        return choices.values.compactMap { versions in versions.first { $0.id == app.current?.id } ?? versions.first }
+        app.chatCharacters
             .filter {
                 query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
                     || preview($0)?.text.localizedCaseInsensitiveContains(query) == true
@@ -73,7 +80,7 @@ struct ChatList: View {
                             if active { app.open(.direct) } else { other = pack }
                         } label: {
                             HStack(spacing: 14) {
-                                avatarView(pack, active: active)
+                                ChatAvatar(pack: pack, active: active)
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(alignment: .firstTextBaseline) {
                                         Text(pack.name).font(.headline).lineLimit(1)
@@ -166,7 +173,7 @@ struct ChatList: View {
                                             .font(.headline)
                                             .lineLimit(1)
                                         Spacer(minLength: 4)
-                                        let ended = row.number("ended", row.number("started"))
+                                        let ended = lastLine?.number("time") ?? row.number("started")
                                         if ended > 0 {
                                             Text(Date(timeIntervalSince1970: ended / 1000), style: .relative)
                                                 .font(.caption2)
@@ -189,7 +196,7 @@ struct ChatList: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(app.groups.task != nil)
+                        .disabled(app.groups.task != nil && app.groups.current != row.string("id"))
                     }
                     if filteredGroups.isEmpty && !query.isEmpty && filter == 2 {
                         ContentUnavailableView {
@@ -255,8 +262,13 @@ struct ChatList: View {
         }
         .sheet(item: $other) { pack in DirectChat(pack: pack, owner: app) }
     }
+}
 
-    private func avatarView(_ pack: ResourcePack, active: Bool) -> some View {
+struct ChatAvatar: View {
+    let pack: ResourcePack
+    let active: Bool
+
+    var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Group {
                 if let url = pack.avatar, let image = Textures.decode(url, maxSize: 144) {
@@ -283,21 +295,20 @@ struct ChatList: View {
     }
 }
 
-private struct GroupAvatarMosaic: View {
+struct GroupAvatarMosaic: View {
     let participants: [JSON]
     let characters: [ResourcePack]
 
     var body: some View {
         let avatars: [CGImage?] = participants.prefix(4).map { p in
             let id = p.string("characterId")
-            guard let pack = characters.first(where: { $0.identity == id }),
+            guard let pack = characters.first(where: { $0.identity == id && $0.version == p.string("version") }),
                 let url = pack.avatar
             else { return nil }
             return Textures.decode(url, maxSize: 96)
         }
-        let cols = avatars.count <= 2 ? 2 : 2
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(21), spacing: 2), count: cols), spacing: 2) {
-            ForEach(0..<min(4, max(2, avatars.count)), id: \.self) { idx in
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(21), spacing: 2), count: 2), spacing: 2) {
+            ForEach(avatars.indices, id: \.self) { idx in
                 if idx < avatars.count, let img = avatars[idx] {
                     Image(decorative: img, scale: 1)
                         .resizable()
@@ -309,8 +320,8 @@ private struct GroupAvatarMosaic: View {
                         .fill(.tint.opacity(0.16))
                         .frame(width: 21, height: 21)
                         .overlay {
-                            Image(systemName: "person.fill")
-                                .font(.system(size: 10))
+                            Text(String(participants[idx].string("name").prefix(1)))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.tint)
                         }
                 }

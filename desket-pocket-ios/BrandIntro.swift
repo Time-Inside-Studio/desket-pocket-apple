@@ -1,9 +1,11 @@
 import SwiftUI
 
 /// Native zero-dependency SwiftUI Canvas renderer for `brand_intro.json` (Lottie v5.12.2 shape layers),
-/// reproducing Android's Time Inside Studio brand intro with exact viewport off-screen fly-in,
-/// 500ms hold, 900ms upward curtain exit, and Reduced Motion support.
+/// reproducing the Time Inside Studio brand intro with Desket Pocket lockup reveal,
+/// shortened hold, upward curtain exit, and B1 icon flight to the top-left app bar.
 struct BrandIntroOverlay: View {
+    var targetIconRect: CGRect = .zero
+    var onFlyingChanged: (Bool) -> Void = { _ in }
     let onComplete: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -11,45 +13,116 @@ struct BrandIntroOverlay: View {
     @State private var phase: Phase = .playing
     @State private var exitStartedAt: Date?
     @State private var model: LottieDoc?
+    @State private var sourceIconRect: CGRect = .zero
+    @State private var flightStartRect: CGRect?
+    @State private var flightEndRect: CGRect?
 
     private enum Phase {
         case playing, holding, exiting
     }
 
-    private static let totalFrames = 180.0
+    private static let playEndFrame = 118.0
     private static let fps = 60.0
-    private static let finalStaticFrame = 149.0
+    private static let finalStaticFrame = 114.0
+    private static let lockupRevealStartFrame = 84.0
+    private static let lockupRevealEndFrame = 112.0
+    private static let holdDurationMs = 320
     private static let layerScale = 0.222814
+    private static let sourceIconSize: CGFloat = 40
+    private static let sourceCornerRadius: CGFloat = 12
+    #if os(iOS)
+        private static let targetCornerRadius: CGFloat = 9
+    #else
+        private static let targetCornerRadius: CGFloat = 7
+    #endif
 
     var body: some View {
         GeometryReader { geo in
+            let overlayOrigin = geo.frame(in: .global).origin
             TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { tick in
-                let (frame, offsetY, alpha) = computeState(now: tick.date, height: geo.size.height)
-                ZStack {
-                    Color.pocketBackground.ignoresSafeArea()
-                    if let doc = model {
-                        let renderedW = min(460.0, max(1.0, geo.size.width - 64.0))
-                        let fitScale = renderedW / doc.width
-                        let renderedH = doc.height * fitScale
-                        Canvas { ctx, size in
-                            ctx.translateBy(x: (size.width - renderedW) / 2, y: (size.height - renderedH) / 2)
-                            ctx.scaleBy(x: fitScale, y: fitScale)
-                            let visibleW = geo.size.width / fitScale
-                            let visibleH = geo.size.height / fitScale
-                            doc.draw(
-                                into: &ctx, frame: frame,
-                                ink: colorScheme == .dark ? .white : .black,
-                                visibleWidth: visibleW, visibleHeight: visibleH)
+                let state = computeState(now: tick.date, height: geo.size.height)
+                let lockupProgress = computeLockupProgress(frame: state.frame)
+                let isFlyingIcon = phase == .exiting && flightStartRect != nil && flightEndRect != nil
+
+                ZStack(alignment: .topLeading) {
+                    ZStack {
+                        Color.pocketBackground.ignoresSafeArea()
+                        if let doc = model {
+                            let renderedW = min(460.0, max(1.0, geo.size.width - 64.0))
+                            let fitScale = renderedW / doc.width
+                            let renderedH = doc.height * fitScale
+                            VStack(spacing: 24) {
+                                Canvas { ctx, size in
+                                    ctx.translateBy(x: (size.width - renderedW) / 2, y: (size.height - renderedH) / 2)
+                                    ctx.scaleBy(x: fitScale, y: fitScale)
+                                    let visibleW = geo.size.width / fitScale
+                                    let visibleH = geo.size.height / fitScale
+                                    doc.draw(
+                                        into: &ctx, frame: state.frame,
+                                        ink: colorScheme == .dark ? .white : .black,
+                                        visibleWidth: visibleW, visibleHeight: visibleH)
+                                }
+                                .frame(width: geo.size.width, height: renderedH)
+
+                                HStack(spacing: 12) {
+                                    Image("desket_icon")
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: Self.sourceIconSize, height: Self.sourceIconSize)
+                                        .clipShape(RoundedRectangle(cornerRadius: Self.sourceCornerRadius, style: .continuous))
+                                        .opacity(isFlyingIcon ? 0 : 1)
+                                        .onGeometryChange(for: CGRect.self) { proxy in
+                                            proxy.frame(in: .global)
+                                        } action: { rect in
+                                            if phase != .exiting {
+                                                sourceIconRect = rect
+                                            }
+                                        }
+                                        .accessibilityHidden(true)
+
+                                    Image("desket_pocket_wordmark")
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(height: 20)
+                                        .accessibilityLabel("Desket Pocket")
+                                }
+                                .opacity(lockupProgress)
+                                .offset(y: (1 - lockupProgress) * 10)
+                            }
                         }
                     }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .offset(y: state.offsetY)
+                    .opacity(state.alpha)
+
+                    if isFlyingIcon, let fromGlobal = flightStartRect, let toGlobal = flightEndRect {
+                        let p = state.exitProgress
+                        let fromX = fromGlobal.midX - overlayOrigin.x
+                        let fromY = fromGlobal.midY - overlayOrigin.y
+                        let toX = toGlobal.midX - overlayOrigin.x
+                        let toY = toGlobal.midY - overlayOrigin.y
+                        let cx = fromX + (toX - fromX) * p
+                        let cy = fromY + (toY - fromY) * p
+                        let w = fromGlobal.width + (toGlobal.width - fromGlobal.width) * p
+                        let h = fromGlobal.height + (toGlobal.height - fromGlobal.height) * p
+                        let radius = Self.sourceCornerRadius + (Self.targetCornerRadius - Self.sourceCornerRadius) * p
+
+                        Image("desket_icon")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: w, height: h)
+                            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                            .position(x: cx, y: cy)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .offset(y: offsetY)
-                .opacity(alpha)
             }
         }
         .ignoresSafeArea()
         .contentShape(Rectangle())
         .onTapGesture {} // Swallow taps cleanly during brand intro
+        .onDisappear { onFlyingChanged(false) }
         .task {
             let parsed = await Task.detached(priority: .userInitiated) {
                 Self.loadDocument()
@@ -61,7 +134,7 @@ struct BrandIntroOverlay: View {
             }
             if reducedMotion {
                 phase = .holding
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(Self.holdDurationMs))
                 phase = .exiting
                 exitStartedAt = Date()
                 try? await Task.sleep(for: .milliseconds(200))
@@ -69,12 +142,19 @@ struct BrandIntroOverlay: View {
             } else {
                 startedAt = Date()
                 phase = .playing
-                try? await Task.sleep(for: .milliseconds(3000))
+                let playMs = Int((Self.playEndFrame / Self.fps) * 1000.0)
+                try? await Task.sleep(for: .milliseconds(playMs))
                 phase = .holding
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(Self.holdDurationMs))
+                if !sourceIconRect.isEmpty && !targetIconRect.isEmpty {
+                    flightStartRect = sourceIconRect
+                    flightEndRect = targetIconRect
+                    onFlyingChanged(true)
+                }
                 phase = .exiting
                 exitStartedAt = Date()
                 try? await Task.sleep(for: .milliseconds(920))
+                onFlyingChanged(false)
                 onComplete()
             }
         }
@@ -88,14 +168,22 @@ struct BrandIntroOverlay: View {
         return LottieDoc(json: obj)
     }
 
-    private func computeState(now: Date, height: CGFloat) -> (frame: Double, offsetY: CGFloat, alpha: Double) {
+    private func computeLockupProgress(frame: Double) -> Double {
+        if reducedMotion || phase != .playing { return 1 }
+        if frame <= Self.lockupRevealStartFrame { return 0 }
+        if frame >= Self.lockupRevealEndFrame { return 1 }
+        let t = (frame - Self.lockupRevealStartFrame) / (Self.lockupRevealEndFrame - Self.lockupRevealStartFrame)
+        return LottieEasing.cubicBezier(t: t, x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0)
+    }
+
+    private func computeState(now: Date, height: CGFloat) -> (frame: Double, offsetY: CGFloat, alpha: Double, exitProgress: Double) {
         switch phase {
         case .playing:
             let elapsed = max(0, now.timeIntervalSince(startedAt))
-            let frame = min(Self.totalFrames, elapsed * Self.fps)
-            return (frame, 0, 1)
+            let frame = min(Self.playEndFrame, elapsed * Self.fps)
+            return (frame, 0, 1, 0)
         case .holding:
-            return (reducedMotion ? Self.finalStaticFrame : Self.totalFrames, 0, 1)
+            return (reducedMotion ? Self.finalStaticFrame : Self.playEndFrame, 0, 1, 0)
         case .exiting:
             let duration = reducedMotion ? 0.18 : 0.90
             let raw = min(1.0, max(0.0, now.timeIntervalSince(exitStartedAt ?? now) / duration))
@@ -103,7 +191,7 @@ struct BrandIntroOverlay: View {
             let alpha: Double = p <= 0.28
                 ? (1.0 - 0.04 * (p / 0.28))
                 : max(0.0, 0.96 * (1.0 - (p - 0.28) / 0.72))
-            return (reducedMotion ? Self.finalStaticFrame : Self.totalFrames, -height * 1.05 * p, alpha)
+            return (reducedMotion ? Self.finalStaticFrame : Self.playEndFrame, -height * 1.05 * p, alpha, p)
         }
     }
 }

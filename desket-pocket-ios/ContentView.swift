@@ -11,6 +11,8 @@ struct ContentView: View {
     @AppStorage("floatingMini") private var floating = false
     @AppStorage("brandIntroSeen") private var brandIntroSeen = false
     @State private var loaded = false
+    @State private var homeBrandIconRect: CGRect = .zero
+    @State private var hideHomeBrandIcon = false
 
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -29,7 +31,7 @@ struct ContentView: View {
 
     private var showsMini: Bool {
         mini && !hidden && app.current != nil && !app.showingWardrobe && !inActiveStage
-            && ![Page.stage, .direct, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback, .changelog, .about]
+            && ![Page.stage, .chats, .direct, .groups, .menu, .model, .settings, .preferences, .sync, .assist, .care, .usage, .feedback, .changelog, .about]
                 .contains(app.page)
             && (app.page != .home || !app.homePortraitVisible)
     }
@@ -107,7 +109,11 @@ struct ContentView: View {
         }
         .overlay {
             if !brandIntroSeen {
-                BrandIntroOverlay {
+                BrandIntroOverlay(
+                    targetIconRect: homeBrandIconRect,
+                    onFlyingChanged: { hideHomeBrandIcon = $0 }
+                ) {
+                    hideHomeBrandIcon = false
                     brandIntroSeen = true
                 }
             }
@@ -214,6 +220,39 @@ struct ContentView: View {
             }
             .navigationTitle(tab.rawValue)
             .toolbar {
+                if tab == .home {
+                    #if os(iOS)
+                        ToolbarItem(placement: .topBarLeading) {
+                            Image("desket_icon")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 30, height: 30)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .opacity(hideHomeBrandIcon ? 0 : 1)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .global)
+                                } action: { rect in
+                                    homeBrandIconRect = rect
+                                }
+                                .accessibilityHidden(true)
+                        }
+                    #else
+                        ToolbarItem(placement: .navigation) {
+                            Image("desket_icon")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 26, height: 26)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .opacity(hideHomeBrandIcon ? 0 : 1)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .global)
+                                } action: { rect in
+                                    homeBrandIconRect = rect
+                                }
+                                .accessibilityHidden(true)
+                        }
+                    #endif
+                }
                 if tab == .home || tab == .manage {
                     ToolbarItem(placement: .primaryAction) {
                         Button { app.open(.settings) } label: {
@@ -238,7 +277,7 @@ struct ContentView: View {
     }
 
     private func destinationTitle(for page: Page) -> String {
-        if page == .direct { return "" }
+        if page == .direct || (page == .groups && app.groups.selected != nil) { return "" }
         if page == .profile, let inspected = app.inspectedPack { return inspected.name }
         if page == .preferences, let inspected = app.inspectedPack { return inspected.name + " 设置" }
         return page.rawValue

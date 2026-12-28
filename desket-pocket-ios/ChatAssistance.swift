@@ -268,17 +268,38 @@ struct AssistanceDialogs: ViewModifier {
     }
 }
 
+enum ReplySpeed {
+    static let directKey = "chat.directSpeed"
+    static let groupKey = "chat.groupSpeed"
+    static var direct: String { UserDefaults.standard.string(forKey: directKey) ?? "normal" }
+    static var group: String { UserDefaults.standard.string(forKey: groupKey) ?? "normal" }
+}
+
 struct AssistSettingsPage: View {
+    @AppStorage(ReplySpeed.directKey) private var directSpeed = "normal"
+    @AppStorage(ReplySpeed.groupKey) private var groupSpeed = "normal"
     @Environment(Pocket.self) private var app
     @State private var settings = AssistSettings.load()
     @State private var editingPromptKind: Assistance?
     @State private var globalPrompts = AssistSettings.loadGlobalPrompts()
     @State private var rolePrompts = AssistPromptSet()
 
+    @ViewBuilder private var speedOptions: some View {
+        Text("快速").tag("fast")
+        Text("标准").tag("normal")
+        Text("慢速").tag("slow")
+    }
+
     private var characterID: String { app.current?.identity ?? "" }
 
     var body: some View {
         Form {
+            Section {
+                Picker("单聊回复速度", selection: $directSpeed) { speedOptions }
+                Picker("群聊回复速度", selection: $groupSpeed) { speedOptions }
+            } footer: {
+                Text("慢速会留出更多时间插话。被打断时，角色可在下一轮参考未发出的回复草稿，草稿不会写入聊天记录")
+            }
             Section {
                 if !app.service.enabled {
                     Label("请先开启在线聊天以使用对话辅助", systemImage: "exclamationmark.triangle")

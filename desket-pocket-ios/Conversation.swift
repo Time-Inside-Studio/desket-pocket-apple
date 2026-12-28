@@ -519,7 +519,7 @@ private struct Composer: View {
 
                 HStack(alignment: .bottom, spacing: 2) {
                     TextField("和 \(app.conversationName) 说句话…", text: $app.draft, axis: .vertical)
-                        .textFieldStyle(.plain).lineLimit(1...4).focused($focused).disabled(app.busy)
+                        .textFieldStyle(.plain).lineLimit(1...4).focused($focused).disabled(!app.canSendMessage)
                         .padding(.vertical, 11).padding(.leading, 16)
                         .onChange(of: app.draft) { _, newValue in
                             if newValue.isEmpty {
@@ -537,7 +537,7 @@ private struct Composer: View {
                         onSendExpand?()
                         app.send()
                     } label: {
-                        if app.busy {
+                        if !app.canSendMessage {
                             ProgressView().frame(width: 44, height: 44)
                         } else {
                             Label("发送", systemImage: "arrow.up.circle.fill").labelStyle(.iconOnly).font(.title).frame(
@@ -546,7 +546,7 @@ private struct Composer: View {
                     }
                     .tooltipIcon("发送", systemImage: "arrow.up.circle.fill", minTouchTarget: false)
                     .disabled(
-                        app.busy || (app.draft + app.action).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        !app.canSendMessage || (app.draft + app.action).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.glassEffect(.regular, in: .rect(cornerRadius: 23))
             }
         }
@@ -787,7 +787,7 @@ private struct TranscriptDebugMetrics: View {
     }
 }
 
-private func formatImDividerTime(_ ms: Double) -> String {
+func formatImDividerTime(_ ms: Double) -> String {
     guard ms > 0 else { return "" }
     let date = Date(timeIntervalSince1970: ms / 1000.0)
     let cal = Calendar.current
@@ -814,9 +814,7 @@ private func prettyJSONString(_ row: JSON) -> String {
 
 private struct TranscriptView: View {
     @Environment(Pocket.self) private var app
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.themeAccent) private var themeAccent
-    @AppStorage("useCollectionPalette") private var usePalette = true
     @AppStorage("showChatDebugInfo") private var showChatDebugInfo = false
     private let endSpacing: CGFloat = 8
     @State private var atBottom = true
@@ -912,7 +910,13 @@ private struct TranscriptView: View {
                                 .font(.caption)
                                 .buttonStyle(.bordered)
                         }
-                        if !app.sending.isEmpty { message(app.sending, user: true, proactive: false) }
+                        ForEach(app.outgoing) { item in
+                            message([item.action, item.text].filter { !$0.isEmpty }.joined(separator: " "), user: true, proactive: false)
+                        }
+                        if !app.busy && offset == 0 && rows.last?.string("role") == "user" &&
+                            rows.last?.string("storyKey") == app.view.object("session").string("storyKey") {
+                            Button("重试回复") { app.retryMessage() }.buttonStyle(.bordered)
+                        }
                         if !app.streaming.isEmpty {
                             message(app.streaming, user: false, proactive: false)
                         } else if app.busy && !app.sending.isEmpty {
@@ -1022,14 +1026,31 @@ private struct TranscriptView: View {
     }
 
     private func message(_ text: String, user: Bool, proactive: Bool) -> some View {
-        let palette = usePalette ? app.activePalette : nil
+        ChatBubble(text: text, user: user, speaker: app.view.string("name"), proactive: proactive, useCharacterPalette: true)
+            .textSelection(.enabled)
+    }
+}
+
+struct ChatBubble: View {
+    @Environment(Pocket.self) private var app
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.themeAccent) private var themeAccent
+    @AppStorage("useCollectionPalette") private var usePalette = true
+    let text: String
+    let user: Bool
+    let speaker: String
+    var proactive = false
+    var useCharacterPalette = false
+
+    var body: some View {
+        let palette = useCharacterPalette && usePalette ? app.activePalette : nil
         let isDark = scheme == .dark
         let fallbackUserFg = ThemeAccentColorMath.readableForeground(
             on: isDark ? app.themeAccentPair.darkHex : app.themeAccentPair.lightHex)
         let bg: Color = user
             ? (palette?.userBubbleFill(dark: isDark) ?? themeAccent)
             : (palette?.assistantBubbleFill(dark: isDark)
-                ?? (isDark ? Color.white.opacity(0.14) : Color.pocketBackground.opacity(0.86)))
+                ?? (isDark ? Color.white.opacity(0.14) : Color.pocketGroupedBackground.opacity(0.94)))
         let fg: Color = user
             ? (palette?.userBubbleText(dark: isDark) ?? Color(red: fallbackUserFg.r, green: fallbackUserFg.g, blue: fallbackUserFg.b))
             : (palette?.assistantBubbleText(dark: isDark) ?? .primary)
@@ -1042,7 +1063,6 @@ private struct TranscriptView: View {
                     .padding(.horizontal, 4)
             }
             Text(text)
-                .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .foregroundStyle(fg)
@@ -1055,14 +1075,15 @@ private struct TranscriptView: View {
                         topTrailingRadius: 20
                     )
                 )
-                .accessibilityLabel((user ? "我，" : app.view.string("name") + "，") + text)
+                .accessibilityLabel((user ? "我，" : speaker + "，") + text)
         }
         .padding(user ? .leading : .trailing, 44)
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
     }
 }
 
-private struct TypingIndicator: View {
+struct TypingIndicator: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @State private var phase = 0
 
     var body: some View {
@@ -1077,9 +1098,11 @@ private struct TypingIndicator: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .background(Color.secondary.opacity(0.14), in: Capsule())
-        .task {
+        .accessibilityLabel("正在输入…")
+        .task(id: reducedMotion) {
+            guard !reducedMotion else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(320))
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
                 withAnimation(.easeInOut(duration: 0.25)) {
                     phase = (phase + 1) % 3
                 }

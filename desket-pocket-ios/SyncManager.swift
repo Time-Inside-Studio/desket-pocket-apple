@@ -1392,23 +1392,27 @@ import SwiftUI
         try app.groups.load()
         let hidden = coordinator.store.hiddenGroups
         let localRecords = app.groups.records.filter(SyncProtocol.isSyncableGroupRecord)
-        let localIDs = Set(localRecords.map { $0.string("id") })
+        let local = Dictionary(uniqueKeysWithValues: localRecords.map { ($0.string("id"), SyncProtocol.groupHead($0)) })
 
         let indexResp = try await coordinator.request(route: "groups", body: ["op": "index"])
         let remoteIDs = Set((indexResp["ids"] as? [String] ?? []).prefix(100))
 
         var changes = 0
-        for id in remoteIDs where !localIDs.contains(id) && !hidden.contains(id) {
+        let heads = indexResp["heads"] as? [String: String]
+        for id in remoteIDs where !hidden.contains(id) {
+            if let known = local[id], heads == nil || heads?[id] == known { continue }
             let readResp = try await coordinator.request(route: "groups", body: ["op": "read", "id": id])
             let record = readResp.object("record")
-            if SyncProtocol.isSyncableGroupRecord(record) {
-                try app.groups.importSynced(record)
+            if record.string("id") == id, !coordinator.store.hiddenGroups.contains(id), SyncProtocol.isSyncableGroupRecord(record),
+               try app.groups.importSynced(record) {
                 app.receivedSyncChange(kind: "groups")
                 changes += 1
             }
         }
         if desktopAuto {
-            for record in localRecords where !remoteIDs.contains(record.string("id")) {
+            for record in app.groups.records.filter(SyncProtocol.isSyncableGroupRecord) {
+                let id = record.string("id")
+                if remoteIDs.contains(id), heads == nil || heads?[id] == SyncProtocol.groupHead(record) { continue }
                 let resp = try await coordinator.request(route: "groups", body: [
                     "op": "append", "record": SyncProtocol.sanitizedGroupForUpload(record),
                 ])

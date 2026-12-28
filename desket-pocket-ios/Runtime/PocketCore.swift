@@ -91,6 +91,7 @@ nonisolated final class PocketCore: @unchecked Sendable {
         var view: JSON = [:]
         var events: [JSON] = []
         var save: JSON?
+        var deliveryMs: Int?
         var transport: JSON?
         var contextChars: JSON?
     }
@@ -109,6 +110,10 @@ nonisolated final class PocketCore: @unchecked Sendable {
 
     private func decode(_ text: String) throws -> Reply {
         let result = try Data(text.utf8).object()
+        if let delay = result["deliveryMs"] as? Int {
+            pending = true
+            return Reply(deliveryMs: delay)
+        }
         if let request = result["transport"] as? JSON {
             pending = true
             return Reply(transport: request, contextChars: result.object("diagnostics")["contextChars"] as? JSON)

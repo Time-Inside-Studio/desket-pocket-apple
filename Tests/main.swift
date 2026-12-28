@@ -299,6 +299,46 @@ speaker["collection"] = pack["collection"]
 let groupHost = try PocketCore(resources: scripts)
 let prompt = try groupHost.call("group.prompt", ["record": record, "speaker": speaker, "prompt": ""])
 precondition(!prompt.view.rows("messages").isEmpty)
+var other = speaker
+other["characterId"] = "demo.peer"
+other["name"] = "乙"
+let imPrompt = try groupHost.call("group.prompt", ["record": record, "participantsContext": [speaker, other]])
+precondition(imPrompt.view.number("collectMs") > 0 && imPrompt.view.rows("messages").count == 2)
+let plan = try groupHost.call("group.delivery", ["record": record, "content": #"{"beats":[{"speaker":"demo.peer","text":"走吧"}]}"#])
+precondition(plan.view.rows("beats").first?.string("name") == "乙")
+var shared = record
+shared["id"] = "group"
+shared["started"] = 123
+shared["status"] = "completed"
+shared["lines"] = [["id":"a", "kind":"user", "text":"散步", "time":124]]
+let mergedGroup = try groupHost.call("group.merge", ["record": shared])
+precondition(mergedGroup.view.flag("changed") && SyncProtocol.groupHead(mergedGroup.view.object("record")) == "1:a:0:")
+let im = try PocketCore(resources: scripts)
+_ = try im.call("runtime.start", ["pack":pack, "textOnly":true, "instanceId":"im", "assetRevision":role.id])
+_ = try im.call("model.settings", ["enabled":true, "model":"mock", "streaming":true])
+let sent = try im.call("chat.accept", ["text":"今晚见"])
+let old = try im.call("chat.send", ["acceptedId":sent.view.string("acceptedId")])
+precondition(old.transport != nil)
+_ = try im.delta("旧草稿")
+let cancelled = try im.finish(["superseded":true])
+precondition(cancelled.view.rows("messages").map { $0.string("text") } == ["今晚见"])
+let correction = try im.call("chat.accept", ["text":"改明天"])
+_ = try im.call("chat.send", ["acceptedId":correction.view.string("acceptedId")])
+let fresh = try im.finish(["body":["choices":[["message":["role":"assistant", "content":"明天见"], "finish_reason":"stop"]]]])
+precondition(fresh.view.rows("messages").map { $0.string("text") } == ["今晚见", "改明天", "明天见"])
+let slow = try im.call("chat.accept", ["text":"几点出发", "replySpeed":"slow"])
+precondition(slow.view.number("collectMs") == 1200)
+_ = try im.call("chat.send", ["acceptedId":slow.view.string("acceptedId"), "replySpeed":"slow"])
+let planned = try im.finish(["body":["choices":[["message":["role":"assistant", "content":"未发出的时间建议"], "finish_reason":"stop"]]]])
+precondition(planned.deliveryMs == 1800 && planned.transport == nil)
+let stopped = try im.finish(["superseded":true])
+precondition(stopped.view.rows("messages").last?.string("text") == "几点出发")
+let update = try im.call("chat.accept", ["text":"我下午有空", "replySpeed":"fast"])
+precondition(update.view.number("collectMs") == 150)
+let replan = try im.call("chat.send", ["acceptedId":update.view.string("acceptedId")])
+precondition(replan.transport!.rows("messages").contains { $0.string("content").contains("未发出的时间建议") })
+_ = try im.finish(["superseded":true])
+print("PASS · IM rapid correction, cancelled draft, group prompt, delivery and sync")
 let note: JSON = ["source": "multi-chat:1", "text": "一起散步", "characterId": role.identity]
 _ = try reopened.call("group.remember", note)
 let repeated = try reopened.call("group.remember", note)
