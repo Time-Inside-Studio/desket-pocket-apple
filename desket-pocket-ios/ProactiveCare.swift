@@ -80,7 +80,19 @@ import UserNotifications
         }
         guard !Task.isCancelled, app.current?.id == pack.id else { return }
 
-        guard let prepared = app.callCore("proactive.prepare", ["desktop": desktopHandles, "key": pack.id, "visible": !background && chatting]) else {
+        let target = app.service
+        let realityRevision = app.reality.revision
+        var input: JSON = ["desktop": desktopHandles, "key": pack.id, "visible": !background && chatting]
+        if !desktopHandles {
+            let session = app.view.object("proactive").string("dailySessionId")
+            input["reality"] = await app.reality.snapshot(role: pack.identity, session: session,
+                                                         foreground: !background && app.foreground, care: true)
+        }
+        guard !Task.isCancelled, !app.busy, app.current?.id == pack.id, app.service.enabled,
+              app.service.base == target.base, app.service.activeProviderID == target.activeProviderID,
+              app.service.model == target.model, app.draft.isEmpty, !app.showingWardrobe,
+              !background || UserDefaults.standard.bool(forKey: "careNotifications") else { return }
+        guard let prepared = app.callCore("proactive.prepare", input) else {
             return
         }
         let reqID = prepared.string("id")
@@ -102,7 +114,8 @@ import UserNotifications
         }
 
         guard app.current?.id == pack.id else { return }
-        let cancelled = !app.draft.isEmpty || app.showingWardrobe || app.service.base != base || !app.service.enabled
+        let realityChanged = input["reality"] != nil && app.reality.revision != realityRevision
+        let cancelled = realityChanged || !app.draft.isEmpty || app.showingWardrobe || app.service.base != base || !app.service.enabled
         if let finished = app.callCore("proactive.finish", cancelled ? ["id": reqID, "cancel": true] : result) {
             if finished.flag("followupSent") { app.syncNewMessage() }
             let careMessage = finished.string("careMessage")
@@ -138,6 +151,7 @@ struct ProactiveCarePage: View {
                     ContentUnavailableView("请先启动角色", systemImage: "heart.text.square", description: Text("主动关心按当前角色单独设置"))
                 }
             } else {
+                if let pack = app.current { RealitySettings(role: pack.identity).id(pack.identity) }
                 Section {
                     if !app.service.enabled {
                         Label("请先在「设置 → 聊天与智能 → AI 聊天服务」开启在线聊天", systemImage: "exclamationmark.triangle")

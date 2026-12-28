@@ -90,6 +90,7 @@ enum Page: String, Hashable, CaseIterable {
     var sending = ""
     var streaming = ""
     var service = ModelService.load()
+    let reality = PocketReality()
     var savingModel = false
     var assistSettings = AssistSettings.load()
     var suggestedReplies: [String] = []
@@ -1220,8 +1221,7 @@ enum Page: String, Hashable, CaseIterable {
         clearAssistSuggestions()
         previousMessageID = view.rows("messages").last?.string("id") ?? ""
         sending = draft
-        command("chat.send", ["text": draft, "action": action, "textOnly": textOnly || page == .direct])
-        if !busy { sending = "" }
+        sendDialogue(["text": draft, "action": action, "textOnly": textOnly || page == .direct])
     }
 
     func sendQuickReply(_ text: String) {
@@ -1231,8 +1231,31 @@ enum Page: String, Hashable, CaseIterable {
         clearAssistSuggestions()
         previousMessageID = view.rows("messages").last?.string("id") ?? ""
         sending = trimmed
-        command("chat.send", ["text": trimmed, "action": "", "textOnly": true])
-        if !busy { sending = "" }
+        sendDialogue(["text": trimmed, "action": "", "textOnly": true])
+    }
+
+    private func sendDialogue(_ params: JSON) {
+        let session = view.object("session")
+        guard let pack = current, let core, service.enabled, session.string("storyKey").isEmpty,
+              reality.options(pack.identity).contains(.time) else {
+            command("chat.send", params)
+            if !busy { sending = "" }
+            return
+        }
+        let target = service
+        busy = true
+        Task {
+            var input = params
+            input["reality"] = await reality.snapshot(role: pack.identity, session: session.string("id"),
+                                                     foreground: foreground, care: false)
+            busy = false
+            defer { if !busy { sending = "" } }
+            guard !Task.isCancelled, self.core === core, current?.id == pack.id,
+                  view.object("session").string("id") == session.string("id"), service.enabled,
+                  service.base == target.base, service.activeProviderID == target.activeProviderID,
+                  service.model == target.model else { return }
+            command("chat.send", input)
+        }
     }
 
     private func clearSentMessage(_ reply: PocketCore.Reply) {

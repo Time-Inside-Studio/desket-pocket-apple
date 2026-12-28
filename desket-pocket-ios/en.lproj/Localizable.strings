@@ -102,3 +102,14 @@
 "changelog_entry_group" = "Group chat and embedded core synchronization with fewer inconsistent multi-character states";
 "changelog_entry_brand" = "Brand marks and app icons now use a consistent visual treatment";
 "changelog_entry_floating" = "Floating companion drag posture handling that could cause unexpected pose changes";
+
+"reality_heading" = "Real-world context";
+"reality_summary" = "Saved immediately for this character on this device";
+"reality_tip" = "Daily chats share selected details with your model. The system estimates your city and Open-Meteo receives a rounded location for weather. Only the next calendar title and start within seven days are shared. Replies stay in chat history.";
+"reality_time" = "Enable local time, weekday and time zone";
+"reality_city" = "City (approximate location)";
+"reality_weather" = "Current weather";
+"reality_calendar" = "Next calendar event";
+"reality_important" = "Next important event within seven days";
+"reality_care" = "Use in proactive messages";
+"reality_denied" = "Allow access in system settings, then turn this on again";

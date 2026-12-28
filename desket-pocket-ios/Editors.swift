@@ -865,6 +865,7 @@ struct Profile: View {
                         Text("修改将直接写入该角色的本机存档，不影响当前陪伴中的伙伴")
                     }
                 }
+                if let pack = activePack { RealitySettings(role: pack.identity).id(pack.identity) }
             } else {
                 Section(activeView.string("name").isEmpty ? (activePack?.name ?? "角色档案") : activeView.string("name")) {
                     let summary = role.object("identity").string("summary")

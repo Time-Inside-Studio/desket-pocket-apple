@@ -19,6 +19,12 @@
 	<string>group.$(DESKET_BUNDLE_ID)</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>用于在日常陪伴中提供所在城市和当地天气</string>
+	<key>NSLocationDefaultAccuracyReduced</key>
+	<true/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>用于在日常陪伴中读取未来七天内下一项日程的标题和开始时间</string>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描电脑端的 Desket Bound Code 圆环码或配对二维码以建立安全连接。</string>
 	<key>NSBonjourServices</key>
