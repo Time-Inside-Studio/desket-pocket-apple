@@ -4,11 +4,11 @@ import UIKit
 
 enum AppVersionInfo {
     static var shortVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.3-dev"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.4-dev"
     }
 
     static var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "6"
     }
 
     static var desketCoreDisplay: String {
