@@ -156,6 +156,10 @@
 "筛选" = "Filter";
 "单人对话" = "Direct messages";
 "导入角色包" = "Import character package";
+"回复速度风格" = "Reply style";
+"速度优先" = "Prioritize speed";
+"体验优先" = "Natural pacing";
+"速度优先会立即处理消息，体验优先会留出思考时间，再间隔发送每条回复。两种风格都可以随时插话，角色会在下一轮参考未发出的台词" = "Speed starts processing immediately. Natural pacing allows time to think and pauses between messages. Jump in anytime. Characters can use unsent lines as context for their next reply.";
 "单聊回复速度" = "Direct reply speed";
 "群聊回复速度" = "Group reply speed";
 "快速" = "Fast";

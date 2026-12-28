@@ -271,34 +271,44 @@ struct AssistanceDialogs: ViewModifier {
 enum ReplySpeed {
     static let directKey = "chat.directSpeed"
     static let groupKey = "chat.groupSpeed"
-    static var direct: String { UserDefaults.standard.string(forKey: directKey) ?? "normal" }
-    static var group: String { UserDefaults.standard.string(forKey: groupKey) ?? "normal" }
+    static func normalized(_ value: String?) -> String { value == "fast" ? "fast" : "slow" }
+    static func migrate(_ key: String) -> String {
+        let value = normalized(UserDefaults.standard.string(forKey: key))
+        if UserDefaults.standard.string(forKey: key) != value { UserDefaults.standard.set(value, forKey: key) }
+        return value
+    }
+    static var direct: String { migrate(directKey) }
+    static var group: String { migrate(groupKey) }
 }
 
 struct AssistSettingsPage: View {
-    @AppStorage(ReplySpeed.directKey) private var directSpeed = "normal"
-    @AppStorage(ReplySpeed.groupKey) private var groupSpeed = "normal"
+    @AppStorage(ReplySpeed.directKey) private var directSpeed: String
+    @AppStorage(ReplySpeed.groupKey) private var groupSpeed: String
     @Environment(Pocket.self) private var app
     @State private var settings = AssistSettings.load()
     @State private var editingPromptKind: Assistance?
     @State private var globalPrompts = AssistSettings.loadGlobalPrompts()
     @State private var rolePrompts = AssistPromptSet()
 
+    init() {
+        _directSpeed = AppStorage(wrappedValue: ReplySpeed.migrate(ReplySpeed.directKey), ReplySpeed.directKey)
+        _groupSpeed = AppStorage(wrappedValue: ReplySpeed.migrate(ReplySpeed.groupKey), ReplySpeed.groupKey)
+    }
+
     @ViewBuilder private var speedOptions: some View {
-        Text("快速").tag("fast")
-        Text("标准").tag("normal")
-        Text("慢速").tag("slow")
+        Text("速度优先").tag("fast")
+        Text("体验优先").tag("slow")
     }
 
     private var characterID: String { app.current?.identity ?? "" }
 
     var body: some View {
         Form {
-            Section {
-                Picker("单聊回复速度", selection: $directSpeed) { speedOptions }
-                Picker("群聊回复速度", selection: $groupSpeed) { speedOptions }
+            Section("回复速度风格") {
+                Picker("单聊", selection: $directSpeed) { speedOptions }
+                Picker("群聊", selection: $groupSpeed) { speedOptions }
             } footer: {
-                Text("慢速会留出更多时间插话。被打断时，角色可在下一轮参考未发出的回复草稿，草稿不会写入聊天记录")
+                Text("速度优先会立即处理消息，体验优先会留出思考时间，再间隔发送每条回复。两种风格都可以随时插话，角色会在下一轮参考未发出的台词")
             }
             Section {
                 if !app.service.enabled {
