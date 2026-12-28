@@ -88,7 +88,7 @@
 "sampling_presence" = "降低已经出现过的词再次出现的概率，负值提高重复概率";
 "about_license_notice" = "符合协议条件的个人及组织可以使用、修改、分发和商业使用本项目，须保留版权声明、许可声明及第 2 条约定。第 2 条规定了针对 Anthropic 及相关主体的授权排除和权利保留";
 
-"changelog_current" = "0.1.3-dev";
+"changelog_current" = "0.1.4-dev";
 "changelog_intro" = "按仓库版本整理本端的新增、优化、移除与修复";
 "changelog_date_label" = "整理日期";
 "新增" = "新增";
@@ -102,6 +102,17 @@
 "changelog_entry_group" = "群聊与核心脚本同步，减少多角色对话状态不一致";
 "changelog_entry_brand" = "品牌图标与应用图标，统一应用内外的视觉表现";
 "changelog_entry_floating" = "悬浮伙伴拖动时的坐姿保持问题，避免姿态意外跳变";
+"changelog_entry_model_service" = "本机和局域网 HTTP 模型服务";
+"changelog_entry_adult" = "角色成人内容开关";
+"changelog_entry_reply_speed" = "回复速度风格设置，支持速度优先和体验优先";
+"changelog_entry_sessions" = "会话导入与导出，支持聊天长图、相册保存和角色备份";
+"changelog_entry_inbox" = "统一聊天收件箱操作";
+"changelog_entry_reality" = "当前环境设置和现实环境上下文";
+"changelog_entry_tokens" = "消息 token 用量展示";
+"changelog_entry_intro" = "首次启动品牌介绍与新手引导流程";
+"changelog_entry_localization" = "当前环境文案的本地化表现";
+"changelog_entry_widget_settings" = "主屏幕小组件设置";
+"changelog_entry_timed_companion" = "限时陪伴功能";
 
 "reality_heading" = "当前环境";
 "reality_summary" = "选择角色可以参考的时间、地点、天气和日程资料";

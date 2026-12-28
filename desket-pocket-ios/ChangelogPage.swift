@@ -7,13 +7,17 @@ private struct ChangelogItem: Identifiable {
 }
 
 private let changelogItems = [
-    ChangelogItem(id: "history", kind: "新增", text: "changelog_entry_history"),
-    ChangelogItem(id: "model", kind: "新增", text: "changelog_entry_model"),
-    ChangelogItem(id: "care", kind: "新增", text: "changelog_entry_care"),
-    ChangelogItem(id: "widget", kind: "新增", text: "changelog_entry_widget"),
-    ChangelogItem(id: "group", kind: "优化", text: "changelog_entry_group"),
-    ChangelogItem(id: "brand", kind: "优化", text: "changelog_entry_brand"),
-    ChangelogItem(id: "floating", kind: "修复", text: "changelog_entry_floating"),
+    ChangelogItem(id: "modelService", kind: "新增", text: "changelog_entry_model_service"),
+    ChangelogItem(id: "adult", kind: "新增", text: "changelog_entry_adult"),
+    ChangelogItem(id: "replySpeed", kind: "新增", text: "changelog_entry_reply_speed"),
+    ChangelogItem(id: "sessions", kind: "新增", text: "changelog_entry_sessions"),
+    ChangelogItem(id: "inbox", kind: "新增", text: "changelog_entry_inbox"),
+    ChangelogItem(id: "reality", kind: "新增", text: "changelog_entry_reality"),
+    ChangelogItem(id: "tokens", kind: "新增", text: "changelog_entry_tokens"),
+    ChangelogItem(id: "intro", kind: "优化", text: "changelog_entry_intro"),
+    ChangelogItem(id: "localization", kind: "优化", text: "changelog_entry_localization"),
+    ChangelogItem(id: "widgetSettings", kind: "优化", text: "changelog_entry_widget_settings"),
+    ChangelogItem(id: "timedCompanion", kind: "移除", text: "changelog_entry_timed_companion"),
 ]
 
 private extension ChangelogItem {
@@ -34,7 +38,7 @@ struct ChangelogPage: View {
                 Text("changelog_intro")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                LabeledContent("changelog_current", value: "v0.1.2-dev → v0.1.3-dev")
+                LabeledContent("changelog_current", value: "v0.1.3-dev → v0.1.4-dev")
                 LabeledContent("changelog_date_label", value: "2026-12-28")
             }
 

@@ -88,7 +88,7 @@
 "sampling_presence" = "Discourage tokens already present; negative values encourage repetition";
 "about_license_notice" = "MITNC-1.0 permits use, modification, distribution, and commercial use under its terms. Copies and substantial portions must retain the copyright notice, permission notice, and Section 2, which sets out the exclusion of Anthropic and related parties and the reservation of rights.";
 
-"changelog_current" = "0.1.3-dev";
+"changelog_current" = "0.1.4-dev";
 "changelog_intro" = "A version-based summary of additions, improvements, removals, and fixes for this app.";
 "changelog_date_label" = "Prepared";
 "新增" = "Added";
@@ -102,6 +102,17 @@
 "changelog_entry_group" = "Group chat and embedded core synchronization with fewer inconsistent multi-character states";
 "changelog_entry_brand" = "Brand marks and app icons now use a consistent visual treatment";
 "changelog_entry_floating" = "Floating companion drag posture handling that could cause unexpected pose changes";
+"changelog_entry_model_service" = "Local and LAN HTTP model services";
+"changelog_entry_adult" = "A character adult-content setting";
+"changelog_entry_reply_speed" = "Reply speed styles with speed-first and experience-first options";
+"changelog_entry_sessions" = "Session import and export with chat images, photo saving, and role backups";
+"changelog_entry_inbox" = "Unified chat inbox actions";
+"changelog_entry_reality" = "Current environment settings and reality context";
+"changelog_entry_tokens" = "Token usage display for messages";
+"changelog_entry_intro" = "First-launch brand introduction and onboarding flow";
+"changelog_entry_localization" = "Localized current-environment labels";
+"changelog_entry_widget_settings" = "Home Screen widget settings";
+"changelog_entry_timed_companion" = "Timed companionship";
 
 "reality_heading" = "Current environment";
 "reality_summary" = "Choose the time, place, weather, and schedule details this character may reference";
