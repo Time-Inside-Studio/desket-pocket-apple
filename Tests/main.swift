@@ -232,6 +232,68 @@ _ = try host.call("event.save", ["title": "纪念日", "when": "2027-01-01T10:00
 _ = try host.call("book.save", ["title": "相遇", "content": "海边", "keywords": ["海"], "always": false, "enabled": true])
 let chat = try host.call("chat.send", ["text": "你好"])
 precondition(chat.view.rows("messages").count == 2)
+// A legacy messageCount can exceed the surviving rows. Page only actual stored bodies.
+do {
+    let file = root.appendingPathComponent("legacy.json")
+    var legacy = chat.save!
+    let active = legacy.string("activeSessionId")
+    var sessions = legacy.rows("sessions")
+    let index = sessions.firstIndex { $0.object("info").string("id") == active }!
+    let rows: [JSON] = (0..<500).map { i in
+        ["id": "m-\(i)", "time": i, "role": i % 2 == 0 ? "user" : "assistant", "text": "测试🙂\(i)", "channel": "pocket"]
+    }
+    sessions[index]["messages"] = rows
+    var info = sessions[index].object("info")
+    info["messageCount"] = 800
+    sessions[index]["info"] = info
+    legacy["sessions"] = sessions
+    let bytes = try JSONSerialization.data(withJSONObject: legacy)
+    try bytes.write(to: file)
+    let first = try PocketCore(resources: scripts)
+    let migrated = try first.start(params, file: file, owner: role.identity)
+    precondition(migrated.view.number("historyTotal") == 500)
+    let sent = try first.call("chat.send", ["text": "稍后见"])
+    precondition(sent.view.number("historyTotal") == 502)
+    precondition(sent.save!.rows("sessions")[index].rows("additions").count == 2)
+    let flush = try first.call("runtime.save")
+    precondition(flush.save!.rows("sessions")[index].rows("additions").isEmpty)
+    let second = try PocketCore(resources: scripts)
+    let opened = try second.start(params, file: file, owner: role.identity)
+    precondition(opened.view.number("historyTotal") == 502 && opened.view.rows("memories").count == 1)
+    let page = try second.call("session.history", ["offset": 480]).view.rows("historyPage")
+    precondition(page.count == 22 && page.first?.string("text") == "测试🙂0" && page.last?.string("id") == "m-21")
+    var conflicting = rows[0]
+    conflicting["text"] = "冲突"
+    let sync: JSON = ["scope": ["kind": "messages", "sessionId": active], "value": ["rows": [conflicting]]]
+    precondition((try? second.call("sync.apply", sync)) == nil)
+    let files = ChatFiles(file: file, owner: role.identity, session: active, name: "测试", user: "我")
+    let txt = try files.prepare(.txt)[0]
+    let png = try files.prepare(.png)
+    let archive = try files.prepare(.json)[0]
+    defer { for url in [txt, png[0], archive] { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
+    let text = try String(contentsOf: txt, encoding: .utf8)
+    precondition(text.contains("测试🙂0") && text.contains("稍后见") && !text.contains("喜欢海风"))
+    let signature = try Data(contentsOf: png[0]).prefix(8)
+    precondition(png.count > 1 && signature == Data([137,80,78,71,13,10,26,10]))
+    let (document, count) = try files.preview(archive)
+    precondition(count == 1 && !document.contains("m-21"))
+    let duplicate = try second.call("session.import", ["file": document])
+    precondition(duplicate.view.object("session").string("id") == active)
+    let imported = duplicate.view.rows("sessions").first { $0.string("memoryPolicy") == "isolated" }!
+    let copy = try second.call("session.select", ["id": imported.string("id")])
+    precondition(copy.view.number("historyTotal") == 502)
+    let earlier = try second.call("session.history", ["offset": 480])
+    precondition(earlier.view.rows("historyPage").first?.string("text") == "测试🙂0")
+    _ = try second.call("session.select", ["id": active])
+    _ = try second.call("session.delete", ["id": imported.string("id")])
+    let removed = try second.call("session.delete", ["id": active])
+    precondition(removed.view.number("historyTotal") == 0)
+    precondition((try? first.call("runtime.save")) == nil)
+    let check = try TranscriptStore(file: file, owner: role.identity).load()!
+    let untouched = try Data(contentsOf: file)
+    precondition(check.rows("sessions").count == 1 && untouched == bytes)
+    print("PASS · SQLite migration, incremental saves, full history, stale writer and delete")
+}
 params["saved"] = chat.save
 params["instanceId"] = "reopened"
 let reopened = try PocketCore(resources: scripts)

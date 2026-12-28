@@ -195,8 +195,7 @@ import SwiftUI
                     speaker["profile"] = documents["profile"]
                     speaker["persona"] = documents["persona"]
                     speaker["collection"] = try app.collection(for: pack)
-                    if FileManager.default.fileExists(atPath: app.profile(pack).path) {
-                        let saved = try Data(contentsOf: app.profile(pack)).object()
+                    if let saved = try TranscriptStore(file: app.profile(pack), owner: pack.identity).load(preview: true) {
                         speaker["book"] = saved["book"]
                         speaker["preferences"] = saved.object("state")["character"]
                     }
@@ -297,15 +296,12 @@ import SwiftUI
             }
         } else {
             let host = try PocketCore(resources: Bundle.main.bundleURL)
-            var start: JSON = [
+            let start: JSON = [
                 "instanceId": UUID().uuidString, "assetRevision": pack.id, "pack": try pack.documents(),
                 "textOnly": true,
             ]
-            if FileManager.default.fileExists(atPath: app.profile(pack).path) {
-                start["saved"] = try Data(contentsOf: app.profile(pack)).object()
-            }
-            _ = try host.call("runtime.start", start)
-            try app.save(host.call("group.remember", params), for: pack)
+            _ = try host.start(start, file: app.profile(pack), owner: pack.identity)
+            _ = try host.call("group.remember", params)
         }
         confirmed.append(pack.identity)
         item["candidate"] = text

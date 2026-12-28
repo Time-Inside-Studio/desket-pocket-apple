@@ -286,6 +286,10 @@ enum Page: String, Hashable, CaseIterable {
         let active: ResourcePack?
     }
 
+    private struct ImportedChats: @unchecked Sendable {
+        let reply: PocketCore.Reply
+    }
+
     private struct PreparedStart: @unchecked Sendable {
         let core: PocketCore
         let reply: PocketCore.Reply
@@ -382,17 +386,14 @@ enum Page: String, Hashable, CaseIterable {
             let tempCore = try PocketCore(resources: resources)
             var documents = try pack.documents()
             documents["collection"] = try collection(for: pack)
-            var params: JSON = [
+            let params: JSON = [
                 "instanceId": "inspect-" + UUID().uuidString,
                 "assetRevision": pack.id,
                 "pack": documents,
                 "modelSettings": service.settings,
                 "textOnly": true,
             ]
-            if FileManager.default.fileExists(atPath: profile(pack).path) {
-                params["saved"] = try Data(contentsOf: profile(pack)).object()
-            }
-            let reply = try tempCore.call("runtime.start", params)
+            let reply = try tempCore.start(params, file: profile(pack), owner: pack.identity)
             inspectedPack = pack
             inspectedView = reply.view
             open(target)
@@ -409,19 +410,15 @@ enum Page: String, Hashable, CaseIterable {
             let tempCore = try PocketCore(resources: resources)
             var documents = try pack.documents()
             documents["collection"] = try collection(for: pack)
-            var params: JSON = [
+            let params: JSON = [
                 "instanceId": "pref-" + UUID().uuidString,
                 "assetRevision": pack.id,
                 "pack": documents,
                 "modelSettings": service.settings,
                 "textOnly": true,
             ]
-            if FileManager.default.fileExists(atPath: profile(pack).path) {
-                params["saved"] = try Data(contentsOf: profile(pack)).object()
-            }
-            _ = try tempCore.call("runtime.start", params)
+            _ = try tempCore.start(params, file: profile(pack), owner: pack.identity)
             let reply = try tempCore.call("character.preferences", values)
-            try save(reply, for: pack)
             inspectedView = reply.view
             if receiver.active { receiver.changed() }
             sync.scheduleMutationSync(immediate: true, app: self)
@@ -623,12 +620,6 @@ enum Page: String, Hashable, CaseIterable {
         root.appendingPathComponent("pocket-profile-" + pack.identity + ".json")
     }
 
-    func save(_ reply: PocketCore.Reply, for pack: ResourcePack) throws {
-        if let data = reply.save {
-            try JSONSerialization.data(withJSONObject: data).write(to: profile(pack), options: .atomic)
-        }
-    }
-
     private func switchDraft(from old: JSON, to next: JSON) {
         let a = old.object("character").string("id") + "/" + old.object("session").string("id")
         let b = next.object("character").string("id") + "/" + next.object("session").string("id")
@@ -671,21 +662,15 @@ enum Page: String, Hashable, CaseIterable {
                 } else {
                     documents["collection"] = nil
                 }
-                var params: JSON = [
+                let params: JSON = [
                     "instanceId": instanceID, "assetRevision": pack.id, "pack": documents,
                     "modelSettings": modelSettings, "textOnly": textOnly,
                 ]
-                if FileManager.default.fileExists(atPath: profileURL.path) {
-                    params["saved"] = try Data(contentsOf: profileURL).object()
-                }
-                let reply = try candidate.call("runtime.start", params)
+                let reply = try candidate.start(params, file: profileURL, owner: pack.identity)
                 var next = Player()
                 let images = Textures(pack, documents)
                 try next.apply(reply.events) { images.image($0) != nil }
                 guard textOnly || !next.frame.isEmpty else { throw PocketError("角色没有首帧") }
-                if let data = reply.save {
-                    try JSONSerialization.data(withJSONObject: data).write(to: profileURL, options: .atomic)
-                }
                 return PreparedStart(core: candidate, reply: reply, textures: images, player: next)
             }.value
 
@@ -766,14 +751,13 @@ enum Page: String, Hashable, CaseIterable {
     }
 
     private func publish(_ reply: PocketCore.Reply) throws {
-        guard let current, let textures else { return }
+        guard current != nil, let textures else { return }
         let previousStoryKey = view.object("session").string("storyKey")
         var next = player
         do { try next.apply(reply.events) { textures.image($0) != nil } } catch {
             guard let core else { throw error }
             try next.apply(core.call("presentation.resync").events) { textures.image($0) != nil }
         }
-        try save(reply, for: current)
         let spoke = reply.view.string("replyId") != view.string("replyId")
         switchDraft(from: view, to: reply.view)
         player = next
@@ -808,6 +792,24 @@ enum Page: String, Hashable, CaseIterable {
     @ObservationIgnored private var chatLiveTimer: Task<Void, Never>?
     @ObservationIgnored private var chatLivePack: ResourcePack?
     @ObservationIgnored private var chatLivePosted = false
+
+    // Keep the instance busy until the entire file has been validated and committed.
+    func importChats(_ file: String, owner: String) async -> Bool {
+        guard !busy, let core, current?.identity == owner else { return false }
+        busy = true
+        defer { busy = false; syncActivity() }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                ImportedChats(reply: try core.call("session.import", ["file": file]))
+            }.value
+            guard self.core === core else { return false }
+            try publish(result.reply)
+            return true
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
+    }
 
     @discardableResult func command(_ name: String, _ params: JSON = [:]) -> Bool {
         guard !busy, let core else { return false }
@@ -1062,7 +1064,6 @@ enum Page: String, Hashable, CaseIterable {
         guard !busy, let core else { return nil }
         do {
             let reply = try core.call(method, params)
-            if let current { try save(reply, for: current) }
             if reply.view["messages"] != nil {
                 try publish(reply)
             }
@@ -1128,7 +1129,7 @@ enum Page: String, Hashable, CaseIterable {
         let response = try await service.requestAssist(
             prepared.object("body"), expectedBase: expectedBase, character: charID, kind: kind.rawValue)
         try Task.checkCancellation()
-        guard foreground, self.core === core else { throw PocketError("会话已切换") }
+        guard foreground, !busy, self.core === core else { throw PocketError("会话已切换") }
         params["revision"] = prepared.string("revision")
         params["response"] = response
         let answer = try core.call("assist.finish", params)

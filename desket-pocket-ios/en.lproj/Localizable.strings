@@ -162,3 +162,14 @@
 "标准" = "Standard";
 "慢速" = "Slow";
 "慢速会留出更多时间插话。被打断时，角色可在下一轮参考未发出的回复草稿，草稿不会写入聊天记录" = "Slow gives you more time to jump in. Characters can use unsent drafts for the next reply. Drafts stay out of chat history.";
+"导出当前会话" = "Export current chat";
+"PNG 会自动分页，请在文件准备好后选择分享或存储。JSON 包含当前角色全部单聊文字（最多 8 MiB），文件均为明文，请妥善保管" = "PNG files are paginated. Choose where to share or save the files once ready. JSON includes all direct chats for this character (up to 8 MiB). Keep these unencrypted files private.";
+"我" = "Me";
+"正在处理…" = "Working…";
+"已导出" = "Exported";
+"操作失败，请检查是否有可导出的文字、文件大小、角色和存储权限后重试" = "Check for available messages, file size, character and storage permissions, then try again.";
+"导出 JSON" = "Export JSON";
+"导入 JSON" = "Import JSON";
+"将新建 %@ 个独立会话，保留已有记录。重复导入会创建副本，请仅导入可信文件" = "Create %@ isolated chats and keep existing chats? Importing again creates copies. Only import trusted files.";
+"分享或存储文件" = "Share or save files";
+"已导入为独立会话" = "Imported as isolated chats";

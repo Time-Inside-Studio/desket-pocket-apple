@@ -1037,6 +1037,12 @@ struct Records: View {
     var body: some View {
         let items = entries
         List {
+            if page == .sessions, let pack = app.current {
+                let id = app.view.object("session").string("id")
+                ChatFileSection(source: ChatFiles(file: app.profile(pack), owner: pack.identity, session: id,
+                                                  name: pack.name, user: String(localized: "我")))
+                    .id(pack.id + "/" + id)
+            }
             if page == .book {
                 Section("触发设置") {
                     HStack {

@@ -249,7 +249,7 @@ struct ChatList: View {
             previews = await Task.detached {
                 var result: [String: ChatPreview] = [:]
                 for (id, file) in files {
-                    guard let saved = try? Data(contentsOf: file).object() else { continue }
+                    guard let saved = try? TranscriptStore(file: file, owner: id).load(preview: true) else { continue }
                     let session = saved.rows("sessions").first {
                         $0.object("info").string("id") == saved.string("activeSessionId")
                     }

@@ -42,6 +42,7 @@ nonisolated final class PocketCore: @unchecked Sendable {
     private let invoke: JSValue
     private var serial = 0
     private var pending = false
+    private var transcript: TranscriptStore?
 
     static func verifiedScript(_ resources: URL) throws -> String {
         let vendor = try Data(contentsOf: resources.appendingPathComponent("vendor.json")).object()
@@ -97,11 +98,27 @@ nonisolated final class PocketCore: @unchecked Sendable {
     }
 
     private var wall: Int { Int(Date().timeIntervalSince1970 * 1000) }
+    func start(_ params: JSON, file: URL, owner: String) throws -> Reply {
+        let store = TranscriptStore(file: file, owner: owner)
+        var input = params
+        input["saved"] = try store.load()
+        input["storage"] = "sqlite-v1"
+        input["revision"] = store.revision
+        transcript = store
+        return try call("runtime.start", input)
+    }
+
     func call(_ method: String, _ params: JSON = [:]) throws -> Reply {
         guard !pending else { throw PocketError("上一条消息仍在生成") }
         serial += 1
-        let clock = ["wall": wall, "mono": Int(ProcessInfo.processInfo.systemUptime * 1000)]
-        let packet: JSON = ["id": serial, "method": method, "params": params]
+        try transcript?.retry()
+        try transcript?.validateSync(method, params)
+        var input = params
+        if method == "session.history", let transcript, let offset = params["offset"] as? Int, offset > 0 {
+            input = try transcript.history(offset)
+        }
+        let clock = ["wall": wall, "mono": Int(ProcessInfo.processInfo.systemUptime * 1000), "revision": transcript?.revision ?? 0]
+        let packet: JSON = ["id": serial, "method": method, "params": input]
         return try decode(step("receive", [packet, clock]))
     }
 
@@ -124,6 +141,10 @@ nonisolated final class PocketCore: @unchecked Sendable {
         guard responses.count == 1, let response = responses.first else { throw PocketError("Core 回执不匹配") }
         if let error = response["error"] as? String { throw PocketError(error) }
         let events = packets.filter { $0.string("method") == "presentation.event" }.map { $0.object("params") }
-        return Reply(view: response.object("result"), events: events, save: result["save"] as? JSON)
+        var view = response.object("result")
+        let save = result["save"] as? JSON
+        if let save { try transcript?.save(save) }
+        transcript?.decorate(&view)
+        return Reply(view: view, events: events, save: save)
     }
 }

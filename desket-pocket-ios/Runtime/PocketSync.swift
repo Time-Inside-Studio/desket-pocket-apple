@@ -43,7 +43,7 @@ nonisolated enum SyncScopeKind: String, CaseIterable, Identifiable, Sendable {
         case .summaries: "已同步会话的摘要内容"
         case .care: "当前角色的饱腹、精力与洁净度"
         case .wardrobe: "当前角色的衣服、配件、姿态与表情"
-        case .messages: "同版本单人文字会话（手机保留最近 500 条）"
+        case .messages: "同版本单人文字会话（同步最近 500 条，本机保留历史）"
         case .groups: "已结束的 2–4 人共同文字聊天"
         case .model: "聊天与记忆使用的服务和模型"
         case .characters: "双向补齐双方缺失的 v4 角色包"
