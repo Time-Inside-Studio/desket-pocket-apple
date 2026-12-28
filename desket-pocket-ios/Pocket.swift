@@ -70,6 +70,7 @@ enum Page: String, Hashable, CaseIterable {
     var showingWardrobe = false
     var showingConversation = false
     var homePortraitVisible = true
+    var brandIntroReplayToken = 0
     var importing = false
     var preview: PackageLibrary.Preview?
     var publisherPreview: PublisherKey?

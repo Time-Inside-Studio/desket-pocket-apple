@@ -114,6 +114,10 @@ struct SettingsPage: View {
                     }
                 }
             }
+
+            #if DEBUG
+                SettingsDevToolsSection()
+            #endif
         }
         .scrollContentBackground(.hidden)
         .onDisappear { guide.cancel(.settings) }
@@ -131,6 +135,51 @@ struct SettingsPage: View {
         }
     }
 }
+
+#if DEBUG
+    private struct SettingsDevToolsSection: View {
+        @Environment(Pocket.self) private var app
+        @Environment(GuideController.self) private var guide
+        @AppStorage("brandIntroSeen") private var brandIntroSeen = false
+
+        var body: some View {
+            Section("DevTools") {
+                Button {
+                    app.open(.home)
+                    app.brandIntroReplayToken += 1
+                } label: {
+                    Label("播放 Brand Intro", systemImage: "play.circle")
+                }
+
+                Toggle(
+                    "下次启动播放 Brand Intro",
+                    isOn: Binding(
+                        get: { !brandIntroSeen },
+                        set: { playOnLaunch in
+                            brandIntroSeen = !playOnLaunch
+                        }
+                    )
+                )
+
+                ForEach(GuideTask.allCases) { task in
+                    Toggle(
+                        isOn: Binding(
+                            get: { guide.isEligible(task) },
+                            set: { guide.setTaskVisible(task, visible: $0) }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(task.label)
+                            Text(guide.isEligible(task) ? "进入对应页面时显示" : "已隐藏")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
 
 private struct ThemeAccentSettingsPage: View {
     var body: some View {

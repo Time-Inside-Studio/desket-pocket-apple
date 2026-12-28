@@ -3,11 +3,22 @@ import SwiftUI
 import UIKit
 #endif
 
-enum GuideTask: String, CaseIterable {
+enum GuideTask: String, CaseIterable, Identifiable {
     case home
     case companion
     case story
     case settings
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .home: "首页引导"
+        case .companion: "陪伴页引导"
+        case .story: "互动与剧情引导"
+        case .settings: "设置页引导"
+        }
+    }
 }
 
 struct GuideStep: Equatable {
@@ -99,6 +110,22 @@ final class GuideController {
         defaults.set(false, forKey: Self.skippedKey)
         defaults.set([String](), forKey: Self.dismissedKey)
         reset()
+    }
+
+    func setTaskVisible(_ task: GuideTask, visible: Bool) {
+        let defaults = UserDefaults.standard
+        if visible {
+            var next = skipped ? Set(GuideTask.allCases.map(\.rawValue)) : dismissed
+            next.remove(task.rawValue)
+            skipped = false
+            dismissed = next
+            defaults.set(false, forKey: Self.skippedKey)
+            defaults.set(Array(next), forKey: Self.dismissedKey)
+        } else {
+            dismissed.insert(task.rawValue)
+            defaults.set(Array(dismissed), forKey: Self.dismissedKey)
+            cancel(task)
+        }
     }
 }
 

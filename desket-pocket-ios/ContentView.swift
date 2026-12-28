@@ -10,6 +10,7 @@ struct ContentView: View {
     @AppStorage("miniHidden") private var hidden = false
     @AppStorage("floatingMini") private var floating = false
     @AppStorage("brandIntroSeen") private var brandIntroSeen = false
+    @State private var showingBrandIntro = !UserDefaults.standard.bool(forKey: "brandIntroSeen")
     @State private var loaded = false
     @State private var homeBrandIconRect: CGRect = .zero
     @State private var hideHomeBrandIcon = false
@@ -108,20 +109,24 @@ struct ContentView: View {
             Text(app.failure ?? "")
         }
         .overlay {
-            if !brandIntroSeen {
+            if showingBrandIntro {
                 BrandIntroOverlay(
                     targetIconRect: homeBrandIconRect,
                     onFlyingChanged: { hideHomeBrandIcon = $0 }
                 ) {
                     hideHomeBrandIcon = false
+                    showingBrandIntro = false
                     brandIntroSeen = true
                 }
             }
         }
+        .onChange(of: app.brandIntroReplayToken) { _, _ in
+            showingBrandIntro = true
+        }
         .alert(
             "beta_notice_title",
             isPresented: Binding(
-                get: { betaNoticePending && brandIntroSeen },
+                get: { betaNoticePending && !showingBrandIntro },
                 set: { if !$0 { betaNoticePending = false } }
             )
         ) {
@@ -134,7 +139,7 @@ struct ContentView: View {
         .tint(activeThemeAccent)
         .environment(\.themeAccent, activeThemeAccent)
         .environment(\.themeAccentForeground, activeThemeAccentForeground)
-        .guideSpotlightOverlay(controller: guide, suppressed: !brandIntroSeen || betaNoticePending)
+        .guideSpotlightOverlay(controller: guide, suppressed: showingBrandIntro || betaNoticePending)
         .task {
             if !loaded {
                 loaded = true
