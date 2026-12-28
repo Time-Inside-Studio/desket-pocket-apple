@@ -692,13 +692,14 @@ private struct TranscriptDebugItem: Identifiable {
     let rawJSON: String
 }
 
-private struct TranscriptDebugMetrics {
+private struct TranscriptDebugMetrics: View {
     let durationMs: Double?
     let inputTokens: Int?
     let outputTokens: Int?
+    let totalTokens: Int?
 
     var hasAny: Bool {
-        durationMs != nil || inputTokens != nil || outputTokens != nil
+        durationMs != nil || inputTokens != nil || outputTokens != nil || totalTokens != nil
     }
 
     static func parse(from row: JSON) -> TranscriptDebugMetrics {
@@ -716,8 +717,8 @@ private struct TranscriptDebugMetrics {
 
         func pickInt(_ values: [Any?]) -> Int? {
             for v in values {
-                if let n = v as? NSNumber { return n.intValue }
-                if let s = v as? String, let i = Int(s) { return i }
+                if let n = v as? NSNumber, n.intValue >= 0 { return n.intValue }
+                if let s = v as? String, let i = Int(s), i >= 0 { return i }
             }
             return nil
         }
@@ -728,13 +729,17 @@ private struct TranscriptDebugMetrics {
         ])
         let inTok = pickInt([
             row["inputTokens"], row["promptTokens"],
-            usage["promptTokens"], usage["inputTokens"], usage["prompt_tokens"],
+            usage["promptTokens"], usage["inputTokens"], usage["prompt_tokens"], usage["input_tokens"],
         ])
         let outTok = pickInt([
             row["outputTokens"], row["completionTokens"],
-            usage["completionTokens"], usage["outputTokens"], usage["completion_tokens"],
+            usage["completionTokens"], usage["outputTokens"], usage["completion_tokens"], usage["output_tokens"],
         ])
-        return TranscriptDebugMetrics(durationMs: duration, inputTokens: inTok, outputTokens: outTok)
+        var total = pickInt([row["totalTokens"], usage["totalTokens"], usage["total_tokens"]])
+        if total == nil, let inTok, let outTok, inTok <= Int.max - outTok {
+            total = inTok + outTok
+        }
+        return TranscriptDebugMetrics(durationMs: duration, inputTokens: inTok, outputTokens: outTok, totalTokens: total)
     }
 
     var durationLabel: String? {
@@ -743,6 +748,42 @@ private struct TranscriptDebugMetrics {
             return String(format: "%.1fs", durationMs / 1000.0)
         }
         return "\(Int(durationMs))ms"
+    }
+
+    private func tokenLabel(_ count: Int) -> String {
+        let number = IntegerFormatStyle<Int>(locale: Locale(identifier: "en_US"))
+        if count < 10_000 { return count.formatted(number) }
+        return count.formatted(number.notation(.compactName).precision(.fractionLength(0...1))
+            .rounded(rule: .toNearestOrAwayFromZero)).lowercased()
+    }
+
+    @ViewBuilder private var labels: some View {
+        if let durationLabel {
+            HStack(spacing: 2) {
+                Image(systemName: "clock")
+                Text(durationLabel)
+            }
+        }
+        if let inputTokens { tokenMetric(inputTokens, icon: "arrow.up") }
+        if let outputTokens { tokenMetric(outputTokens, icon: "arrow.down") }
+        if let totalTokens { tokenMetric(totalTokens, icon: "sum") }
+    }
+
+    private func tokenMetric(_ count: Int, icon: String) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: icon)
+            Text(verbatim: tokenLabel(count))
+        }
+        .accessibilityValue(Text(verbatim: count.formatted()))
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { labels }
+            VStack(alignment: .leading, spacing: 2) { labels }
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary.opacity(0.75))
     }
 }
 
@@ -860,30 +901,9 @@ private struct TranscriptView: View {
                                     }
 
                                 if showChatDebugInfo && metrics.hasAny {
-                                    HStack(spacing: 8) {
-                                        if let durationLabel = metrics.durationLabel {
-                                            HStack(spacing: 2) {
-                                                Image(systemName: "clock")
-                                                Text(durationLabel)
-                                            }
-                                        }
-                                        if let inputTokens = metrics.inputTokens {
-                                            HStack(spacing: 2) {
-                                                Image(systemName: "arrow.up")
-                                                Text("\(inputTokens)")
-                                            }
-                                        }
-                                        if let outputTokens = metrics.outputTokens {
-                                            HStack(spacing: 2) {
-                                                Image(systemName: "arrow.down")
-                                                Text("\(outputTokens)")
-                                            }
-                                        }
-                                    }
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary.opacity(0.75))
-                                    .padding(.horizontal, 6)
-                                    .padding(isUser ? .leading : .trailing, 44)
+                                    metrics
+                                        .padding(.horizontal, 6)
+                                        .padding(isUser ? .leading : .trailing, 44)
                                 }
                             }
                         }
