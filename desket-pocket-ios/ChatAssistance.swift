@@ -282,31 +282,29 @@ enum ReplySpeed {
 }
 
 struct AssistSettingsPage: View {
-    @AppStorage(ReplySpeed.directKey) private var directSpeed: String
-    @AppStorage(ReplySpeed.groupKey) private var groupSpeed: String
+    @AppStorage(ReplySpeed.directKey) private var directSpeed = ReplySpeed.migrate(ReplySpeed.directKey)
+    @AppStorage(ReplySpeed.groupKey) private var groupSpeed = ReplySpeed.migrate(ReplySpeed.groupKey)
     @Environment(Pocket.self) private var app
     @State private var settings = AssistSettings.load()
     @State private var editingPromptKind: Assistance?
     @State private var globalPrompts = AssistSettings.loadGlobalPrompts()
     @State private var rolePrompts = AssistPromptSet()
 
-    init() {
-        _directSpeed = AppStorage(wrappedValue: ReplySpeed.migrate(ReplySpeed.directKey), ReplySpeed.directKey)
-        _groupSpeed = AppStorage(wrappedValue: ReplySpeed.migrate(ReplySpeed.groupKey), ReplySpeed.groupKey)
-    }
-
-    @ViewBuilder private var speedOptions: some View {
-        Text("速度优先").tag("fast")
-        Text("体验优先").tag("slow")
-    }
-
     private var characterID: String { app.current?.identity ?? "" }
 
     var body: some View {
         Form {
-            Section("回复速度风格") {
-                Picker("单聊", selection: $directSpeed) { speedOptions }
-                Picker("群聊", selection: $groupSpeed) { speedOptions }
+            Section {
+                Picker("单聊", selection: $directSpeed) {
+                    Text("速度优先").tag("fast")
+                    Text("体验优先").tag("slow")
+                }
+                Picker("群聊", selection: $groupSpeed) {
+                    Text("速度优先").tag("fast")
+                    Text("体验优先").tag("slow")
+                }
+            } header: {
+                Text("回复速度风格")
             } footer: {
                 Text("速度优先会立即处理消息，体验优先会留出思考时间，再间隔发送每条回复。两种风格都可以随时插话，角色会在下一轮参考未发出的台词")
             }
