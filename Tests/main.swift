@@ -213,6 +213,20 @@ print("PASS · signed, unsigned, pending, key import, approval, tamper, revocati
 var pack = try role.documents()
 pack["collection"] = try group.collection(enabled: true, spoilers: false)
 let scripts = URL(fileURLWithPath: "desket-pocket-ios/Runtime")
+do {
+    let file = root.appendingPathComponent("privacy.json")
+    let inspection = try PocketCore(resources: scripts)
+    let options: JSON = ["instanceId": "inspect", "assetRevision": role.id, "pack": pack, "textOnly": true]
+    let initial = try inspection.start(options, file: file, owner: role.identity)
+    precondition(!initial.view.flag("adultMode"))
+    let enabled = try inspection.call("character.privacy", ["characterId": role.identity, "enabled": true])
+    precondition(enabled.view.flag("adultMode") && enabled.events.isEmpty)
+    let active = try PocketCore(resources: scripts)
+    let restored = try active.start(["instanceId": "active", "assetRevision": role.id, "pack": pack], file: file, owner: role.identity)
+    precondition(restored.view.flag("adultMode"))
+    let disabled = try active.call("character.privacy", ["characterId": role.identity, "enabled": false])
+    precondition(!disabled.view.flag("adultMode"))
+}
 let host = try PocketCore(resources: scripts)
 var params: JSON = ["instanceId": "ios-test", "assetRevision": role.id, "pack": pack]
 let start = try host.call("runtime.start", params)
@@ -1087,6 +1101,25 @@ do {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     var first = ModelService()
+    for host in ["localhost", "127.0.0.8", "[::1]", "10.0.2.2", "172.16.0.1", "172.31.255.254", "192.168.1.1", "[fd00::1]", "[::ffff:10.0.0.1]"] {
+        var local = ModelService()
+        local.base = host + ":8080/v1/"
+        let (draft, _) = try local.requestDraft(providerID: "", key: "", clear: false)
+        let request = try draft.modelListRequest(key: nil)
+        precondition(request.url?.scheme == "http" && request.url?.path == "/v1/models")
+        let saved = try local.saving(key: "", clear: false, providerID: "", defaults: defaults)
+        let received = try ModelService().importingPortable(saved.syncPayload, defaults: defaults)
+        precondition(received.base == "http://" + host + ":8080/v1")
+    }
+    for invalid in ["172.15.0.1", "172.32.0.1", "10.0.0.1.example.com", "[2001:db8::1]", "[::ffff:192.0.2.1]",
+                    "http://example.com", "ftp://localhost", "http://localhost?query", "http://localhost#fragment", "http://user@localhost"] {
+        var service = ModelService()
+        service.base = invalid
+        precondition((try? service.requestDraft(providerID: "", key: "", clear: false)) == nil)
+    }
+    let plain = try ModelService.origin(of: "http://localhost:443")
+    let secure = try ModelService.origin(of: "https://localhost")
+    precondition(plain != secure)
     first.base = "https://a.example/v1"
     first.model = "first"
     first.enabled = true

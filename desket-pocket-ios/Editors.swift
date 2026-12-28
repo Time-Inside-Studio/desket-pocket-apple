@@ -461,7 +461,7 @@ struct ModelPage: View {
                         #endif
                     InfoTip(
                         title: "服务地址",
-                        detail: "填写服务商提供的 https:// 接口网址，通常包含 /v1 路径（例如 https://api.example.com/v1）"
+                        detail: "公网服务使用 HTTPS，例如 https://api.example.com/v1。本机和局域网 IP 地址可使用 HTTP，省略协议时自动补全 http://"
                     )
                 }
                 HStack {
@@ -881,6 +881,7 @@ struct Profile: View {
     @Environment(\.dismiss) private var dismiss
     let edit: Bool
     @State private var values: [String: String] = [:]
+    @State private var confirmAdultContent = false
     @State private var docQuery = ""
     @State private var readingDoc: ArchiveDocument?
     @State private var docContent = ""
@@ -914,7 +915,34 @@ struct Profile: View {
                         Text("修改将直接写入该角色的本机存档，不影响当前陪伴中的伙伴")
                     }
                 }
-                if let pack = activePack { RealitySettings(role: pack.identity).id(pack.identity) }
+                if let pack = activePack {
+                    RealitySettings(role: pack.identity).id(pack.identity)
+                    let available = activeView.flag("hasAdultContent") || activeView.flag("adultMode")
+                    Section {
+                        Toggle("成人内容", isOn: Binding(
+                            get: { activeView.flag("adultMode") },
+                            set: { enabled in
+                                if enabled { confirmAdultContent = true }
+                                else { setAdultContent(false, for: pack) }
+                            }
+                        ))
+                        .disabled(!available)
+                        .alert("开启成人内容？", isPresented: $confirmAdultContent) {
+                            Button("取消", role: .cancel) {}
+                            Button("我已满 18 岁，开启") { setAdultContent(true, for: pack) }
+                        } message: {
+                            Text("开启后，衣柜和对话可使用「\(pack.name)」的成人搭配。使用在线模型时，可选搭配名称会发送给模型服务")
+                        }
+                    } header: {
+                        Text("素材显示")
+                    } footer: {
+                        if available {
+                            Text("切换后立即保存，仅对本机的「\(pack.name)」生效")
+                        } else {
+                            Text("此选项适用于包含成人素材的角色包")
+                        }
+                    }
+                }
             } else {
                 Section(activeView.string("name").isEmpty ? (activePack?.name ?? "角色档案") : activeView.string("name")) {
                     let summary = role.object("identity").string("summary")
@@ -964,6 +992,7 @@ struct Profile: View {
         }
         .scrollContentBackground(.hidden)
         .task(id: activePack?.id) {
+            confirmAdultContent = false
             values = role["preferences"] as? [String: String] ?? [:]
         }
         .disabled(app.busy)
@@ -971,10 +1000,7 @@ struct Profile: View {
             if edit {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        let ok = app.inspectedPack != nil
-                            ? app.saveInspectedPreferences(values)
-                            : app.command("character.preferences", values)
-                        if ok { dismiss() }
+                        if app.updateCharacterSettings("character.preferences", values) { dismiss() }
                     }
                     .disabled(app.busy)
                 }
@@ -1002,6 +1028,11 @@ struct Profile: View {
             }
             .presentationDetents([.medium, .large])
         }
+    }
+
+    private func setAdultContent(_ enabled: Bool, for pack: ResourcePack) {
+        guard pack.id == activePack?.id else { return }
+        app.updateCharacterSettings("character.privacy", ["characterId": pack.identity, "enabled": enabled])
     }
 
     private func openDocument(_ doc: ArchiveDocument) {

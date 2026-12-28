@@ -148,23 +148,45 @@ nonisolated struct ModelService: Codable, Sendable {
         ]
     }
 
-    static func origin(of raw: String) throws -> (host: String, port: Int, url: URL) {
-        guard raw.count <= 500, let url = URL(string: raw), url.scheme == "https",
-            let host = url.host, !host.isEmpty,
-            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
-        else { throw PocketError("请填写 HTTPS 服务地址") }
-        return (host.lowercased(), url.port ?? 443, url)
+    private static func normalizedBase(_ input: String) -> String {
+        var address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        while address.hasSuffix("/") { address.removeLast() }
+        return address.isEmpty || address.contains("://") ? address : "http://" + address
+    }
+
+    private static func localModelHost(_ host: String) -> Bool {
+        if host == "localhost" || host == "localhost." { return true }
+        let ip = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !ip.contains("%") else { return false }
+        switch PocketNet.classify(ip, allowLoopback: true) {
+        case .lan, .loopback: return true
+        case .tailscale: return PocketNet.ipv6Bytes(ip).map { ($0[0] & 0xfe) == 0xfc } ?? false
+        default: return false
+        }
+    }
+
+    static func origin(of raw: String) throws -> (scheme: String, host: String, port: Int) {
+        guard raw.count <= 500, let url = URL(string: raw, encodingInvalidCharacters: false),
+            let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty,
+            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+            url.port.map({ (1...65535).contains($0) }) ?? true
+        else { throw PocketError("请填写有效的服务地址") }
+        guard scheme == "https" || (scheme == "http" && localModelHost(host)) else {
+            throw PocketError("公网模型服务须使用 HTTPS，本机和局域网 IP 地址可使用 HTTP")
+        }
+        return (scheme, host, url.port ?? (scheme == "http" ? 80 : 443))
     }
 
     private func endpoint(_ route: String? = nil) throws -> (url: URL, provider: String) {
         let current = normalized()
         let info = try Self.origin(of: current.base)
-        let provider = info.port == 443 ? info.host : "\(info.host):\(info.port)"
+        let defaultPort = info.scheme == "http" ? 80 : 443
+        let provider = info.port == defaultPort ? info.host : "\(info.host):\(info.port)"
         guard let path = Self.routes[wireProtocol] else { throw PocketError("接口类型无效") }
         let suffix = Self.routes.values.first { current.base.hasSuffix("/" + $0) }
         let cleanBase = suffix.map { String(current.base.dropLast($0.count + 1)) } ?? current.base
         guard let target = URL(string: cleanBase)?.appendingPathComponent(route ?? path) else {
-            throw PocketError("请填写 HTTPS 服务地址")
+            throw PocketError("请填写有效的服务地址")
         }
         return (target, provider)
     }
@@ -183,7 +205,7 @@ nonisolated struct ModelService: Codable, Sendable {
         if savedBase != current.base {
             let oldOrigin = try? Self.origin(of: savedBase)
             let newOrigin = try? Self.origin(of: current.base)
-            guard let oldOrigin, let newOrigin, oldOrigin.host == newOrigin.host, oldOrigin.port == newOrigin.port else {
+            guard let oldOrigin, let newOrigin, oldOrigin == newOrigin else {
                 throw PocketError("请重新保存服务密钥")
             }
         }
@@ -193,8 +215,7 @@ nonisolated struct ModelService: Codable, Sendable {
     func saving(key: String, clear: Bool, providerID: String? = nil, providerName: String? = nil, defaults: UserDefaults = .standard) throws -> Self {
         // Normalizing the typed fields here would synthesize a second, legacy provider.
         var next = self
-        next.base = base.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(
-            in: CharacterSet(charactersIn: "/"))
+        next.base = Self.normalizedBase(base)
         next.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         next.memory = memory.trimmingCharacters(in: .whitespacesAndNewlines)
         next.enabled = enabled
@@ -215,7 +236,7 @@ nonisolated struct ModelService: Codable, Sendable {
         let account = oldProvider?.credentialID ?? id
         let name = providerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard name.count <= 80 else { throw PocketError("服务名称不能超过 80 个字符") }
-        if providerID != nil && next.base.isEmpty { throw PocketError("请填写 HTTPS 服务地址") }
+        if providerID != nil && next.base.isEmpty { throw PocketError("请填写服务地址") }
         next.hasKey = oldProvider?.hasKey ?? false
         let row = ModelProvider(id: id, name: name.isEmpty ? oldProvider?.name ?? "模型服务" : name,
             base: next.base, model: next.model, memory: next.memory, enabled: next.enabled,
@@ -237,8 +258,8 @@ nonisolated struct ModelService: Codable, Sendable {
         } else if let old = oldProvider, old.hasKey && next.base != old.base {
             let oldOrigin = try? Self.origin(of: old.base)
             let newOrigin = try? Self.origin(of: next.base)
-            guard let oldOrigin, let newOrigin, oldOrigin.host == newOrigin.host, oldOrigin.port == newOrigin.port else {
-                throw PocketError("服务域名已变更，请重新输入或清除密钥")
+            guard let oldOrigin, let newOrigin, oldOrigin == newOrigin else {
+                throw PocketError("服务地址已变更，请重新输入或清除密钥")
             }
             next.hasKey = true
         }
@@ -357,7 +378,7 @@ nonisolated struct ModelService: Codable, Sendable {
     // A one-shot draft never writes preferences or changes the active service.
     func requestDraft(providerID: String, key: String, clear: Bool) throws -> (Self, String?) {
         var draft = self
-        draft.base = base.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        draft.base = Self.normalizedBase(base)
         _ = try Self.origin(of: draft.base)
         let saved = providers.first { $0.id == providerID }
         draft.providers = []

@@ -1183,8 +1183,8 @@ import SwiftUI
             if next.hasKey && newBase != next.base {
                 let oldO = try? ModelService.origin(of: next.base)
                 let newO = try? ModelService.origin(of: newBase)
-                guard let oldO, let newO, oldO.host == newO.host, oldO.port == newO.port else {
-                    throw PocketError("手机已保存其他域名的密钥，已阻止覆盖接口地址")
+                guard let oldO, let newO, oldO == newO else {
+                    throw PocketError("服务地址已变更，请先核对本机访问密钥")
                 }
             }
             next.base = newBase

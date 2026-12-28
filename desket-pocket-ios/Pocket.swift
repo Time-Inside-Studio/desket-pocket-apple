@@ -403,8 +403,9 @@ enum Page: String, Hashable, CaseIterable {
         }
     }
 
-    func saveInspectedPreferences(_ values: [String: String]) -> Bool {
-        guard let pack = inspectedPack else { return command("character.preferences", values) }
+    @discardableResult func updateCharacterSettings(_ method: String, _ values: JSON) -> Bool {
+        guard !busy else { return false }
+        guard let pack = inspectedPack else { return command(method, values) }
         do {
             guard let resources = Bundle.main.resourceURL else { throw PocketError("未找到 Core 资源") }
             let tempCore = try PocketCore(resources: resources)
@@ -418,10 +419,12 @@ enum Page: String, Hashable, CaseIterable {
                 "textOnly": true,
             ]
             _ = try tempCore.start(params, file: profile(pack), owner: pack.identity)
-            let reply = try tempCore.call("character.preferences", values)
+            let reply = try tempCore.call(method, values)
             inspectedView = reply.view
-            if receiver.active { receiver.changed() }
-            sync.scheduleMutationSync(immediate: true, app: self)
+            if method == "character.preferences" {
+                if receiver.active { receiver.changed() }
+                sync.scheduleMutationSync(immediate: true, app: self)
+            }
             return true
         } catch {
             failure = error.localizedDescription
