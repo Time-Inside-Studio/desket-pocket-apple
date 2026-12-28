@@ -317,8 +317,9 @@ import Security
             }
         }
         listener.newConnectionHandler = { [weak self, weak listener] connection in
-            Task { @MainActor [weak self, weak listener] in
-                guard let self, let listener, servers[ip] === listener, connections.count < 24,
+            Task { @MainActor [weak self, weak listener, weak connection] in
+                guard let self, let listener, let connection else { return }
+                guard servers[ip] === listener, connections.count < 24,
                       case .hostPort(let host, _) = connection.endpoint,
                       PocketNet.sameScope(peer: Self.hostString(host), listener: ip) else { connection.cancel(); return }
                 let key = ObjectIdentifier(connection)
@@ -375,9 +376,9 @@ import Security
     }
     private func receiveWs(_ connection: NWConnection, owner: String) {
         let key = ObjectIdentifier(connection)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, done, error in
-            Task { @MainActor [weak self] in
-                guard let self, self.wsPeers[key] != nil else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self, weak connection] chunk, _, done, error in
+            Task { @MainActor [weak self, weak connection] in
+                guard let self, let connection, self.wsPeers[key] != nil else { return }
                 guard let chunk, error == nil else { self.close(connection); return }
                 var buf = (self.wsBuffers[key] ?? Data()) + chunk
                 while buf.count >= 2 {

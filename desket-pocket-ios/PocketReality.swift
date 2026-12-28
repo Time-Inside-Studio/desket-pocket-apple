@@ -2,7 +2,12 @@ import SwiftUI
 #if os(iOS)
     import CoreLocation
     import EventKit
+    import MapKit
 #endif
+
+private func realityLocalized(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: key, value: nil, table: nil)
+}
 
 @MainActor final class PocketReality {
     enum Option: String, CaseIterable {
@@ -60,14 +65,18 @@ import SwiftUI
                     data.merge(cached.data) { _, new in new }
                 } else if foreground, let point = await location.current(), version == revision, location.allowed {
                     var local: JSON = [:]
-                    let geocoder = CLGeocoder()
-                    let deadline = Task {
-                        try await Task.sleep(for: .seconds(2))
-                        geocoder.cancelGeocode()
+                    let place: MKMapItem?
+                    if let request = MKReverseGeocodingRequest(location: point) {
+                        let deadline = Task {
+                            try await Task.sleep(for: .seconds(2))
+                            request.cancel()
+                        }
+                        place = try? await request.mapItems.first
+                        deadline.cancel()
+                    } else {
+                        place = nil
                     }
-                    let place = try? await geocoder.reverseGeocodeLocation(point).first
-                    deadline.cancel()
-                    local["city"] = place?.locality ?? place?.subAdministrativeArea
+                    local["city"] = place?.addressRepresentations?.cityName
                     if weather && version == revision && location.allowed {
                         local["weather"] = try? await forecast(point.coordinate)
                     }
@@ -202,8 +211,11 @@ struct RealitySettings: View {
 
     var body: some View {
         Section {
+            Text(realityLocalized("reality_intro"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             ForEach(PocketReality.Option.allCases, id: \.self) { option in
-                Toggle(LocalizedStringKey("reality_\(option.rawValue)"), isOn: Binding(
+                Toggle(realityLocalized("reality_\(option.rawValue)"), isOn: Binding(
                     get: { selected.contains(option) },
                     set: { enabled in
                         requesting = true
@@ -217,14 +229,14 @@ struct RealitySettings: View {
                 ))
                 .disabled(requesting || app.busy || !available(option))
             }
-            if denied { Text("reality_denied").foregroundStyle(.secondary) }
+            if denied { Text(realityLocalized("reality_denied")).foregroundStyle(.secondary) }
         } header: {
             HStack {
-                Text("reality_heading")
-                InfoTip(title: String(localized: "reality_heading"), detail: String(localized: "reality_tip"))
+                Text(realityLocalized("reality_heading"))
+                InfoTip(title: realityLocalized("reality_heading"), detail: realityLocalized("reality_tip"))
             }
         } footer: {
-            Text("reality_summary")
+            Text(realityLocalized("reality_summary"))
         }
         .task(id: role) { selected = app.reality.options(role) }
         .onChange(of: phase) { _, value in

@@ -151,7 +151,6 @@ struct ProactiveCarePage: View {
                     ContentUnavailableView("请先启动角色", systemImage: "heart.text.square", description: Text("主动关心按当前角色单独设置"))
                 }
             } else {
-                if let pack = app.current { RealitySettings(role: pack.identity).id(pack.identity) }
                 Section {
                     if !app.service.enabled {
                         Label("请先在「设置 → 聊天与智能 → AI 聊天服务」开启在线聊天", systemImage: "exclamationmark.triangle")
