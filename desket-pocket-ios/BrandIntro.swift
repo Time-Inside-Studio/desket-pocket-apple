@@ -4,7 +4,7 @@ import SwiftUI
 /// reproducing the Time Inside Studio brand intro with Desket Pocket lockup reveal,
 /// shortened hold, upward curtain exit, and B1 icon flight to the top-left app bar.
 struct BrandIntroOverlay: View {
-    var targetIconRect: CGRect = .zero
+    @Binding var targetIconRect: CGRect
     var onFlyingChanged: (Bool) -> Void = { _ in }
     let onComplete: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reducedMotion

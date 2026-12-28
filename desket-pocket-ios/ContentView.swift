@@ -111,7 +111,7 @@ struct ContentView: View {
         .overlay {
             if showingBrandIntro {
                 BrandIntroOverlay(
-                    targetIconRect: homeBrandIconRect,
+                    targetIconRect: $homeBrandIconRect,
                     onFlyingChanged: { hideHomeBrandIcon = $0 }
                 ) {
                     hideHomeBrandIcon = false
@@ -223,41 +223,61 @@ struct ContentView: View {
                 ImmersiveBackdropLayer(page: tab)
                 root(tab)
             }
-            .navigationTitle(tab.rawValue)
+            .navigationTitle("")
+            .compactTitle()
             .toolbar {
-                if tab == .home {
-                    #if os(iOS)
-                        ToolbarItem(placement: .topBarLeading) {
-                            Image("desket_icon")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 30, height: 30)
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .opacity(hideHomeBrandIcon ? 0 : 1)
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    proxy.frame(in: .global)
-                                } action: { rect in
-                                    homeBrandIconRect = rect
-                                }
-                                .accessibilityHidden(true)
+                #if os(iOS)
+                    ToolbarItem(placement: .topBarLeading) {
+                        HStack(spacing: 10) {
+                            if tab == .home {
+                                Image("desket_icon")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 30, height: 30)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .opacity(hideHomeBrandIcon ? 0 : 1)
+                                    .onGeometryChange(for: CGRect.self) { proxy in
+                                        proxy.frame(in: .global)
+                                    } action: { rect in
+                                        homeBrandIconRect = rect
+                                    }
+                                    .accessibilityHidden(true)
+                            }
+                            Text(tab.rawValue)
+                                .font(.title3.weight(.semibold))
+                                .lineLimit(1)
                         }
-                    #else
-                        ToolbarItem(placement: .navigation) {
-                            Image("desket_icon")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 26, height: 26)
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .opacity(hideHomeBrandIcon ? 0 : 1)
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    proxy.frame(in: .global)
-                                } action: { rect in
-                                    homeBrandIconRect = rect
-                                }
-                                .accessibilityHidden(true)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                #else
+                    ToolbarItem(placement: .navigation) {
+                        HStack(spacing: 8) {
+                            if tab == .home {
+                                Image("desket_icon")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 26, height: 26)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .opacity(hideHomeBrandIcon ? 0 : 1)
+                                    .onGeometryChange(for: CGRect.self) { proxy in
+                                        proxy.frame(in: .global)
+                                    } action: { rect in
+                                        homeBrandIconRect = rect
+                                    }
+                                    .accessibilityHidden(true)
+                            }
+                            Text(tab.rawValue)
+                                .font(.headline)
+                                .lineLimit(1)
                         }
-                    #endif
-                }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                    }
+                #endif
                 if tab == .home || tab == .manage {
                     ToolbarItem(placement: .primaryAction) {
                         Button { app.open(.settings) } label: {
