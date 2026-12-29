@@ -45,7 +45,7 @@ for reason in [nil, "stop"] as [String?] {
     precondition(choice?["finish_reason"] as? String == reason)
 }
 
-MainActor.assumeIsolated {
+await MainActor.run {
     let events = DeviceEvents()
     let lan = NSObject(), nearby = NSObject()
     var frames: [JSON] = []
@@ -212,7 +212,7 @@ print("PASS · signed, unsigned, pending, key import, approval, tamper, revocati
 
 var pack = try role.documents()
 pack["collection"] = try group.collection(enabled: true, spoilers: false)
-let scripts = URL(fileURLWithPath: "desket-pocket-ios/Runtime")
+let scripts = URL(fileURLWithPath: "desket-pocket-apple/Runtime")
 do {
     let file = root.appendingPathComponent("privacy.json")
     let inspection = try PocketCore(resources: scripts)
@@ -248,7 +248,10 @@ let chat = try host.call("chat.send", ["text": "你好"])
 precondition(chat.view.rows("messages").count == 2)
 // A legacy messageCount can exceed the surviving rows. Page only actual stored bodies.
 do {
-    let file = root.appendingPathComponent("legacy.json")
+    // SQLite keys profiles by owner in the parent directory, shared across JSON filenames.
+    let migrationRoot = root.appendingPathComponent("legacy-migration")
+    let file = migrationRoot.appendingPathComponent("legacy.json")
+    try FileManager.default.createDirectory(at: migrationRoot, withIntermediateDirectories: true)
     var legacy = chat.save!
     let active = legacy.string("activeSessionId")
     var sessions = legacy.rows("sessions")
@@ -335,13 +338,32 @@ precondition(restored.rows("messages").count == 2 && restored.rows("sessions").c
 precondition(
     restored.rows("memories").count == 1 && restored.rows("events").count == 1
         && restored.object("book").rows("entries").count == 1)
-_ = try reopened.call("model.settings", ["enabled": true, "model": "mock", "streaming": true])
-let request = try reopened.call("chat.send", ["text": "你好呀"])
-precondition(request.transport?.flag("stream") == true)
-_ = try reopened.delta("听到了。")
-let reply = try reopened.finish([
-    "body": ["choices": [["message": ["role": "assistant", "content": "听到了。"], "finish_reason": "stop"]]]
-])
+
+// The host retries without tools when the provider rejects the initial request.
+func startStreamingTurn(_ host: PocketCore, _ input: JSON) throws {
+    let initial = try host.call("chat.send", input)
+    precondition(initial.transport?.rows("tools").isEmpty == false)
+    let retry = try host.finish(["error": "工具不受支持", "httpStatus": 400])
+    precondition(retry.transport?.flag("stream") == true && retry.transport?["tools"] == nil)
+}
+
+func dialogueContent(_ text: String) throws -> String {
+    let content: JSON = ["intent": "respond", "happiness": 1, "desktopAction": "none",
+                         "segments": [["mood": "neutral", "action": -1, "text": text]]]
+    return String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
+}
+
+func completion(_ content: String) -> JSON {
+    ["body": ["choices": [["message": ["role": "assistant", "content": content], "finish_reason": "stop"]]]]
+}
+
+let streamingModel: JSON = ["enabled": true, "model": "mock", "streaming": true]
+_ = try reopened.call("model.settings", streamingModel)
+try startStreamingTurn(reopened, ["text": "你好呀"])
+let content = try dialogueContent("听到了。")
+let draft = try reopened.delta(content)
+precondition(draft == "听到了。")
+let reply = try reopened.finish(completion(content))
 precondition(reply.view.rows("messages").last?.string("text") == "听到了。")
 for path in ["../file", "payload/../a", "/var", "payload//a", "payload/.", "payload/a\\b"] {
     precondition((try? PackageArchive.path(path)) == nil)
@@ -409,26 +431,26 @@ let mergedGroup = try groupHost.call("group.merge", ["record": shared])
 precondition(mergedGroup.view.flag("changed") && SyncProtocol.groupHead(mergedGroup.view.object("record")) == "1:a:0:")
 let im = try PocketCore(resources: scripts)
 _ = try im.call("runtime.start", ["pack":pack, "textOnly":true, "instanceId":"im", "assetRevision":role.id])
-_ = try im.call("model.settings", ["enabled":true, "model":"mock", "streaming":true])
+_ = try im.call("model.settings", streamingModel)
 let sent = try im.call("chat.accept", ["text":"今晚见"])
-let old = try im.call("chat.send", ["acceptedId":sent.view.string("acceptedId")])
-precondition(old.transport != nil)
-_ = try im.delta("旧草稿")
+try startStreamingTurn(im, ["acceptedId": sent.view.string("acceptedId")])
+let oldDraft = try im.delta(dialogueContent("旧草稿"))
+precondition(oldDraft == "旧草稿")
 let cancelled = try im.finish(["superseded":true])
 precondition(cancelled.view.rows("messages").map { $0.string("text") } == ["今晚见"])
 let correction = try im.call("chat.accept", ["text":"改明天"])
 _ = try im.call("chat.send", ["acceptedId":correction.view.string("acceptedId")])
-let fresh = try im.finish(["body":["choices":[["message":["role":"assistant", "content":"明天见"], "finish_reason":"stop"]]]])
+let fresh = try im.finish(completion(dialogueContent("明天见")))
 precondition(fresh.view.rows("messages").map { $0.string("text") } == ["今晚见", "改明天", "明天见"])
 let slow = try im.call("chat.accept", ["text":"几点出发", "replySpeed":"slow"])
-precondition(slow.view.number("collectMs") == 1200)
+precondition(slow.view["collectMs"] as? Int == 420)
 _ = try im.call("chat.send", ["acceptedId":slow.view.string("acceptedId"), "replySpeed":"slow"])
-let planned = try im.finish(["body":["choices":[["message":["role":"assistant", "content":"未发出的时间建议"], "finish_reason":"stop"]]]])
-precondition(planned.deliveryMs == 1800 && planned.transport == nil)
+let planned = try im.finish(completion(dialogueContent("未发出的时间建议")))
+precondition(planned.deliveryMs == 650 && planned.transport == nil)
 let stopped = try im.finish(["superseded":true])
 precondition(stopped.view.rows("messages").last?.string("text") == "几点出发")
 let update = try im.call("chat.accept", ["text":"我下午有空", "replySpeed":"fast"])
-precondition(update.view.number("collectMs") == 150)
+precondition(update.view["collectMs"] as? Int == 0)
 let replan = try im.call("chat.send", ["acceptedId":update.view.string("acceptedId")])
 precondition(replan.transport!.rows("messages").contains { $0.string("content").contains("未发出的时间建议") })
 _ = try im.finish(["superseded":true])

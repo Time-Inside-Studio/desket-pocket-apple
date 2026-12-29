@@ -7,10 +7,10 @@ work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 for asset in desket-core.js pocket-host.js vendor.json authority.json; do
-    cmp "$android/app/src/main/assets/$asset" "desket-pocket-ios/Runtime/$asset"
+    cmp "$android/app/src/main/assets/$asset" "desket-pocket-apple/Runtime/$asset"
 done
-core_sha=$(plutil -extract coreSha256 raw -o - desket-pocket-ios/Runtime/vendor.json)
-printf '%s  %s\n' "$core_sha" desket-pocket-ios/Runtime/desket-core.js | shasum -a 256 -c -
+core_sha=$(plutil -extract coreSha256 raw -o - desket-pocket-apple/Runtime/vendor.json)
+printf '%s  %s\n' "$core_sha" desket-pocket-apple/Runtime/desket-core.js | shasum -a 256 -c -
 for kind in character collection; do
     (
         cd "$desktop"
@@ -33,12 +33,12 @@ for index in {1..5}; do
     )
     signed_archives+=("$work/signed-$index.petpkg")
 done
-xcrun swiftc desket-pocket-ios/Runtime/*.swift desket-pocket-ios/ModelService.swift CompanionShared/WidgetAvatarMode.swift Tests/main.swift -o "$work/check"
+xcrun swiftc desket-pocket-apple/Runtime/*.swift desket-pocket-apple/ModelService.swift CompanionShared/WidgetAvatarMode.swift Tests/main.swift -o "$work/check"
 "$work/check" "$work/character.petpkg" "$work/collection.petpkg" "${signed_archives[@]}"
-xcrun swiftc desket-pocket-ios/Runtime/*.swift Tests/PackageReceiving.swift -o "$work/receiving"
+xcrun swiftc desket-pocket-apple/Runtime/*.swift Tests/PackageReceiving.swift -o "$work/receiving"
 "$work/receiving" "$work/character.petpkg" "$work/collection.petpkg"
 if [[ -f "$desktop/dist/runtime/platform/pocket-sync.cjs" ]]; then
     mkdir "$work/desktop"
-    xcrun swiftc desket-pocket-ios/Runtime/*.swift desket-pocket-ios/ModelService.swift Tests/Loopback.swift -o "$work/loopback"
+    xcrun swiftc desket-pocket-apple/Runtime/*.swift desket-pocket-apple/ModelService.swift Tests/Loopback.swift -o "$work/loopback"
     "$work/loopback" "$desktop" "$work/desktop" "${signed_archives[0]}" "$work/collection.petpkg"
 fi

@@ -45,7 +45,7 @@ struct ChatShareSheet: View {
     @State private var statusMessage: LocalizedStringKey?
     @State private var isError = false
 
-    private let failed: LocalizedStringKey = "操作失败，请检查是否有可导出的文字、文件大小、角色和存储权限后重试"
+    private let failed: LocalizedStringKey = "未能生成分享内容，请确认会话内已有消息并检查存储权限"
     private enum Destination { case files, share, album, clipboard }
 
     var body: some View {
@@ -64,13 +64,13 @@ struct ChatShareSheet: View {
                             value: .png,
                             icon: "photo",
                             title: "聊天长图",
-                            detail: "气泡对话截图，内容过长时自动分页"
+                            detail: "生成对话图片，超长自动分页"
                         )
                         formatCard(
                             value: .txt,
                             icon: "doc.text",
-                            title: "纯文字记录",
-                            detail: "按时间整理为纯文本，便于阅读与检索"
+                            title: "文字记录",
+                            detail: "按时间整理文字，方便阅读与摘录"
                         )
                     }
 
@@ -79,7 +79,7 @@ struct ChatShareSheet: View {
                             export(format, .share)
                         } label: {
                             Label(
-                                format == .png ? "分享图片" : "分享文本",
+                                format == .png ? "分享图片" : "分享文字",
                                 systemImage: "square.and.arrow.up"
                             )
                             .frame(maxWidth: .infinity)
@@ -102,7 +102,7 @@ struct ChatShareSheet: View {
                             Button {
                                 directory = true
                             } label: {
-                                Label("保存到文件夹", systemImage: "folder")
+                                Label("保存到文件", systemImage: "folder")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 4)
                             }
@@ -112,7 +112,7 @@ struct ChatShareSheet: View {
                             Button {
                                 export(.txt, .clipboard)
                             } label: {
-                                Label("复制全部文字", systemImage: "doc.on.doc")
+                                Label("复制全文", systemImage: "doc.on.doc")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 4)
                             }
@@ -145,7 +145,7 @@ struct ChatShareSheet: View {
                             .foregroundStyle(isError ? .red : themeAccent)
                     }
 
-                    Text("仅包含本段对话正文，不含系统设置与密钥，请妥善保管")
+                    Text("仅包含当前会话的聊天内容，不含个人设置与密钥")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -252,7 +252,7 @@ struct ChatShareSheet: View {
             if destination == .album {
                 let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                 guard access == .authorized || access == .limited else {
-                    statusMessage = "没有相册写入权限，可以选择保存到文件"
+                    statusMessage = "未获得相册权限，可改用「保存到文件」"
                     isError = true
                     return
                 }
@@ -318,7 +318,7 @@ struct ChatFileSection: View {
     @State private var pending: (String, Int, Bool)?
     @State private var task: Task<Void, Never>?
     @State private var message: LocalizedStringKey?
-    private let failed: LocalizedStringKey = "操作失败，请检查是否有可导出的文字、文件大小、角色和存储权限后重试"
+    private let failed: LocalizedStringKey = "操作未完成，请确认文件与当前角色匹配且未超出大小限制"
     private enum Destination { case files, share }
 
     private var sessions: [JSON] { app.view.rows("sessions") }
@@ -364,28 +364,28 @@ struct ChatFileSection: View {
                             Label("导入聊天记录", systemImage: "square.and.arrow.down")
                         }
                     } header: {
-                        Text("迁移单聊记录")
+                        Text("聊天记录迁移")
                     } footer: {
-                        Text("将所选会话的对话正文导出为可迁移文件（最多 8 MiB），导入时将新建独立会话并保留原记录")
+                        Text("自由勾选多个会话导出；导入时会生成新的独立会话，不会覆盖现有记录")
                     }
 
                     Section {
                         NavigationLink {
                             backupDestinationView
                         } label: {
-                            Label("创建角色备份", systemImage: "externaldrive.badge.plus")
+                            Label("创建备份", systemImage: "externaldrive.badge.plus")
                         }
                         Button {
                             menu = false
                             pendingFormat = .backup
                             choosing = true
                         } label: {
-                            Label("恢复角色备份", systemImage: "arrow.counterclockwise")
+                            Label("恢复备份", systemImage: "arrow.counterclockwise")
                         }
                     } header: {
                         Text("角色完整备份")
                     } footer: {
-                        Text("包含会话、摘要、长期记忆、重要日程、养成、搭配与相处偏好（最多 16 MiB），文件均为明文，请妥善保管")
+                        Text("打包备份全部会话、长期记忆、重要日程、衣柜搭配与相处设定；恢复时会替换当前角色本机数据。导出文件未加密，请妥善保管")
                     }
                 }
                 .navigationTitle("导入与导出")
@@ -419,7 +419,7 @@ struct ChatFileSection: View {
             }
         }
         .alert("恢复或导入", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { item in
-            Button(item.2 ? "恢复角色备份" : "导入聊天记录") {
+            Button(item.2 ? "恢复备份" : "导入聊天记录") {
                 guard app.current?.identity == source.owner else { message = failed; return }
                 task = Task {
                     defer { task = nil }
@@ -431,9 +431,9 @@ struct ChatFileSection: View {
             Button("取消", role: .cancel) {}
         } message: { item in
             if item.2 {
-                Text(String(format: String(localized: "将替换当前角色的会话、记忆、事件和设置，共 %@ 个会话。仅导入可信文件"), String(item.1)))
+                Text(String(format: String(localized: "将替换当前角色的全部会话、记忆、重要日程与相处设定（共 %@ 个会话），本机现有数据会被覆盖，请确认文件来源可信"), String(item.1)))
             } else {
-                Text(String(format: String(localized: "将新建 %@ 个独立会话，保留已有记录。重复导入会创建副本，请仅导入可信文件"), String(item.1)))
+                Text(String(format: String(localized: "将导入 %@ 个独立会话，不会覆盖现有聊天记录。请仅导入来源可信的文件"), String(item.1)))
             }
         }
         .onDisappear {
@@ -487,6 +487,8 @@ struct ChatFileSection: View {
                     .font(.caption.weight(.medium))
                     .disabled(exportableIDs.isEmpty)
                 }
+            } footer: {
+                Text("仅包含对话文字，不含长期记忆与角色设置")
             }
 
             Section {
@@ -496,7 +498,11 @@ struct ChatFileSection: View {
                     menu = false
                     directory = true
                 } label: {
-                    Label("保存到文件（\(validSelection.count)）", systemImage: "folder")
+                    if validSelection.isEmpty {
+                        Label("请选择要导出的会话", systemImage: "folder")
+                    } else {
+                        Label("保存到文件（\(validSelection.count)）", systemImage: "folder")
+                    }
                 }
                 .disabled(validSelection.isEmpty || task != nil)
 
@@ -504,7 +510,7 @@ struct ChatFileSection: View {
                     selectedIDs = validSelection
                     export(.json, .share, sessionIDs: validSelection)
                 } label: {
-                    Label("系统分享", systemImage: "square.and.arrow.up")
+                    Label("分享文件", systemImage: "square.and.arrow.up")
                 }
                 .disabled(validSelection.isEmpty || task != nil)
             }
@@ -529,15 +535,15 @@ struct ChatFileSection: View {
                 Button {
                     export(.backup, .share)
                 } label: {
-                    Label("系统分享", systemImage: "square.and.arrow.up")
+                    Label("分享文件", systemImage: "square.and.arrow.up")
                 }
             } header: {
                 Text("选择保存或分享方式")
             } footer: {
-                Text("角色备份包含会话、摘要、长期记忆、重要日程、养成、搭配与相处偏好，文件为明文，请妥善保管")
+                Text("打包备份全部会话、长期记忆、重要日程、衣柜搭配与相处设定；导出文件未加密，请妥善保管")
             }
         }
-        .navigationTitle("创建角色备份")
+        .navigationTitle("创建备份")
         .compactTitle()
     }
 

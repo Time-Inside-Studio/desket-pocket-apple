@@ -13,23 +13,23 @@
   },
   "files": [
     { "kind": "folder", "path": "Configuration" },
-    { "kind": "folder", "path": "CompanionShared", "target-membership": [ "CompanionWidgets", "desket-pocket-ios" ] },
+    { "kind": "folder", "path": "CompanionShared", "target-membership": [ "CompanionWidgets", "desket-pocket-apple" ] },
     { "kind": "folder", "path": "CompanionWidgets", "target-membership": [ "CompanionWidgets" ] },
-    { "kind": "folder", "path": "desket-pocket-ios", "target-membership": [ "desket-pocket-ios" ] },
+    { "kind": "folder", "path": "desket-pocket-apple", "target-membership": [ "desket-pocket-apple" ] },
     {
       "kind": "group",
       "name": "Products",
       "children": [
-        { "path": "<PRODUCTS>/CompanionWidgets.appex", "id": "000000000000000000000121", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "desket-pocket-ios/copy/Embed App Extensions", "platforms": [ "ios" ] } ] },
-        { "path": "<PRODUCTS>/desket-pocket-ios.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/CompanionWidgets.appex", "id": "000000000000000000000121", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "desket-pocket-apple/copy/Embed App Extensions", "platforms": [ "ios" ] } ] },
+        { "path": "<PRODUCTS>/desket-pocket-apple.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
       ],
     },
   ],
   "targets": [
     {
-      "name": "desket-pocket-ios",
+      "name": "desket-pocket-apple",
       "id": "000000000000000100000000",
-      "product": "Products/desket-pocket-ios.app",
+      "product": "Products/desket-pocket-apple.app",
       "product-type": "application",
       "dependencies": [
         { "target": "CompanionWidgets", "platforms": [ "ios" ] },
