@@ -39,10 +39,6 @@
 | --- | --- | --- |
 | iPhone / iPad | iOS / iPadOS（当前工程部署目标 27.3+） | 仓库包含主应用与 `CompanionWidgets` 小组件扩展 |
 
-**仓库更名说明**
-
-本仓库已从 `desket-pocket-ios` 更名为 `desket-pocket-apple`。当前 Xcode 工程文件与主构建方案仍沿用 `desket-pocket-ios.xcodeproj` 和 `desket-pocket-ios`。
-
 **从旧版迁移**
 
 更换应用标识（Bundle ID：`app.desket.pocket`）后，系统会为新版分配独立的应用与 App Group 存储空间。请保留旧应用，先将所需数据同步到可信设备，再为新版重新配对；核对角色、聊天记录、模型密钥和小组件后再移除旧成员。仅保存在旧应用中的本地数据不会自动迁移。
@@ -64,10 +60,10 @@
 ```sh
 git clone https://github.com/Time-Inside-Studio/desket-pocket-apple.git
 cd desket-pocket-apple
-open desket-pocket-ios.xcodeproj
+open desket-pocket-apple.xcodeproj
 ```
 
-在 Xcode 中选择 `desket-pocket-ios` 方案与 iPhone 或 iPad 模拟器，按 `⌘R` 运行。首次启动进入「我的空间」，将测试角色包放入模拟器的「文件」目录即可导入验证。
+在 Xcode 中选择 `desket-pocket-apple` 方案与 iPhone 或 iPad 模拟器，按 `⌘R` 运行。首次启动进入「我的空间」，将测试角色包放入模拟器的「文件」目录即可导入验证。
 
 | 任务 | 方式 / 命令 | 说明 |
 | --- | --- | --- |

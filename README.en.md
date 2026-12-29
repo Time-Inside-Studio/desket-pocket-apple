@@ -39,10 +39,6 @@ Currently built and installed from source via Xcode for simulators and devices; 
 | --- | --- | --- |
 | iPhone / iPad | iOS / iPadOS (current project deployment target 27.3+) | Includes the main app and the `CompanionWidgets` widget extension |
 
-**Repository rename note**
-
-This repository was renamed from `desket-pocket-ios` to `desket-pocket-apple`. The Xcode project file and primary scheme currently remain `desket-pocket-ios.xcodeproj` and `desket-pocket-ios`.
-
 **Migrating from older builds**
 
 Changing the Bundle ID (`app.desket.pocket`) assigns a separate app container and App Group storage. Keep the older app installed, sync required data to a trusted peer first, then pair the new build and verify characters, chats, model keys, and widgets before removing the old device entry. Data stored only on the old app is not migrated automatically.
@@ -64,10 +60,10 @@ Requires macOS, Xcode supporting the current deployment target, and an iOS 27.3+
 ```sh
 git clone https://github.com/Time-Inside-Studio/desket-pocket-apple.git
 cd desket-pocket-apple
-open desket-pocket-ios.xcodeproj
+open desket-pocket-apple.xcodeproj
 ```
 
-Select the `desket-pocket-ios` scheme and an iPhone or iPad simulator in Xcode, then press `⌘R`. Place a test `.petpkg` file into the simulator's Files directory to import and test.
+Select the `desket-pocket-apple` scheme and an iPhone or iPad simulator in Xcode, then press `⌘R`. Place a test `.petpkg` file into the simulator's Files directory to import and test.
 
 | Task | How / Command | Notes |
 | --- | --- | --- |

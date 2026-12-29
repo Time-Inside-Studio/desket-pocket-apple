@@ -4,7 +4,7 @@
 
 ## 运行与签名
 
-1. 在 Xcode 打开 `desket-pocket-ios.xcodeproj`，选择 `desket-pocket-ios` 和 iOS 27.3 或更高版本的模拟器，按 ⌘R。模拟器使用 [Signing.xcconfig](../../Configuration/Signing.xcconfig) 的默认配置。
+1. 在 Xcode 打开 `desket-pocket-apple.xcodeproj`，选择 `desket-pocket-apple` 和 iOS 27.3 或更高版本的模拟器，按 ⌘R。模拟器使用 [Signing.xcconfig](../../Configuration/Signing.xcconfig) 的默认配置。
 2. 真机调试时，把 [Local.xcconfig.example](../../Configuration/Local.xcconfig.example) 复制为同目录的 `Local.xcconfig`。填写团队 ID `DEVELOPMENT_TEAM`。个人配置保存在 Git 忽略的本机文件里。
 3. 选择支持 App Groups 的团队。主应用和小组件使用同一团队，并按下表为两个构建分别配置共享组。应用标识由 `Signing.xcconfig` 统一生成。
 
@@ -42,4 +42,4 @@
 
 ## 更新内置脚本
 
-将已验证的 `desket-core.js`、`pocket-host.js` 和 `vendor.json` 从 Android 的 `app/src/main/assets/` 成套复制到 `desket-pocket-ios/Runtime/`。核对清单的提交号与摘要后，执行对照测试并在 Xcode 重新构建主应用和扩展。
+将已验证的 `desket-core.js`、`pocket-host.js` 和 `vendor.json` 从 Android 的 `app/src/main/assets/` 成套复制到 `desket-pocket-apple/Runtime/`。核对清单的提交号与摘要后，执行对照测试并在 Xcode 重新构建主应用和扩展。
