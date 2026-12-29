@@ -5,6 +5,7 @@ import Observation
 import Security
 
 @Observable final class PocketListener {
+    private var tunnel: SyncRelay?
     private let browser = GroupBrowser()
     private let group = PocketGroup.shared
     private var challenges: [String: (nonce: String, until: Date)] = [:]
@@ -17,8 +18,20 @@ import Security
     private(set) var endpoints = [String]()
     private var manual = UserDefaults.standard.stringArray(forKey: "pocket.qr.hosts") ?? []
     var selectedEndpoints: [String] {
+        if let route = PocketNet.relayAddress(fingerprint) { return Array(directEndpoints.prefix(3)) + [route] }
+        return directEndpoints
+    }
+    private var directEndpoints: [String] {
         let live = manual.filter(endpoints.contains)
-        return Array((live.isEmpty ? endpoints : live).prefix(4))
+        if !live.isEmpty { return Array(live.prefix(4)) }
+        var result = Array(endpoints.prefix(1))
+        for kind in [SyncNetwork.ipv6, .tailscale] {
+            if let endpoint = endpoints.first(where: { item in
+                guard let parsed = PocketNet.parseEndpoint(item) else { return false }
+                return PocketNet.classify(parsed.host) == kind
+            }), !result.contains(endpoint) { result.append(endpoint) }
+        }
+        return Array((result + endpoints.filter { !result.contains($0) }).prefix(4))
     }
     func choose(_ values: [String]) {
         manual = values
@@ -131,7 +144,21 @@ import Security
         }
     }
 
+    func configureRelay(_ host: String, mode: String, cellular: Bool, app: Pocket) {
+        UserDefaults.standard.set(mode, forKey: "sync.mode")
+        UserDefaults.standard.set(cellular, forKey: "sync.cellular")
+        app.sync.restartSchedulers(app: app)
+        UserDefaults.standard.set(host, forKey: "sync.relay")
+        if active {
+            let show = inviting
+            stop()
+            start(app: app, invite: show)
+        }
+    }
+
     func stop() {
+        tunnel?.stop()
+        tunnel = nil
         inviting = false
         ready = false
         expiry?.cancel()
@@ -288,11 +315,16 @@ import Security
                 guard let self, let listener, servers[ip] === listener else { return }
                 switch state {
                 case .ready:
-                    endpoints = hosts.map { PocketNet.formatEndpoint(host: $0, port: port) }.filter { $0 == endpoint || self.endpoints.contains($0) }
-                    group.endpoints = Array(endpoints.prefix(4))
+                    endpoints = hosts.filter { $0 != "127.0.0.1" }.map { PocketNet.formatEndpoint(host: $0, port: port) }.filter { $0 == endpoint || self.endpoints.contains($0) }
+                    group.endpoints = selectedEndpoints
                     if let app, app.sync.automaticReady { app.sync.scheduleMutationSync(app: app) }
                     if ready { updateCode(); return }
                     ready = true
+                    if PocketNet.mode == "auto", let host = UserDefaults.standard.string(forKey: "sync.relay"), PocketNet.isDomain(host),
+                       let localPort = NWEndpoint.Port(rawValue: UInt16(port)) {
+                        tunnel = SyncRelay(host: host, identity: identity, target: .hostPort(host: NWEndpoint.Host(ip), port: localPort))
+                        tunnel?.start()
+                    }
                     browser.start { [weak self] pin in
                         if let app = self?.app { app.sync.memberFound(pin, app: app) }
                     }
@@ -309,7 +341,7 @@ import Security
                 case .failed where servers.count > 1:
                     servers[ip] = nil
                     endpoints.removeAll { $0 == endpoint }
-                    group.endpoints = Array(endpoints.prefix(4))
+                    group.endpoints = selectedEndpoints
                     if endpoints.isEmpty { ready = false; invitation = "" } else { updateCode() }
                 case .failed(let error): stop(); status = error.localizedDescription
                 default: break
@@ -321,7 +353,8 @@ import Security
                 guard let self, let listener, let connection else { return }
                 guard servers[ip] === listener, connections.count < 24,
                       case .hostPort(let host, _) = connection.endpoint,
-                      PocketNet.sameScope(peer: Self.hostString(host), listener: ip) else { connection.cancel(); return }
+                      PocketNet.permits(Self.hostString(host)),
+                      PocketNet.sameScope(peer: Self.hostString(host), listener: ip, allowLoopback: ip == "127.0.0.1") else { connection.cancel(); return }
                 let key = ObjectIdentifier(connection)
                 connections[key] = connection
                 connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -615,7 +648,7 @@ import Security
             status = member + " 已加入设备组"
             changed()
             if let app { app.sync.restartSchedulers(app: app) }
-            send(connection, ["token": secret, "addresses": endpoints, "mesh": group.packet()])
+            send(connection, ["token": secret, "addresses": selectedEndpoints, "mesh": group.packet()])
             return true
         }
         switch route {
@@ -648,7 +681,7 @@ import Security
                updated {
                 Task { await app.sync.connectMeshIfNeeded(app: app) }
             }
-            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": endpoints, "scopes": Array(SyncScopeKind.grants(for: allowed)), "automatic": app?.sync.automatic == true, "group": true,
+            var hello: JSON = ["mesh": group.packet(), "platform": "iOS", "addresses": selectedEndpoints, "scopes": Array(SyncScopeKind.grants(for: allowed)), "automatic": app?.sync.automatic == true, "group": true,
                                "needsReview": false, "cursor": cursor, "capabilities": ["ws", "turns", "multiReply", "careSnapshot", "careAction", "objects", "modelKeysV1"]]
             hello["otherMembers"] = max(0, devices.count - 1) + (app?.sync.devices.count ?? 0)
             if let current = app?.current { hello["activeCharacter"] = ["id": current.identity, "version": current.version] }
@@ -775,5 +808,107 @@ import Security
         guard !endpoints.isEmpty else { return }
         _ = PocketGroup.shared.discovered(member, routes: endpoints)
         update?(member)
+    }
+}
+
+// Registration uses the device certificate. Forwarded bytes carry an independent pinned TLS session.
+@MainActor private final class SyncRelay {
+    private let host: String
+    private let identity: sec_identity_t
+    private let target: NWEndpoint
+    private var sockets: [ObjectIdentifier: NWConnection] = [:]
+    private var running = false
+
+    init(host: String, identity: sec_identity_t, target: NWEndpoint) {
+        self.host = host
+        self.identity = identity
+        self.target = target
+    }
+
+    func start() {
+        running = true
+        listen()
+        for slot in 1...4 { retry(after: slot) }
+    }
+
+    func stop() {
+        running = false
+        sockets.values.forEach { $0.cancel() }
+        sockets.removeAll()
+    }
+
+    private func retry(after seconds: Int) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            self?.listen()
+        }
+    }
+
+    private func listen() {
+        guard running else { return }
+        guard sockets.count < 32 else { retry(after: 2); return }
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        if !PocketNet.cellular { parameters.prohibitedInterfaceTypes = [.cellular] }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: .https, using: parameters)
+        let key = ObjectIdentifier(connection)
+        sockets[key] = connection
+        connection.start(queue: .main)
+        let deadline = Task { [weak connection] in
+            try? await Task.sleep(for: .seconds(60))
+            if !Task.isCancelled { connection?.cancel() }
+        }
+        Task { [weak self] in
+            defer { deadline.cancel() }
+            do {
+                let size = try await Self.read(connection, count: 1)[0]
+                guard (1...45).contains(size) else { throw PocketError("中继响应无效") }
+                _ = try await Self.read(connection, count: Int(size))
+                let start = try await Self.read(connection, count: 1)
+                guard start.first == 1, let self, running else { throw PocketError("中继连接已结束") }
+                let local = NWConnection(to: target, using: .tcp)
+                sockets[ObjectIdentifier(local)] = local
+                local.start(queue: .main)
+                listen()
+                forward(connection, local)
+                forward(local, connection)
+            } catch {
+                connection.cancel()
+                self?.sockets.removeValue(forKey: key)
+                self?.retry(after: 3)
+            }
+        }
+    }
+
+    private static func read(_ connection: NWConnection, count: Int) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, _ in
+                if let data, data.count == count { continuation.resume(returning: data) }
+                else { continuation.resume(throwing: URLError(.networkConnectionLost)) }
+            }
+        }
+    }
+
+    private func forward(_ source: NWConnection, _ destination: NWConnection) {
+        source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, failure in
+            guard let data, !data.isEmpty, failure == nil else {
+                Task { @MainActor in self?.close(source, destination) }
+                return
+            }
+            destination.send(content: data, completion: .contentProcessed { [weak self] error in
+                Task { @MainActor in
+                    if done || error != nil { self?.close(source, destination) }
+                    else { self?.forward(source, destination) }
+                }
+            })
+        }
+    }
+
+    private func close(_ a: NWConnection, _ b: NWConnection) {
+        for connection in [a, b] {
+            sockets.removeValue(forKey: ObjectIdentifier(connection))
+            connection.cancel()
+        }
     }
 }

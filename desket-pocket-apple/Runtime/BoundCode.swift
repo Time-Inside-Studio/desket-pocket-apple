@@ -189,7 +189,7 @@ nonisolated enum ReedSolomonGF256 {
     }
 }
 
-/// Desket Bound Code v1/v2 binary encoder/decoder and optical 8-bit grayscale decoder
+/// Desket Bound Code v1/v2/v3 binary encoder/decoder and optical 8-bit grayscale decoder
 /// using conic fitting and concentric-ring projective homography (matching Android `DesketBoundCode`).
 nonisolated enum BoundCode {
     struct Invite: Equatable, Sendable {
@@ -265,19 +265,26 @@ nonisolated enum BoundCode {
 
     static func encodeMarks(for raw: String) -> [ArcMark]? {
         guard let invite = parseInvite(raw) else { return nil }
+        guard invite.endpoints.allSatisfy({ $0.hasPrefix("[") || parseIPv4Endpoint($0) != nil }) else { return nil }
         let ipv4 = invite.endpoints.compactMap(parseIPv4Endpoint)
         let fallbackPort = invite.endpoints.compactMap { PocketNet.parseEndpoint($0)?.port }.first.flatMap { UInt16(exactly: $0) }
         guard let primary = ipv4.first ?? fallbackPort.map({ ([UInt8(0), 0, 0, 0], $0) }) else { return nil }
+        guard invite.endpoints.allSatisfy({ PocketNet.parseEndpoint($0)?.port == Int(primary.1) }) else { return nil }
         let samePort = ipv4.filter { $0.1 == primary.1 && $0.0 != primary.0 }
         let secondary = (!isTailscaleIPv4(primary.0)
             ? samePort.first(where: { isTailscaleIPv4($0.0) })
             : samePort.first(where: { !isTailscaleIPv4($0.0) })) ?? samePort.first
+        let candidates = invite.endpoints.compactMap { endpoint -> [UInt8]? in
+            guard let parsed = PocketNet.parseEndpoint(endpoint), parsed.port == Int(primary.1) else { return nil }
+            return PocketNet.ipv6Bytes(parsed.host)
+        }
+        let ipv6 = candidates.first { ($0[0] & 0xe0) == 0x20 } ?? candidates.first
         guard let words = packV2(
             primaryIP: primary.0,
             secondaryIP: secondary?.0 ?? [0, 0, 0, 0],
             port: primary.1,
             fingerprint: invite.fingerprint,
-            token: invite.token
+            token: invite.token, ipv6: ipv6
         ) else { return nil }
 
         var marks: [ArcMark] = []
@@ -330,7 +337,7 @@ nonisolated enum BoundCode {
 
     static func packV2(
         primaryIP: [UInt8], secondaryIP: [UInt8] = [0, 0, 0, 0], port: UInt16,
-        fingerprint: String, token: String
+        fingerprint: String, token: String, ipv6: [UInt8]? = nil
     ) -> [UInt8]? {
         guard primaryIP.count == 4, secondaryIP.count == 4, port > 0,
             let fp = decodeBase64URL(fingerprint), fp.count == 32,
@@ -338,19 +345,23 @@ nonisolated enum BoundCode {
         else { return nil }
         var payload = [UInt8]()
         payload.reserveCapacity(79)
-        payload.append(0xD2)
+        payload.append(ipv6 == nil ? 0xD2 : 0xD3)
         payload.append(contentsOf: primaryIP)
         payload.append(contentsOf: secondaryIP)
         payload.append(UInt8((port >> 8) & 0xFF))
         payload.append(UInt8(port & 0xFF))
         payload.append(contentsOf: fp)
         payload.append(contentsOf: tok)
+        if let ipv6 {
+            guard ipv6.count == 16 else { return nil }
+            payload.append(contentsOf: ipv6)
+        }
         let crc = PackageArchive.crc32Checksum(Data(payload))
         payload.append(UInt8((crc >> 24) & 0xFF))
         payload.append(UInt8((crc >> 16) & 0xFF))
         payload.append(UInt8((crc >> 8) & 0xFF))
         payload.append(UInt8(crc & 0xFF))
-        return ReedSolomonGF256.encode(payload, eccCount: 26)
+        return ReedSolomonGF256.encode(payload, eccCount: ipv6 == nil ? 26 : 10)
     }
 
     static func packV1(primaryIP: [UInt8], port: UInt16, fingerprint: String, token: String) -> [UInt8]? {
@@ -376,16 +387,16 @@ nonisolated enum BoundCode {
 
     static func unpack(_ codeword: [UInt8]) -> Invite? {
         guard codeword.count == totalBytes else { return nil }
-        if let v2 = unpackV2(codeword) { return v2 }
+        if let value = unpackEndpoints(codeword, v3: false) ?? unpackEndpoints(codeword, v3: true) { return value }
         return unpackV1(codeword)
     }
 
-    private static func unpackV2(_ codeword: [UInt8]) -> Invite? {
-        guard let decoded = ReedSolomonGF256.decode(codeword, eccCount: 26), decoded[0] == 0xD2 else { return nil }
-        let expectedCRC =
-            (UInt32(decoded[75]) << 24) | (UInt32(decoded[76]) << 16) | (UInt32(decoded[77]) << 8)
-            | UInt32(decoded[78])
-        guard PackageArchive.crc32Checksum(Data(decoded[0..<75])) == expectedCRC else { return nil }
+    private static func unpackEndpoints(_ codeword: [UInt8], v3: Bool) -> Invite? {
+        guard let decoded = ReedSolomonGF256.decode(codeword, eccCount: v3 ? 10 : 26),
+              decoded[0] == (v3 ? 0xD3 : 0xD2) else { return nil }
+        let end = v3 ? 91 : 75
+        let crc = decoded[end..<(end + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        guard PackageArchive.crc32Checksum(Data(decoded[0..<end])) == crc else { return nil }
         let port = (Int(decoded[9]) << 8) | Int(decoded[10])
         guard port > 0 else { return nil }
         let p1 = "\(decoded[1]).\(decoded[2]).\(decoded[3]).\(decoded[4])"
@@ -396,6 +407,13 @@ nonisolated enum BoundCode {
         if decoded[5] != 0 || decoded[6] != 0 || decoded[7] != 0 || decoded[8] != 0 {
             let p2 = "\(decoded[5]).\(decoded[6]).\(decoded[7]).\(decoded[8])"
             if p2 != p1 { eps.append("\(p2):\(port)") }
+        }
+        if v3 {
+            let host = stride(from: 75, to: 91, by: 2).map { index in
+                String((Int(decoded[index]) << 8) | Int(decoded[index + 1]), radix: 16)
+            }.joined(separator: ":")
+            guard PocketNet.classify(host) != nil else { return nil }
+            eps.append("[\(host)]:\(port)")
         }
         if eps.isEmpty { eps.append("0.0.0.0:\(port)") }
         let fp = base64URLNoPad(Data(decoded[11..<43]))

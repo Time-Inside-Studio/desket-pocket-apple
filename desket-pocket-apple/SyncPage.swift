@@ -24,6 +24,18 @@ struct SyncPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showCode = false
     @State private var showScanner = false
+    @State private var mode = PocketNet.mode
+    @State private var cellular = PocketNet.cellular
+    @State private var relayHost = UserDefaults.standard.string(forKey: "sync.relay") ?? ""
+    @State private var pasting = false
+    @State private var editingDevice = ""
+    @State private var deviceName = ""
+    @State private var aliases = UserDefaults.standard.dictionary(forKey: "sync.deviceNames") as? [String: String] ?? [:]
+
+    private func rename(_ id: String) {
+        deviceName = aliases[id] ?? ""
+        editingDevice = id
+    }
     @State private var endpointInput = ""
     @State private var showAdvanced = false
     @State private var removingTarget: (kind: String, id: String, title: String)?
@@ -93,6 +105,16 @@ struct SyncPage: View {
         #else
             .sheet(isPresented: $showScanner) { inviteSheet }
         #endif
+        .sheet(isPresented: $pasting) { inviteSheet }
+        .alert("设备名称", isPresented: Binding(get: { !editingDevice.isEmpty }, set: { if !$0 { editingDevice = "" } })) {
+            TextField("设备名称", text: $deviceName)
+            Button("保存") {
+                let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                aliases[editingDevice] = name.isEmpty ? nil : name
+                UserDefaults.standard.set(aliases, forKey: "sync.deviceNames")
+            }.disabled(deviceName.count > 48)
+            Button("取消", role: .cancel) {}
+        }
         .confirmationDialog(
             "移出设备组？",
             isPresented: Binding(
@@ -141,8 +163,22 @@ struct SyncPage: View {
             .disabled(!canEditSettings || sync.needsReview)
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
+            #if os(iOS)
+            Button("粘贴完整邀请") { pasting = true }.disabled(actionLocked || sync.needsReview)
+            #endif
+            DisclosureGroup("连接方式与中继") {
+                Picker("连接方式", selection: $mode) {
+                    Text("自动选择").tag("auto")
+                    Text("仅直连（含跨网）").tag("direct")
+                    Text("仅局域网").tag("lan")
+                }
+                Toggle("允许使用移动数据", isOn: $cellular)
+                if mode == "auto" { TextField("自建中继域名（可选）", text: $relayHost).autocorrectionDisabled() }
+                Button("保存") { receiver.configureRelay(relayHost.lowercased(), mode: mode, cellular: cellular, app: app) }
+                    .disabled(actionLocked || relayHost.count > 54 || (!relayHost.isEmpty && !PocketNet.isDomain(relayHost)))
+            }
         } footer: {
-            Text("同一网络下扫码即可加入设备组")
+            Text("通过局域网、私人网络或公网地址加入设备组")
         }
     }
 
@@ -198,7 +234,8 @@ struct SyncPage: View {
                 let online = app.isOutboundDeviceOnline(id)
                 let realtime = app.isOutboundDeviceRealtime(id)
                 let rawLabel = sync.coordinator.store.label(id)
-                let title = deviceDisplayName(rawLabel: rawLabel, platform: sync.memberPlatform(id))
+                let route = sync.coordinator.store.forMember(id).lastNetwork
+                let title = aliases[id] ?? deviceDisplayName(rawLabel: rawLabel, platform: sync.memberPlatform(id))
                 HStack(spacing: 12) {
                     Circle()
                         .fill(online ? Color.green : Color.secondary.opacity(0.35))
@@ -206,11 +243,12 @@ struct SyncPage: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.body.weight(.medium))
                         Text(id == sync.exchangingID ? "正在同步…" : sync.conflicts(for: id).contains(.model)
-                            ? "模型服务待确认" : (realtime || online ? "已连接" : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id))))
+                            ? "模型服务待确认" : (realtime || online ? (route.isEmpty ? "已连接" : route) : (sync.memberDetail(id).isEmpty ? "等待上线" : sync.memberDetail(id))))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button("改名") { rename(id) }.buttonStyle(.borderless)
                     Button(role: .destructive) {
                         removingTarget = (kind: "out", id: id, title: title)
                     } label: {
@@ -230,18 +268,19 @@ struct SyncPage: View {
             }
             ForEach(app.uniqueIncomingDevices, id: \.self) { id in
                 let realtime = receiver.connectedDevices.contains(id)
-                let title = deviceDisplayName(rawLabel: id, platform: PocketGroup.shared.platform(id))
+                let title = aliases[id] ?? deviceDisplayName(rawLabel: id, platform: PocketGroup.shared.platform(id))
                 HStack(spacing: 12) {
                     Circle()
                         .fill(realtime ? Color.green : Color.secondary.opacity(0.35))
                         .frame(width: 9, height: 9)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.body.weight(.medium))
-                        Text(realtime ? "已连接" : "等待连接")
+                        Text(realtime ? "对方发起连接" : "等待连接")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button("改名") { rename(id) }.buttonStyle(.borderless)
                     Button(role: .destructive) {
                         removingTarget = (kind: "in", id: id, title: title)
                     } label: {
@@ -397,7 +436,6 @@ struct SyncPage: View {
         }
     }
 
-    #if !os(iOS)
         @State private var inviteInput = ""
         private var inviteSheet: some View {
             VStack {
@@ -405,15 +443,16 @@ struct SyncPage: View {
                 Button("使用邀请加入设备组") {
                     let raw = inviteInput
                     inviteInput = ""
+                    pasting = false
                     showScanner = false
                     Task { await sync.pair(invite: raw, app: app) }
                 }
                 .buttonStyle(.themeProminent)
                 .disabled(inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sync.running)
-                Button("取消") { showScanner = false }
+                Button("取消") { pasting = false; showScanner = false }
             }.padding()
         }
-    #endif
+
 }
 
 #if os(iOS)

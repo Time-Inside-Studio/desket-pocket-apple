@@ -14,6 +14,7 @@ nonisolated enum SyncNetwork: String, Sendable {
     case lan = "局域网"
     case tailscale = "Tailscale"
     case ipv6 = "IPv6"
+    case internet = "公网直连"
     case loopback = "本机"
 }
 
@@ -30,15 +31,18 @@ nonisolated enum PocketNet {
     static func reconnectRoutes(_ routes: [String]) -> [String] {
         var seen = Set<String>()
         let valid = routes.filter { raw in
-            guard let p = parseEndpoint(raw), isServicePort(p.port), classify(p.host) != nil else { return false }
+            guard let p = parseEndpoint(raw), validPort(p), classify(p.host) != nil else { return false }
             return seen.insert(raw).inserted
         }
         let alternate = valid.compactMap { value -> String? in
-            guard let p = parseEndpoint(value) else { return nil }
+            guard let p = parseEndpoint(value), p.port != 443 else { return nil }
             let next = formatEndpoint(host: p.host, port: p.port == servicePort ? alternatePort : servicePort)
             return seen.insert(next).inserted ? next : nil
         }
         return Array((valid + alternate).prefix(32))
+    }
+    static func validPort(_ endpoint: (host: String, port: Int)) -> Bool {
+        isServicePort(endpoint.port) || (endpoint.port == 443 && classify(endpoint.host) == .internet)
     }
     static func isServicePort(_ port: Int) -> Bool { port == servicePort || port == alternatePort }
     static let discoveryPort: UInt16 = 39762
@@ -57,7 +61,7 @@ nonisolated enum PocketNet {
             let parts = s.split(separator: ":", omittingEmptySubsequences: false)
             guard parts.count == 2, let port = Int(parts[1]), (1...65535).contains(port) else { return nil }
             let host = String(parts[0])
-            guard ipv4Bytes(host) != nil else { return nil }
+            guard ipv4Bytes(host) != nil || isDomain(host) else { return nil }
             return (host, port)
         }
     }
@@ -92,8 +96,34 @@ nonisolated enum PocketNet {
     static func sameScope(peer: String, listener: String, allowLoopback: Bool = false) -> Bool {
         guard let hostNet = classify(listener, allowLoopback: allowLoopback),
               let peerNet = classify(peer, allowLoopback: allowLoopback) else { return false }
+        if hostNet == .internet || hostNet == .lan { return peerNet == .internet || peerNet == .lan }
         if hostNet == .ipv6 { return peerNet == .ipv6 || peerNet == .lan }
         return peerNet == hostNet
+    }
+
+    static var mode: String { UserDefaults.standard.string(forKey: "sync.mode") ?? "auto" }
+    static var cellular: Bool { UserDefaults.standard.object(forKey: "sync.cellular") as? Bool ?? true }
+    static func permits(_ host: String) -> Bool {
+        switch mode {
+        case "lan": return classify(host) == .lan
+        case "direct": return !host.lowercased().hasPrefix("dk-")
+        default: return true
+        }
+    }
+    static func relayAddress(_ fingerprint: String) -> String? {
+        guard mode == "auto", let host = UserDefaults.standard.string(forKey: "sync.relay"), isDomain(host), host.count <= 54,
+              let pin = BoundCode.decodeBase64URL(fingerprint), pin.count == 32 else { return nil }
+        return "dk-" + pin.prefix(16).map { String(format: "%02x", $0) }.joined() + "." + host + ":443"
+    }
+
+    static func isDomain(_ host: String) -> Bool {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard host.utf8.count <= 90, labels.count >= 2, let suffix = labels.last, suffix.count >= 2,
+              suffix.allSatisfy({ $0.isASCII && $0.isLetter }) else { return false }
+        return labels.allSatisfy { label in
+            !label.isEmpty && label.count <= 63 && label.first != "-" && label.last != "-" &&
+                label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
     }
 
     static func classify(_ host: String, allowLoopback: Bool = false) -> SyncNetwork? {
@@ -109,8 +139,13 @@ nonisolated enum PocketNet {
             if v4[0] == 10 { return .lan }
             if v4[0] == 192 && v4[1] == 168 { return .lan }
             if v4[0] == 172 && (16...31).contains(v4[1]) { return .lan }
-            return nil
+            if v4[0] == 0 || v4[0] == 127 || v4[0] >= 224 || v4[0] == 169 && v4[1] == 254 { return nil }
+            if v4[0] == 192 && v4[1] == 0 && [0, 2].contains(v4[2]) { return nil }
+            if v4[0] == 198 && ([18, 19].contains(v4[1]) || v4[1] == 51 && v4[2] == 100) { return nil }
+            if v4[0] == 203 && v4[1] == 0 && v4[2] == 113 { return nil }
+            return .internet
         }
+        if isDomain(clean) { return .internet }
         if let v6 = ipv6Bytes(clean) {
             if v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xFF && v6[11] == 0xFF {
                 let mapped = "\(v6[12]).\(v6[13]).\(v6[14]).\(v6[15])"
@@ -148,11 +183,20 @@ nonisolated enum PocketNet {
         }
         return links.filter { name, ip in
             let lan = classify(ip) == .lan && (name.hasPrefix("en") || name.hasPrefix("bridge"))
-            return (lan || (name.hasPrefix("utun") && classify(ip) == .tailscale)) && seen.insert(ip).inserted
+            let global = (classify(ip) == .ipv6 || classify(ip) == .internet) &&
+                (name.hasPrefix("en") || name.hasPrefix("bridge") || name.hasPrefix("pdp_ip"))
+            return (lan || global || (name.hasPrefix("utun") && classify(ip) == .tailscale)) && seen.insert(ip).inserted
         }.sorted { rank($0.name, $0.ip) < rank($1.name, $1.ip) }.map(\.ip)
     }
     static func listenerAddress(_ links: [(name: String, ip: String)]) -> String? { listenerAddresses(links).first }
-    static func listenerAddresses() -> [String] { listenerAddresses(localInterfaces().map { ($0.name, $0.ip) }) }
+    static func listenerAddresses() -> [String] {
+        let links = localInterfaces().filter { cellular || !$0.name.hasPrefix("pdp_ip") }
+        let hosts = listenerAddresses(links.map { ($0.name, $0.ip) }).filter(permits)
+        if hosts.isEmpty, mode == "auto", isDomain(UserDefaults.standard.string(forKey: "sync.relay") ?? "") {
+            return ["127.0.0.1"]
+        }
+        return hosts
+    }
 
     /// Enumerates routable local IPv4/IPv6 addresses (LAN, Tailscale, Global IPv6).
     static func localAddresses() -> [(ip: String, network: SyncNetwork, prefix: Int)] {
@@ -229,11 +273,11 @@ nonisolated enum PocketNet {
         current: String, advertised: [String], previous: [String], allowLoopback: Bool = false
     ) -> [String] {
         let fresh = ([current] + advertised).filter { ep in
-            guard let p = parseEndpoint(ep), isServicePort(p.port) || allowLoopback else { return false }
+            guard let p = parseEndpoint(ep), validPort(p) || allowLoopback else { return false }
             return classify(p.host, allowLoopback: allowLoopback) != nil
         }
         let all = fresh + previous.filter { ep in
-            guard let p = parseEndpoint(ep), isServicePort(p.port) || allowLoopback else { return false }
+            guard let p = parseEndpoint(ep), validPort(p) || allowLoopback else { return false }
             return classify(p.host, allowLoopback: allowLoopback) != nil
         }
         func firstMatching(_ predicate: (String, SyncNetwork) -> Bool) -> String? {
@@ -664,6 +708,7 @@ nonisolated struct PocketPeerClient: Sendable {
         fastConnect: Bool = false
     ) async throws -> JSON {
         guard let parsed = PocketNet.parseEndpoint(endpoint),
+            allowLoopback || PocketNet.validPort(parsed) && PocketNet.permits(parsed.host),
             let net = PocketNet.classify(parsed.host, allowLoopback: allowLoopback)
         else { throw PeerError(kind: .protocolError, message: "无效的电脑地址") }
         guard let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/\(route)")
@@ -692,6 +737,7 @@ nonisolated struct PocketPeerClient: Sendable {
 
         let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
         let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = PocketNet.cellular
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.urlCache = nil
         config.timeoutIntervalForRequest = timeout
@@ -703,7 +749,16 @@ nonisolated struct PocketPeerClient: Sendable {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw PeerError(kind: .network, message: error.localizedDescription)
+            let message: String
+            switch (error as? URLError)?.code {
+            case .cannotFindHost, .dnsLookupFailed: message = "设备地址暂时不可达，请更新地址或重新发现设备"
+            case .cannotConnectToHost: message = "连接被拒绝，请检查对方的同步开关、端口与防火墙"
+            case .serverCertificateUntrusted, .userCancelledAuthentication, .secureConnectionFailed:
+                message = "设备身份验证失败，请核对设备后重新配对"
+            case .dataNotAllowed: message = "请连接无线局域网或允许使用移动数据"
+            default: message = "设备暂未响应，请确认设备在线或使用中继"
+            }
+            throw PeerError(kind: .network, message: message)
         }
         guard data.count <= 2 * 1024 * 1024 else {
             throw PeerError(kind: .protocolError, message: "电脑响应超过 2 MiB 上限")
@@ -760,6 +815,7 @@ nonisolated struct PocketPeerClient: Sendable {
         onClose: @escaping @Sendable () -> Void
     ) async throws {
         guard let parsed = PocketNet.parseEndpoint(endpoint),
+            allowLoopback || PocketNet.validPort(parsed) && PocketNet.permits(parsed.host),
             PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
             let url = URL(string: "wss://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/ws")
         else { throw PeerError(kind: .protocolError, message: "无效的实时连接地址") }
@@ -769,6 +825,7 @@ nonisolated struct PocketPeerClient: Sendable {
 
         let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
         let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = PocketNet.cellular
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.urlCache = nil
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -837,11 +894,13 @@ nonisolated struct PocketPeerClient: Sendable {
         onProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> Int64 {
         guard let parsed = PocketNet.parseEndpoint(endpoint),
+            allowLoopback || PocketNet.validPort(parsed) && PocketNet.permits(parsed.host),
             PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
             let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/file?id=\(id)")
         else { throw PeerError(kind: .protocolError, message: "无效的资源下载地址") }
 
         var request = URLRequest(url: url, timeoutInterval: 60)
+        request.allowsCellularAccess = PocketNet.cellular
         request.httpMethod = "GET"
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         if offset > 0 {
@@ -878,6 +937,7 @@ nonisolated struct PocketPeerClient: Sendable {
         }
         if offset == totalSize { return totalSize }
         guard let parsed = PocketNet.parseEndpoint(endpoint),
+            allowLoopback || PocketNet.validPort(parsed) && PocketNet.permits(parsed.host),
             PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
             let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/file?id=\(id)")
         else { throw PeerError(kind: .protocolError, message: "无效的资源上传地址") }
@@ -910,6 +970,7 @@ nonisolated struct PocketPeerClient: Sendable {
 
         let remaining = totalSize - offset
         var request = URLRequest(url: url, timeoutInterval: 60)
+        request.allowsCellularAccess = PocketNet.cellular
         request.httpMethod = "PUT"
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -937,16 +998,19 @@ nonisolated struct PocketPeerClient: Sendable {
         target: URL
     ) async throws {
         guard let parsed = PocketNet.parseEndpoint(endpoint),
+            allowLoopback || PocketNet.validPort(parsed) && PocketNet.permits(parsed.host),
             PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
             let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/object?hash=\(packageHash)&sha=\(sha256)")
         else { throw PeerError(kind: .protocolError, message: "无效的对象下载地址") }
 
         var request = URLRequest(url: url, timeoutInterval: 60)
+        request.allowsCellularAccess = PocketNet.cellular
         request.httpMethod = "GET"
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
 
         let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
         let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = PocketNet.cellular
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.urlCache = nil
         config.timeoutIntervalForRequest = 60
@@ -986,11 +1050,13 @@ nonisolated struct PocketPeerClient: Sendable {
         expectedBytes: Int64
     ) async throws {
         guard let parsed = PocketNet.parseEndpoint(endpoint),
+            allowLoopback || PocketNet.validPort(parsed) && PocketNet.permits(parsed.host),
             PocketNet.classify(parsed.host, allowLoopback: allowLoopback) != nil,
             let url = URL(string: "https://\(PocketNet.formatEndpoint(host: parsed.host, port: parsed.port))/desket/v1/resources/object?id=\(transferID)&sha=\(sha256)")
         else { throw PeerError(kind: .protocolError, message: "无效的对象上传地址") }
 
         var request = URLRequest(url: url, timeoutInterval: 60)
+        request.allowsCellularAccess = PocketNet.cellular
         request.httpMethod = "PUT"
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -998,6 +1064,7 @@ nonisolated struct PocketPeerClient: Sendable {
 
         let delegate = try PinnedTLSDelegate(fingerprint: fingerprint)
         let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = PocketNet.cellular
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.urlCache = nil
         config.timeoutIntervalForRequest = 60
@@ -1096,6 +1163,7 @@ nonisolated final class BackgroundResourceTransfer: NSObject, URLSessionDelegate
                 config = URLSessionConfiguration.ephemeral
             #endif
             config.waitsForConnectivity = false
+            config.allowsCellularAccess = PocketNet.cellular
             config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             config.urlCache = nil
             config.timeoutIntervalForRequest = 60

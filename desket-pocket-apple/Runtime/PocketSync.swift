@@ -541,7 +541,7 @@ nonisolated final class SyncCoordinator: Sendable {
             current: endpoint, advertised: advertised, previous: store.endpoints, allowLoopback: client.allowLoopback)
         store.failures = 0
         if let p = PocketNet.parseEndpoint(endpoint), let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback) {
-            store.lastNetwork = net.rawValue
+            store.lastNetwork = p.host.hasPrefix("dk-") && p.port == 443 ? "加密中继" : net.rawValue
         }
     }
 
@@ -601,10 +601,11 @@ nonisolated final class SyncCoordinator: Sendable {
         var pool: [String] = []
         var seen = Set<String>()
         let extra = discovered.filter { $0.fingerprint == creds.fingerprint }.map(\.address)
-        let gossiped = PocketGroup.shared.routes(creds.fingerprint)
+        var gossiped = PocketGroup.shared.routes(creds.fingerprint)
+        if let relay = PocketNet.relayAddress(creds.fingerprint) { gossiped.append(relay) }
         for ep in ([store.address] + extra + PocketGroup.shared.nearby(creds.fingerprint) + gossiped + store.endpoints) {
             guard let p = PocketNet.parseEndpoint(ep),
-                PocketNet.isServicePort(p.port) || client.allowLoopback,
+                PocketNet.validPort(p) || client.allowLoopback,
                 PocketNet.classify(p.host, allowLoopback: client.allowLoopback) != nil
             else { continue }
             if seen.insert(ep).inserted {
@@ -620,24 +621,28 @@ nonisolated final class SyncCoordinator: Sendable {
         }
         let remote = pool.filter { !direct.contains($0) }
 
+        var lastIssue: PeerError?
         func probeBatch(_ endpoints: [String]) async throws -> HelloResult? {
             guard !endpoints.isEmpty else { return nil }
-            return try await withThrowingTaskGroup(of: HelloResult?.self) { group in
+            return try await withThrowingTaskGroup(of: Result<HelloResult, PeerError>?.self) { group in
                 for ep in endpoints {
                     group.addTask {
                         do {
-                            return try await self.hello(endpoint: ep, fingerprint: creds.fingerprint, bearer: creds.bearer)
-                        } catch let err as PeerError where err.kind == .forbidden {
-                            throw err
+                            if ep.hasPrefix("dk-") { try await Task.sleep(for: .milliseconds(350)) }
+                            return .success(try await self.hello(endpoint: ep, fingerprint: creds.fingerprint, bearer: creds.bearer))
+                        } catch let err as PeerError {
+                            if err.kind == .forbidden { throw err }
+                            return .failure(err)
                         } catch {
                             return nil
                         }
                     }
                 }
                 for try await item in group {
-                    if let hit = item {
-                        group.cancelAll()
-                        return hit
+                    switch item {
+                    case .success(let hit): group.cancelAll(); return hit
+                    case .failure(let error): if lastIssue == nil { lastIssue = error }
+                    case nil: break
                     }
                 }
                 return nil
@@ -645,9 +650,10 @@ nonisolated final class SyncCoordinator: Sendable {
         }
 
         func probe(_ routes: [String]) async throws -> HelloResult? {
-            guard let first = routes.first else { return nil }
-            if first == store.address, let saved = try await probeBatch([first]) { return saved }
-            let pending = routes.filter { $0 != store.address }
+            let pending = routes.filter { ep in
+                guard let parts = PocketNet.parseEndpoint(ep) else { return false }
+                return client.allowLoopback || PocketNet.permits(parts.host)
+            }
             for start in stride(from: 0, to: pending.count, by: 4) {
                 if Task.isCancelled { throw CancellationError() }
                 if let hit = try await probeBatch(Array(pending.dropFirst(start).prefix(4))) { return hit }
@@ -675,17 +681,17 @@ nonisolated final class SyncCoordinator: Sendable {
             if let p = PocketNet.parseEndpoint(hit.endpoint),
                 let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback)
             {
-                store.lastNetwork = net.rawValue
+                store.lastNetwork = p.host.hasPrefix("dk-") && p.port == 443 ? "加密中继" : net.rawValue
             }
             return hit
         }
-        throw PeerError(kind: .network, message: "无法连接组内设备，请确认对方已开启同步且在同一网络")
+        throw lastIssue ?? PeerError(kind: .network, message: "请确认设备在线并核对网络与高级设置")
     }
 
     func verifyAndSaveEndpoint(_ endpoint: String) async throws -> HelloResult {
         guard let creds = store.credentials() else { throw PocketError("尚未加入设备组") }
         let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PocketNet.parseEndpoint(trimmed) != nil else { throw PocketError("请输入有效的 IP:端口 地址") }
+        guard PocketNet.parseEndpoint(trimmed) != nil else { throw PocketError("请输入设备地址和端口") }
         let res = try await hello(endpoint: trimmed, fingerprint: creds.fingerprint, bearer: creds.bearer)
         store.address = trimmed
         store.endpoints = PocketNet.cachedRoutes(
@@ -694,7 +700,7 @@ nonisolated final class SyncCoordinator: Sendable {
         if let p = PocketNet.parseEndpoint(trimmed),
             let net = PocketNet.classify(p.host, allowLoopback: client.allowLoopback)
         {
-            store.lastNetwork = net.rawValue
+            store.lastNetwork = p.host.hasPrefix("dk-") && p.port == 443 ? "加密中继" : net.rawValue
         }
         return res
     }

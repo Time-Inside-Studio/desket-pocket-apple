@@ -239,7 +239,7 @@ nonisolated final class PocketGroup: @unchecked Sendable {
             let routes = (addresses as? [String] ?? []).prefix(4).filter {
                 guard seen.insert($0).inserted else { return false }
                 guard let p = PocketNet.parseEndpoint($0) else { return false }
-                return PocketNet.isServicePort(p.port) && PocketNet.classify(p.host) != nil
+                return PocketNet.validPort(p) && PocketNet.classify(p.host) != nil
             }
             if let existing = rows[key] {
                 if !routes.isEmpty {
@@ -355,7 +355,8 @@ nonisolated final class PocketGroup: @unchecked Sendable {
                 return (false, lastErr)
             }
             var seen = Set<String>()
-            let cached = (nearby(target) + routes).filter { seen.insert($0).inserted }
+            let relay = PocketNet.relayAddress(target).map { [$0] } ?? []
+            let cached = (nearby(target) + routes + relay).filter { seen.insert($0).inserted }
             var attempt = await tryEndpoints(coordinator.client.allowLoopback ? cached : PocketNet.reconnectRoutes(cached))
             if !attempt.connected && !Task.isCancelled && !coordinator.client.allowLoopback {
                 let fresh = await Self.discoverPin(target, timeoutSeconds: 1.5)

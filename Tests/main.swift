@@ -588,6 +588,13 @@ let fp32 = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
 let tok32 = Data((0..<32).map { UInt8(($0 * 13 + 9) & 0xFF) })
 let fpStr = BoundCode.base64URLNoPad(fp32)
 let tokStr = BoundCode.base64URLNoPad(tok32)
+let testIPv6 = PocketNet.ipv6Bytes("2001:db8::1")!
+let v3Bytes = BoundCode.packV2(primaryIP: [192, 168, 1, 5], secondaryIP: [100, 80, 1, 4], port: 39761,
+    fingerprint: fpStr, token: tokStr, ipv6: testIPv6)!
+precondition(v3Bytes.count == 105 && v3Bytes.first == 0xD3)
+precondition(BoundCode.unpack(v3Bytes)?.endpoints.last == "[2001:db8:0:0:0:0:0:1]:39761")
+precondition(PocketNet.listenerAddresses([("pdp_ip0", "2001:db8::1")]) == ["2001:db8::1"])
+precondition(PocketNet.reconnectRoutes(["sync.example.org:443"]).first == "sync.example.org:443")
 let v2Bytes = BoundCode.packV2(
     primaryIP: [192, 168, 1, 42], secondaryIP: [100, 72, 8, 9], port: 39761,
     fingerprint: fpStr, token: tokStr)!
