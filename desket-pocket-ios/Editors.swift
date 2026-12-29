@@ -1340,12 +1340,12 @@ private struct SessionsView: View {
                             selectedSession()
                         }
                     } label: {
-                        Label("新建临时对话", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                        Label("临时对话", systemImage: "bubble.left.and.exclamationmark.bubble.right")
                     }
                     Spacer()
                     InfoTip(
-                        title: "新建临时对话",
-                        detail: "仅使用本次对话上下文，暂停读取和写入长期记忆，聊天记录仍会保留在会话列表"
+                        title: "临时对话",
+                        detail: "仅参考本次对话内容，不读取也不写入长期记忆，聊天记录仍保留在列表中"
                     )
                 }
 
@@ -1407,7 +1407,7 @@ private struct SessionsView: View {
                                         }
                                     }
                                     HStack(spacing: 6) {
-                                        Text(timeText.isEmpty ? "\(count) 条消息" : "\(count) 条消息 · \(timeText)")
+                                        Text(timeText.isEmpty ? "\(count) 条消息" : "\(count) 条消息 / \(timeText)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         let storyKey = row.string("storyKey")
@@ -1499,7 +1499,7 @@ private struct SessionsView: View {
 
             if !allSessions.isEmpty {
                 Section {} footer: {
-                    Text("左滑或长按会话可执行置顶、重命名、分享与删除操作")
+                    Text("左滑或长按会话可置顶、重命名、分享或删除")
                 }
             }
         }
@@ -1522,12 +1522,12 @@ private struct SessionsView: View {
             NavigationStack {
                 Form {
                     Section {
-                        TextField("会话名称（可留空）", text: $newTitle)
+                        TextField("会话名称（可留空，对话后可自动生成）", text: $newTitle)
                         HStack {
-                            Toggle("新建临时对话", isOn: $newTemporary)
+                            Toggle("设为临时对话", isOn: $newTemporary)
                             InfoTip(
-                                title: "新建临时对话",
-                                detail: "仅使用本次对话上下文，暂停读取和写入长期记忆，聊天记录仍会保留在会话列表"
+                                title: "临时对话",
+                                detail: "仅参考本次对话内容，不读取也不写入长期记忆，聊天记录仍保留在列表中"
                             )
                         }
                     }
@@ -1576,10 +1576,10 @@ private struct SessionsView: View {
                 NavigationStack {
                     Form {
                         Section {
-                            Text("删除会话时会一并清理待整理消息，此操作无法撤销")
+                            Text("删除后无法恢复，未整理的记忆草稿也会一并清理")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            Toggle("同时忘记这个会话产生的长期记忆", isOn: $deleteForget)
+                            Toggle("同时忘记由此会话产生的长期记忆", isOn: $deleteForget)
                         }
                         Section {
                             Button("确认删除", role: .destructive) {
@@ -1637,7 +1637,7 @@ private struct SessionRenameSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("会话名称") {
+                Section {
                     TextField("输入会话名称", text: $draft.title)
                         .disabled(generating)
 
@@ -1647,13 +1647,19 @@ private struct SessionRenameSheet: View {
                         HStack {
                             if generating {
                                 ProgressView()
-                                Text("正在生成标题…")
+                                Text("正在生成…")
                             } else {
                                 Label("生成标题", systemImage: "sparkles")
                             }
                         }
                     }
                     .disabled(!canGenerate)
+                } header: {
+                    Text("会话名称")
+                } footer: {
+                    if !canGenerate && !generating {
+                        Text(!app.service.enabled ? "开启在线聊天后可根据对话自动生成标题" : "完成一轮对话后可根据内容自动生成标题")
+                    }
                 }
 
                 Section {
