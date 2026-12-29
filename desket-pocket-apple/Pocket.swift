@@ -254,11 +254,15 @@ enum Page: String, Hashable, CaseIterable {
         } else {
             status = String(describing: type(of: error))
         }
+        let text = raw.lowercased()
+        let cancelled = text.contains("取消") || (error as NSError).code == NSURLErrorCancelled
+        let timeout = text.contains("超时") || (error as NSError).code == NSURLErrorTimedOut
         DiagnosticLogger.shared.error(
             module: "pocket.runtime",
             code: method,
             error: error,
-            details: ["status": status]
+            status: cancelled ? .cancelled : .failed,
+            details: ["status": status, "outcome": cancelled ? "cancelled" : (timeout ? "timeout" : "failed")]
         )
         let stamp = Date().formatted(date: .omitted, time: .standard)
         let sanitized = "\(stamp) | \(method) | \(status)"
@@ -425,8 +429,10 @@ enum Page: String, Hashable, CaseIterable {
                 if receiver.active { receiver.changed() }
                 sync.scheduleMutationSync(immediate: true, app: self)
             }
+            DiagnosticLogger.shared.info(module: "core.command", code: "core.command.succeeded", category: .business, details: ["method": name, "durationMs": Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)])
             return true
         } catch {
+            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": name, "outcome": "failed"])
             failure = error.localizedDescription
             recordIssue("inspect.preferences", error: error)
             return false
@@ -807,8 +813,10 @@ enum Page: String, Hashable, CaseIterable {
             }.value
             guard self.core === core else { return false }
             try publish(result.reply)
+            DiagnosticLogger.shared.info(module: "core.command", code: "core.command.succeeded", category: .business, details: ["method": name, "durationMs": Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)])
             return true
         } catch {
+            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": name, "outcome": "failed"])
             failure = error.localizedDescription
             return false
         }
@@ -838,6 +846,9 @@ enum Page: String, Hashable, CaseIterable {
 
     @discardableResult func command(_ name: String, _ params: JSON = [:]) -> Bool {
         guard !busy, let core else { return false }
+        if name == "chat.send" {
+            DiagnosticLogger.shared.info(module: "chat", code: "chat.send.started", category: .business, status: .started)
+        }
         if name == "role.action", sync.automaticReady, sync.careActions, sync.memberOnline(sync.selection), sync.scopes.contains("care"), let current,
            let local = syncRead(scope: SyncScopeRef(kind: .care, characterID: current.identity, version: current.version).json) {
             busy = true
@@ -861,6 +872,7 @@ enum Page: String, Hashable, CaseIterable {
             return true
         }
         do {
+            DiagnosticLogger.shared.info(module: "core.command", code: "core.command.started", category: .business, status: .started, details: ["method": name])
             let turnStart = ProcessInfo.processInfo.systemUptime
             var input = params
             if name == "chat.send" { input["visible"] = foreground && (showingConversation || page == .direct) }
@@ -1070,8 +1082,13 @@ enum Page: String, Hashable, CaseIterable {
                     sync.scheduleMutationSync(immediate: name == "chat.send" || name == "role.action" || name == "wardrobe.confirm", kind: hintKind, app: self)
                 }
             }
+            DiagnosticLogger.shared.info(module: "core.command", code: "core.command.succeeded", category: .business, details: ["method": name, "durationMs": Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)])
+            if name == "chat.send" {
+                DiagnosticLogger.shared.info(module: "chat", code: "chat.send.succeeded", category: .business)
+            }
             return true
         } catch {
+            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": name, "outcome": "failed"])
             failure = error.localizedDescription
             recordIssue(name, error: error)
             return false
@@ -1372,6 +1389,12 @@ enum Page: String, Hashable, CaseIterable {
     }
 
     func activity(_ active: Bool) {
+        DiagnosticLogger.shared.info(
+            module: "app.lifecycle",
+            code: active ? "app.foreground" : "app.background",
+            category: .system,
+            details: ["active": active]
+        )
         #if os(iOS)
             if active && !textOnly { external.restore() }
             if active && chatLivePack == nil {

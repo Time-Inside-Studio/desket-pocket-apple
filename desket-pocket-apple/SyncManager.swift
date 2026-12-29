@@ -618,10 +618,12 @@ import SwiftUI
         if manual { protocolPaused = false }
         guard !protocolPaused || manual else { return }
         running = true
+        DiagnosticLogger.shared.info(module: "sync", code: "sync.exchange.started", category: .business, status: .started, details: ["manual": manual, "periodic": periodic])
         defer {
             running = false
             exchangingID = ""
             armTimer(app: app)
+            DiagnosticLogger.shared.info(module: "sync", code: "sync.exchange.finished", category: .business, details: ["failures": syncFailures])
         }
         reloadFromStore()
         // Sync currently online peers first so an offline peer (e.g. an exited PC) never delays live mobile sync.
@@ -705,6 +707,7 @@ import SwiftUI
 
         var connected = false
         do {
+            DiagnosticLogger.shared.info(module: "sync", code: "sync.handshake.started", category: .business, status: .started)
             var hello: SyncCoordinator.HelloResult
             do {
                 hello = try await coordinator.connect()
@@ -718,6 +721,7 @@ import SwiftUI
                 if peers.isEmpty { throw err }
                 hello = try await coordinator.connect(discovered: peers)
             }
+            DiagnosticLogger.shared.info(module: "sync", code: "sync.handshake.succeeded", category: .business, details: ["websocket": hello.supportsWs])
 
             reloadFromStore()
             connected = true
@@ -766,6 +770,7 @@ import SwiftUI
 
             // 1. 3-way scopes: model + active character data
             for kind in SyncScopeKind.threeWayScopes where effective.contains(kind.rawValue) {
+                DiagnosticLogger.shared.info(module: "sync", code: "sync.merge.started", category: .business, status: .started, details: ["scope": kind.rawValue])
                 do {
                     guard let ref = makeScopeRef(kind: kind, app: app) else { continue }
                     guard let localVal = readLocalScope(ref, app: app) else { continue }
@@ -843,6 +848,7 @@ import SwiftUI
                         newConflicts.remove(kind)
                         updatedCount += 1
                     }
+                    DiagnosticLogger.shared.info(module: "sync", code: "sync.merge.succeeded", category: .business, details: ["scope": kind.rawValue])
                 } catch where kind == .model {
                     if let peer = error as? PeerError, peer.kind != .protocolError { throw peer }
                     if error is CancellationError { throw error }
@@ -989,6 +995,7 @@ import SwiftUI
                 let phase = connected ? "data" : "connect"
                 app.recordIssue("sync." + phase + "." + String(selection.prefix(8)), error: error)
             }
+            DiagnosticLogger.shared.error(module: "sync", code: "sync.exchange.failed", error: error, details: ["outcome": "failed", "connected": connected])
         }
     }
 

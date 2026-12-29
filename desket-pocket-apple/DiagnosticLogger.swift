@@ -49,6 +49,8 @@ final class DiagnosticLogger: @unchecked Sendable {
     private var seq: Int64 = 0
     private var entries: [Entry] = []
     private var activeFileIndex = 0
+    private var writeFailure: String?
+    private var rootDir: URL { URL.applicationSupportDirectory.appendingPathComponent("platform-diagnostics", isDirectory: true) }
     private lazy var logDir: URL = {
         URL.applicationSupportDirectory
             .appendingPathComponent("platform-diagnostics", isDirectory: true)
@@ -252,13 +254,14 @@ final class DiagnosticLogger: @unchecked Sendable {
             target = logDir.appendingPathComponent("\(activeFileIndex).jsonl")
             try? Data().write(to: target, options: .atomic)
         }
-        if let handle = try? FileHandle(forWritingTo: target) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: lineData)
-        } else {
-            try? lineData.write(to: target, options: .atomic)
-        }
+        do {
+            if let handle = try? FileHandle(forWritingTo: target) {
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: lineData)
+            } else { try lineData.write(to: target, options: .atomic) }
+            writeFailure = nil
+        } catch { writeFailure = String(describing: type(of: error)) }
     }
 
     func snapshot() -> [Entry] {
@@ -297,9 +300,30 @@ final class DiagnosticLogger: @unchecked Sendable {
     }
 
     func exportJSONL(redact: Bool) -> String {
+        var lines: [String: String] = [:]
+        func add(_ line: String) {
+            guard let data = line.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = object["eventId"] as? String else { return }
+            lines[id] = line
+        }
+        if let runs = try? FileManager.default.contentsOfDirectory(at: rootDir, includingPropertiesForKeys: nil) {
+            for run in runs where run.hasDirectoryPath {
+                if let files = try? FileManager.default.contentsOfDirectory(at: run, includingPropertiesForKeys: nil) {
+                    for file in files.filter({ $0.pathExtension == "jsonl" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                        if let text = try? String(contentsOf: file, encoding: .utf8) { text.split(whereSeparator: { $0.isNewline }).forEach { add(String($0)) } }
+                    }
+                }
+            }
+        }
+        lock.lock(); entries.forEach { add(redact ? $0.redactedJSON : $0.rawJSON) }; lock.unlock()
+        return lines.values.joined(separator: "\n")
+    }
+
+    var historyRuns: Int { (try? FileManager.default.contentsOfDirectory(at: rootDir, includingPropertiesForKeys: nil).filter { $0.hasDirectoryPath }.count) ?? 0 }
+    var lastWriteFailure: String? { writeFailure }
+    var latestErrorSummary: String? {
         lock.lock()
         defer { lock.unlock() }
-        return entries.map { redact ? $0.redactedJSON : $0.rawJSON }.joined(separator: "\n")
+        return entries.reversed().first(where: { $0.level == .error || $0.level == .fatal }).map { "\($0.code)（\($0.status.rawValue)）" }
     }
 
     func clear() {
@@ -309,10 +333,11 @@ final class DiagnosticLogger: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             let fm = FileManager.default
-            if let urls = try? fm.contentsOfDirectory(at: self.logDir, includingPropertiesForKeys: nil) {
+            if let urls = try? fm.contentsOfDirectory(at: self.rootDir, includingPropertiesForKeys: nil) {
                 for url in urls { try? fm.removeItem(at: url) }
             }
             self.activeFileIndex = 0
+            self.writeFailure = nil
         }
     }
 

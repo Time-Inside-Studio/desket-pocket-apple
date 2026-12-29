@@ -243,7 +243,7 @@ struct FeedbackPage: View {
         let name = "desket-pocket-\(formatter.string(from: Date())).jsonl"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {
-            try logContent.write(to: url, atomically: true, encoding: .utf8)
+            try DiagnosticLogger.shared.exportJSONL(redact: redact).appending("\n").write(to: url, atomically: true, encoding: .utf8)
             return url
         } catch {
             return nil
@@ -258,6 +258,12 @@ struct FeedbackPage: View {
                 LabeledContent("日志格式", value: "desket-diagnostics v\(DiagnosticLogger.schemaVersion)")
                 LabeledContent("结构化事件", value: "\(DiagnosticLogger.shared.totalCount) 条（错误 \(DiagnosticLogger.shared.errorCount) / 警告 \(DiagnosticLogger.shared.warnCount)）")
                 LabeledContent("本地日志体积", value: ByteCountFormatter.string(fromByteCount: DiagnosticLogger.shared.diskUsageBytes(), countStyle: .file))
+                LabeledContent("历史运行", value: "\(DiagnosticLogger.shared.historyRuns) 次")
+                LabeledContent("最近错误", value: DiagnosticLogger.shared.latestErrorSummary ?? "无")
+                if let failure = DiagnosticLogger.shared.lastWriteFailure {
+                    LabeledContent("日志写入状态", value: failure)
+                        .foregroundStyle(.red)
+                }
                 LabeledContent("同步状态", value: app.hasSyncGroup ? (app.syncRealtime || app.syncOnlineCount > 0 ? "已连接" : "未连接") : "未配置")
             } header: {
                 Text("导出日志与诊断")
