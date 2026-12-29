@@ -252,6 +252,35 @@ private struct MiniCompanionSettingsPage: View {
     }
 }
 
+private struct PreferenceSlider: View {
+    let title: LocalizedStringKey
+    @Binding var value: Double
+    var preview: (Double) -> Void = { _ in }
+    @State private var pending: Double?
+    @State private var dragging = false
+    @Environment(\.scenePhase) private var phase
+
+    private func commit() {
+        if let pending { value = pending }
+        pending = nil
+    }
+
+    var body: some View {
+        LabeledContent(title, value: (pending ?? value).formatted(.percent.precision(.fractionLength(0))))
+        Slider(value: Binding(get: { pending ?? value }, set: { next in
+            pending = next
+            preview(next)
+            if !dragging { commit() }
+        }), in: 0...1, step: 0.01) { editing in
+            dragging = editing
+            if !editing { commit() }
+        }
+        .accessibilityLabel(Text(title))
+        .onDisappear { commit() }
+        .onChange(of: phase) { if phase != .active { commit() } }
+    }
+}
+
 private struct DisplayPerformanceSettingsPage: View {
     @AppStorage("meters") private var meters = false
     @AppStorage("opacity") private var opacity = 0.72
@@ -269,8 +298,7 @@ private struct DisplayPerformanceSettingsPage: View {
                         detail: "开启后立绘最高按原图 1:1 像素尺寸显示，画面更清晰但尺寸可能偏小"
                     )
                 }
-                LabeledContent("对话背景不透明度", value: opacity.formatted(.percent.precision(.fractionLength(0))))
-                Slider(value: $opacity, in: 0...1, step: 0.01).accessibilityLabel("对话背景不透明度")
+                PreferenceSlider(title: "对话背景不透明度", value: $opacity)
             }
 
             Section {
@@ -314,8 +342,7 @@ private struct SoundRemindersSettingsPage: View {
                             if mute { app.effects.stopVoice() }
                         }))
                 if !mute {
-                    LabeledContent("音量", value: volume.formatted(.percent.precision(.fractionLength(0))))
-                    Slider(value: $volume, in: 0...1, step: 0.01).accessibilityLabel("音量")
+                    PreferenceSlider(title: "音量", value: $volume) { app.effects.previewVolume($0) }
                 }
                 HStack {
                     Toggle("重要日程提醒", isOn: $reminders).onChange(of: reminders) {
@@ -388,6 +415,7 @@ struct ModelPage: View {
     @State private var confirmTestMemory: Bool?
     @State private var showGuide = false
     @State private var guideStep = 0
+    @State private var guideUseMain = false
     @State private var guideMode = ""
     @State private var guideSecondary = ""
     @State private var providerID = ""
@@ -532,7 +560,7 @@ struct ModelPage: View {
             } header: {
                 Text("模型用途")
             } footer: {
-                Text("可直接检索或测试当前填写的服务，保存后生效")
+                Text("可直接检索或测试当前填写的服务，从下一次请求开始生效")
             }
 
             Section {
@@ -672,14 +700,10 @@ struct ModelPage: View {
                         }
                     } else if guideMode == "one" {
                         Section {
-                            Button("开启并保存") {
+                            Toggle("开启自动生成标题和回复推荐", isOn: $guideUseMain)
+                            Button("保存") {
                                 showGuide = false
-                                saveGuide(mode: "one", useMain: true)
-                            }
-                            .disabled(saving || app.busy || service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            Button("暂不开启并保存") {
-                                showGuide = false
-                                saveGuide(mode: "one", useMain: false)
+                                saveGuide(mode: "one", useMain: guideUseMain)
                             }
                             .disabled(saving || app.busy || service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         } header: {
@@ -714,7 +738,7 @@ struct ModelPage: View {
                             Text("将用轻量模型自动生成标题和回复推荐，可能产生额外用量")
                         }
                         Section {
-                            Button("保存引导配置") {
+                            Button("保存") {
                                 showGuide = false
                                 saveGuide(mode: "two", useMain: true)
                             }
@@ -937,7 +961,7 @@ struct Profile: View {
                         Text("素材显示")
                     } footer: {
                         if available {
-                            Text("切换后立即保存，仅对本机的「\(pack.name)」生效")
+                            Text("仅对本机的「\(pack.name)」生效")
                         } else {
                             Text("此选项适用于包含成人素材的角色包")
                         }

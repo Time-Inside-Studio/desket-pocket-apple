@@ -84,6 +84,12 @@ final class CompanionEffects {
         }
     }
 
+    private var voiceGain: Float = 1
+
+    func previewVolume(_ value: Double) {
+        audio?.volume = Float(value) * voiceGain
+    }
+
     func stopVoice() {
         playback?.cancel()
         audio?.stop()
@@ -124,6 +130,7 @@ final class CompanionEffects {
                     }
                 audio.currentTime = 0
                 audio.volume = (UserDefaults.standard.object(forKey: "voiceVolume") as? NSNumber)?.floatValue ?? 0.45
+                voiceGain = gain
                 audio.volume *= gain
                 audio.rate = rate
                 audio.play()

@@ -54,7 +54,7 @@ struct SyncPage: View {
             if !receiver.preview.isEmpty {
                 Section("收到确认请求") {
                     Text(receiver.preview)
-                    Button("确认保存") { receiver.decide(true) }
+                    Button("保存") { receiver.decide(true) }
                     Button("忽略", role: .cancel) { receiver.decide(false) }
                 }
             }
