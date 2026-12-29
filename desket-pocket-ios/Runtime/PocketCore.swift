@@ -38,6 +38,8 @@ nonisolated extension Data {
 /// One context per running character. Only the two bundled scripts are evaluated.
 /// JSON crosses the boundary as data, including all imported pack content.
 nonisolated final class PocketCore: @unchecked Sendable {
+    private static let embeddedCoreSHA256 = "04d766e31966f51891923e59a35d04b9bcaab2f283bd39aa4c581faa1a1357da"
+    private static let embeddedAuthoritySHA256 = "1258483790765e74e8deee3621c54ae89e285a92d37736244c6d588f5e79aec0"
     private let context: JSContext
     private let invoke: JSValue
     private var serial = 0
@@ -47,7 +49,11 @@ nonisolated final class PocketCore: @unchecked Sendable {
     static func verifiedScript(_ resources: URL) throws -> String {
         let vendor = try Data(contentsOf: resources.appendingPathComponent("vendor.json")).object()
         let core = try Data(contentsOf: resources.appendingPathComponent("desket-core.js"))
-        guard core.digest == vendor.string("coreSha256") else {
+        let authority = try Data(contentsOf: resources.appendingPathComponent("authority.json"))
+        guard vendor.string("coreSha256") == Self.embeddedCoreSHA256,
+              vendor.string("authoritySha256") == Self.embeddedAuthoritySHA256,
+              authority.digest == Self.embeddedAuthoritySHA256,
+              core.digest == Self.embeddedCoreSHA256 else {
             throw PocketError("Core 初始化或摘要校验失败")
         }
         return String(decoding: core, as: UTF8.self)

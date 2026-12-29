@@ -6,7 +6,7 @@ android="${DESKET_ANDROID:-../desket-pocket-android}"
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
-for asset in desket-core.js pocket-host.js vendor.json; do
+for asset in desket-core.js pocket-host.js vendor.json authority.json; do
     cmp "$android/app/src/main/assets/$asset" "desket-pocket-ios/Runtime/$asset"
 done
 core_sha=$(plutil -extract coreSha256 raw -o - desket-pocket-ios/Runtime/vendor.json)
