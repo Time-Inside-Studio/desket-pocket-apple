@@ -410,6 +410,7 @@ enum Page: String, Hashable, CaseIterable {
     @discardableResult func updateCharacterSettings(_ method: String, _ values: JSON) -> Bool {
         guard !busy else { return false }
         guard let pack = inspectedPack else { return command(method, values) }
+        let startedAt = ProcessInfo.processInfo.systemUptime
         do {
             guard let resources = Bundle.main.resourceURL else { throw PocketError("未找到 Core 资源") }
             let tempCore = try PocketCore(resources: resources)
@@ -429,10 +430,12 @@ enum Page: String, Hashable, CaseIterable {
                 if receiver.active { receiver.changed() }
                 sync.scheduleMutationSync(immediate: true, app: self)
             }
-            DiagnosticLogger.shared.info(module: "core.command", code: "core.command.succeeded", category: .business, details: ["method": name, "durationMs": Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)])
+            DiagnosticLogger.shared.info(
+                module: "core.command", code: "core.command.succeeded", category: .business,
+                details: ["method": method, "durationMs": Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)])
             return true
         } catch {
-            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": name, "outcome": "failed"])
+            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": method, "outcome": "failed"])
             failure = error.localizedDescription
             recordIssue("inspect.preferences", error: error)
             return false
@@ -807,16 +810,20 @@ enum Page: String, Hashable, CaseIterable {
         guard !busy, let core, current?.identity == owner else { return false }
         busy = true
         defer { busy = false; syncActivity() }
+        let method = "session.import"
+        let startedAt = ProcessInfo.processInfo.systemUptime
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                ImportedChats(reply: try core.call("session.import", ["file": file]))
+                ImportedChats(reply: try core.call(method, ["file": file]))
             }.value
             guard self.core === core else { return false }
             try publish(result.reply)
-            DiagnosticLogger.shared.info(module: "core.command", code: "core.command.succeeded", category: .business, details: ["method": name, "durationMs": Int((ProcessInfo.processInfo.systemUptime - turnStart) * 1000)])
+            DiagnosticLogger.shared.info(
+                module: "core.command", code: "core.command.succeeded", category: .business,
+                details: ["method": method, "durationMs": Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)])
             return true
         } catch {
-            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": name, "outcome": "failed"])
+            DiagnosticLogger.shared.error(module: "core.command", code: "core.command.failed", error: error, details: ["method": method, "outcome": "failed"])
             failure = error.localizedDescription
             return false
         }
