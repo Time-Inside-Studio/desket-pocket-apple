@@ -371,6 +371,8 @@ final class DiagnosticLogger: @unchecked Sendable {
     }
 }
 
+typealias RuntimeLogger = DiagnosticLogger
+
 private extension ISO8601DateFormatter {
     static let diagnostics: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
