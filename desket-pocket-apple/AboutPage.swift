@@ -166,6 +166,9 @@ private actor AboutAvatarCache {
     }
 
     private func downloadImage(from url: URL) async -> Data? {
+        if url.host == "github.com" {
+            return try? await GithubAccess.shared.data(from: url)
+        }
         var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 6)
         request.setValue("Desket-Pocket-Apple", forHTTPHeaderField: "User-Agent")
         do {
@@ -418,6 +421,8 @@ struct AboutPage: View {
                     .monospacedDigit()
             }
 
+            GithubAccessSettings()
+
             Section("about_license") {
                 VStack(alignment: .leading, spacing: 4) {
                     Link("about_license_name", destination: URL(string: "https://github.com/Time-Inside-Studio/desket-pocket-apple/blob/main/LICENSE")!)
@@ -511,6 +516,30 @@ struct AboutPage: View {
             }
         }
         .scrollContentBackground(.hidden)
+    }
+}
+
+private struct GithubAccessSettings: View {
+    @State private var mode = GithubAccess.shared.mode
+    @State private var proxies = GithubAccess.shared.proxies.joined(separator: "\n")
+    var body: some View {
+        Section("GitHub 请求方式") {
+            Picker("访问方式", selection: $mode) {
+                Text("自动").tag(GithubAccessMode.auto)
+                Text("官方").tag(GithubAccessMode.official)
+                Text("代理站").tag(GithubAccessMode.proxy)
+            }
+            .onChange(of: mode) { _, value in GithubAccess.shared.configure(mode: value, proxies: proxies.split(separator: "\n").map(String.init)) }
+            if mode == .proxy {
+                TextEditor(text: $proxies)
+                    .frame(minHeight: 80)
+                    .font(.caption.monospaced())
+                    .onChange(of: proxies) { _, value in GithubAccess.shared.configure(mode: mode, proxies: value.split(separator: "\n").map(String.init)) }
+            }
+            Text("成功的访问源会按请求路径缓存 7 天")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

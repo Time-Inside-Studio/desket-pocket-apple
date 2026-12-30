@@ -23,13 +23,15 @@ private let showBetaNoticeOnLaunch = true
 #endif
 
 @main struct MyApp: App {
-    @State private var betaNoticePending = showBetaNoticeOnLaunch
+    @State private var betaNoticePending: Bool
     #if os(iOS)
         @UIApplicationDelegateAdaptor(PocketAppDelegate.self) private var appDelegate
     #endif
 
     init() {
         NotificationCoordinator.shared.registerCategories()
+        let version = AppVersionInfo.shortVersion
+        _betaNoticePending = State(initialValue: showBetaNoticeOnLaunch && UserDefaults.standard.string(forKey: "betaNoticeVersion") != version)
     }
 
     var body: some Scene {

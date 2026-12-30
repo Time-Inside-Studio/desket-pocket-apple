@@ -11,6 +11,7 @@ struct ContentView: View {
     @AppStorage("floatingMini") private var floating = false
     @AppStorage("brandIntroSeen") private var brandIntroSeen = false
     @State private var showingBrandIntro = !UserDefaults.standard.bool(forKey: "brandIntroSeen")
+    @State private var remoteAnnouncement: GithubAnnouncementText?
     @State private var loaded = false
     @State private var homeBrandIconRect: CGRect = .zero
     @State private var hideHomeBrandIcon = false
@@ -130,9 +131,14 @@ struct ContentView: View {
                 set: { if !$0 { betaNoticePending = false } }
             )
         ) {
-            Button("beta_notice_confirm") { betaNoticePending = false }
+            Button("beta_notice_confirm") { betaNoticePending = false; UserDefaults.standard.set(AppVersionInfo.shortVersion, forKey: "betaNoticeVersion") }
         } message: {
             Text("beta_notice_description")
+        }
+        .alert("公告", isPresented: Binding(get: { remoteAnnouncement != nil && !showingBrandIntro && !betaNoticePending }, set: { if !$0 { remoteAnnouncement = nil } })) {
+            Button("我知道了") { remoteAnnouncement = nil }
+        } message: {
+            Text(remoteAnnouncement?.body ?? "")
         }
         .environment(app)
         .environment(guide)
@@ -145,6 +151,7 @@ struct ContentView: View {
                 loaded = true
                 await app.loadAsync()
             }
+            remoteAnnouncement = await AnnouncementService.pending()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 if phase == .active && !app.busy { app.command("role.refresh") }
