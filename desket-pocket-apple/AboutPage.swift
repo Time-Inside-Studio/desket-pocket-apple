@@ -505,7 +505,29 @@ struct AboutPage: View {
                 }
                 .padding(.vertical, 4)
             }
+
+            Section {
+                NavigationLink("data_usage_title") { DataUsagePage() }
+            }
         }
         .scrollContentBackground(.hidden)
+    }
+}
+
+private struct DataUsagePage: View {
+    var body: some View {
+        Form {
+            Section("data_usage_local") { Text("data_usage_local_body") }
+            Section("data_usage_ai") { Text("data_usage_ai_body") }
+            Section("data_usage_daily") { Text("data_usage_daily_body") }
+            Section("data_usage_sync") { Text("data_usage_sync_body") }
+            Section("data_usage_display") { Text("data_usage_display_body") }
+            Section("data_usage_network") { Text("data_usage_network_body") }
+            Section("data_usage_diagnostics") { Text("data_usage_diagnostics_body") }
+            Section("data_usage_manage") { Text("data_usage_manage_body") }
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("data_usage_title")
+        .compactTitle()
     }
 }
