@@ -88,6 +88,14 @@ final class DiagnosticLogger: @unchecked Sendable {
         log(level: .info, category: category, status: status, module: module, code: code, details: details, scope: scope, error: nil)
     }
 
+    func trace(module: String, code: String, details: [String: Any] = [:], scope: [String: String] = [:]) {
+        log(level: .trace, category: .state, status: .succeeded, module: module, code: code, details: details, scope: scope, error: nil)
+    }
+
+    func debug(module: String, code: String, details: [String: Any] = [:], scope: [String: String] = [:]) {
+        log(level: .debug, category: .state, status: .succeeded, module: module, code: code, details: details, scope: scope, error: nil)
+    }
+
     func warn(
         module: String,
         code: String,
@@ -110,6 +118,10 @@ final class DiagnosticLogger: @unchecked Sendable {
         scope: [String: String] = [:]
     ) {
         log(level: .error, category: category, status: status, module: module, code: code, details: details, scope: scope, error: error)
+    }
+
+    func fatal(module: String, code: String, error: Error? = nil, details: [String: Any] = [:], scope: [String: String] = [:]) {
+        log(level: .fatal, category: .error, status: .failed, module: module, code: code, details: details, scope: scope, error: error)
     }
 
     func log(
