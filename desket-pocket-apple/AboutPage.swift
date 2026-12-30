@@ -4,7 +4,7 @@ import UIKit
 
 enum AppVersionInfo {
     static var shortVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.4-dev"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0-beta"
     }
 
     static var buildNumber: String {
