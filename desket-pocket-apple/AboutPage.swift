@@ -119,7 +119,9 @@ private enum AboutCredits {
         ),
     ]
 
-    static let deepTesters: [String] = ["Adrain", "Emergence", "懷念", "熊岂"]
+    static let deepTesters: [String] = ["Kaito", "Adrain", "Emergence", "懷念", "熊岂"]
+
+    static let testers: [String] = ["咲伊", "小恨同学", "天门冬氨酸", "接與", "浣", "a9", "黯"]
 
     // Sorted by total Afdian support amount descending; usernames only.
     static let afdianSupporters: [String] = [
@@ -481,6 +483,14 @@ struct AboutPage: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     NameChipGroup(names: AboutCredits.deepTesters)
+                }
+                .padding(.vertical, 4)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("测试用户")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    NameChipGroup(names: AboutCredits.testers)
                 }
                 .padding(.vertical, 4)
 
