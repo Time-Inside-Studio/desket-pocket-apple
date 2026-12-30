@@ -893,11 +893,11 @@ import Security
     private func forward(_ source: NWConnection, _ destination: NWConnection) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, failure in
             guard let data, !data.isEmpty, failure == nil else {
-                Task { @MainActor in self?.close(source, destination) }
+                Task { @MainActor [weak self] in self?.close(source, destination) }
                 return
             }
             destination.send(content: data, completion: .contentProcessed { [weak self] error in
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     if done || error != nil { self?.close(source, destination) }
                     else { self?.forward(source, destination) }
                 }
